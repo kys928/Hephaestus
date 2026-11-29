@@ -1,0 +1,90 @@
+name: Anvil live read-only observation
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-live-readback.yml]
+permissions:
+  contents: read
+jobs:
+  observe:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[s3]'
+      - name: Read exact provider and retained execution state
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+          ANVIL_OBSERVED_ACTIVATION: 33fcc37663b412a69455a09372c46c69cb304a31
+          PYTHONPATH: src:scripts
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from decimal import Decimal
+          from pathlib import Path
+          from time import sleep
+
+          from anvil_operator_launch import require_operator_launch
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          from hephaestus.providers.runpod.anvil_launch_journal import AnvilLaunchJournal
+          from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity, REGIONAL
+          from hephaestus.providers.runpod.config import RunPodConfig
+          from hephaestus.providers.runpod.execution import RunPodExecutionAdapter
+          from hephaestus.providers.runpod.storage import RunPodNetworkVolumeStorage
+
+          launch = require_operator_launch()
+          identity = AnvilPodIdentity(os.environ["ANVIL_OBSERVED_ACTIVATION"])
+          config = RunPodConfig("EU-CZ-1", REGIONAL, "https://s3api-eu-cz-1.runpod.io", "https://api.runpod.io/v2")
+          secrets = EnvironmentSecretsProvider()
+          storage = RunPodNetworkVolumeStorage.from_boto3(config, secrets)
+          storage.head_volume()
+          journal = AnvilLaunchJournal(storage.client, REGIONAL, identity.marker, launch)
+          provider = RunPodExecutionAdapter(config, secrets, state_root=Path("/tmp/anvil-live-readback"))
+
+          def message(name):
+              try:
+                  return journal.read_message(name)
+              except FileNotFoundError:
+                  return None
+
+          for _ in range(6):
+              intent = journal.allocation_intent(launch.plan_ref)
+              pods = identity.discover(provider)
+              terminal = message("terminal-request")
+              if terminal:
+                  print("ANVIL_OBSERVED_TERMINAL=" + json.dumps({
+                      "known_pod_ids": terminal["known_pod_ids"],
+                      "provider_confirmed_absent": not identity._known_live(provider, set(terminal["known_pod_ids"])),
+                      "packet_ref": terminal["packet_ref"],
+                  }, sort_keys=True), flush=True)
+                  break
+              if intent and len(pods) == 1:
+                  pod = pods[0]
+                  if not identity.qualified(pod, region=intent["region"], sku=intent["gpu"],
+                                            maximum_rate=Decimal(intent["all_in_hour_ceiling_usd"])):
+                      raise PermissionError("observed exact Pod differs from authorized placement")
+                  runtime = message("runtime")
+                  print("ANVIL_OBSERVED_LIVE=" + json.dumps({
+                      "pod_id": pod["id"], "gpu": intent["gpu"], "region": intent["region"],
+                      "provider_status": pod.get("status"), "all_in_hour_ceiling_usd": intent["all_in_hour_ceiling_usd"],
+                      "runtime_ref": runtime["runtime_ref"] if runtime else None,
+                      "verified_slot_attestations": [
+                          slot for slot in range(4)
+                          if (message(f"slot-{slot}-attestation") or {}).get("status") == "verified"
+                      ],
+                  }, sort_keys=True), flush=True)
+                  break
+              print("ANVIL_OBSERVED_WAIT=" + json.dumps({
+                  "intent_consumed": intent is not None, "exact_pods": len(pods),
+              }, sort_keys=True), flush=True)
+              sleep(5)
+          PY
