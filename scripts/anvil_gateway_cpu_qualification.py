@@ -24,6 +24,19 @@ from threading import Thread
 from urllib.request import Request,urlopen
 from urllib.error import URLError,HTTPError
 from anvil_live_pod_gateway import Gateway,command_executor,serve
+# This container is a credential-free, network-disabled CPU fixture only.
+# Capture full local pip failure output here, never in the deployed gateway.
+_original_run=subprocess.run
+def observe_run(args,*a,**kw):
+    result=_original_run(args,*a,**kw)
+    if isinstance(args,list) and args[1:3]==["-m","pip"]:
+        print("ANVIL_CPU_PIP_ARGV="+json.dumps(args),flush=True)
+        for label,data in (("STDOUT",result.stdout),("STDERR",result.stderr)):
+            if data:
+                print("ANVIL_CPU_PIP_"+label+"="+data.decode("utf-8","replace")[-20000:],flush=True)
+        print("ANVIL_CPU_PIP_RETURN="+str(result.returncode),flush=True)
+    return result
+subprocess.run=observe_run
 fixture=Path("/fixture")
 manifest=json.loads((fixture/"manifest.json").read_bytes())
 os.environ.update(manifest["tls_env"])
