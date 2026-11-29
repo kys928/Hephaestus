@@ -7,6 +7,8 @@
   "maximum_pods": 1,
   "global_volume": "cmw51pjsk000007l9a0mv1jga",
   "regional_volume": "cviwpryzao",
+  "cpu_run_id": 46272924636,
+  "overlay_sha256": "20f3371fcb0784b4135cf06399e26b20421facd28959ea04152cfa70d6bdb4e9",
   "predecessor": {
     "execution_id": "operator-20261129-offline-qualified-one-gpu-0.65-usd-2400s",
     "activation": "9102fcb11a2d7fb5d8b4d291e9a745bdbc90f223",
