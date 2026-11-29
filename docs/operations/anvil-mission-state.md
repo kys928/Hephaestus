@@ -348,3 +348,5 @@ Last paid activation 3473737 allocated exact Pod wzn7u6paax3phw; authenticated s
 Qualification 46263451165 succeeded: 52 tests, actual localhost encrypted TLS health/authenticated one-shot execution, exact prior cleanup and new approval unused, fresh discovery found two A40 candidates (EU-SE-1 MEDIUM and CA-MTL-1 LOW), plus L40 and RTX A6000 cost/funding eligible. Activate genuine specialist mission with direct TCP, 40-minute hard lease, existing $0.65 total cost bound. No claim of live TCP qualification until actual worker exchange.
 
 Activated `669959fe1201fc8b863093fdb297cb6192cd9c12`; mission 46263534271 and watchdog 46263534240 both in progress. Retired activation triggers without cancellation. Physical allocation and live direct TCP qualification not yet verified.
+
+Independent read-only launch readback 46263634227 succeeded at 2026-11-29T12:42:12.7819200Z: exact Pod `8y72zr204bv1y2`, NVIDIA A40, EU-SE-1, RUNNING, ownership and placement qualified, authenticated pinned-TLS gateway HTTP 200 ready. No runtime_ref yet at readback. Retire temporary observation workflow. No claim of model load or genuine inference until verified receipts.
