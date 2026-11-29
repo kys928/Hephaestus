@@ -67,6 +67,7 @@ def provider_state(pod):
     row["runtime_reported"] = isinstance(pod.get("runtime"), dict)
     ports = pod.get("ports")
     row["http_port_declared"] = "8787/http" in ports if isinstance(ports, list) else None
+    row["tcp_port_declared"] = "8787/tcp" in ports if isinstance(ports,list) else None
     return row
 
 

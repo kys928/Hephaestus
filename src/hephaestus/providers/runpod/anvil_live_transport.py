@@ -1,10 +1,13 @@
 """Exact HTTPS worker transport; never retry an execution POST."""
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from base64 import b64encode
+import ipaddress
+import ssl
 import json
 import re
 from time import sleep
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -59,3 +62,74 @@ class AnvilGatewayClient:
                 raise ValueError("unrecognized bounded worker response")
             sleep(3)
         raise TimeoutError("worker result unresolved at deadline; no automatic retry")
+
+
+def new_session_tls(deadline):
+    """Ephemeral self-signed server certificate, trusted only by this controller."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key=ec.generate_private_key(ec.SECP256R1())
+    name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"anvil-session")])
+    cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name)
+          .public_key(key.public_key()).serial_number(x509.random_serial_number())
+          .not_valid_before(datetime.now(timezone.utc)-timedelta(minutes=2))
+          .not_valid_after(deadline+timedelta(minutes=2))
+          .add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True)
+          .sign(key,hashes.SHA256()))
+    pem=cert.public_bytes(serialization.Encoding.PEM)
+    secret=key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption())
+    return pem, {"ANVIL_TLS_CERT_B64":b64encode(pem).decode(),"ANVIL_TLS_KEY_B64":b64encode(secret).decode()}
+
+
+def direct_endpoint(pod):
+    """Resolve the exact provider-reported v2 public TCP mapping, never guess."""
+    runtime=pod.get("runtime")
+    ports=runtime.get("ports") if isinstance(runtime,dict) else None
+    if not isinstance(ports,list):
+        raise ConnectionRefusedError("worker TCP mapping not ready")
+    rows=[row for row in ports if isinstance(row,dict) and row.get("private")==8787 and row.get("type")=="tcp"]
+    if len(rows)!=1:
+        raise ConnectionRefusedError("exact worker TCP mapping not ready")
+    row=rows[0]
+    try:
+        addr=ipaddress.ip_address(row.get("ip"))
+    except ValueError:
+        raise ConnectionRefusedError("worker public IP not ready") from None
+    port=row.get("public")
+    if not addr.is_global or type(port) is not int or not 1<=port<=65535:
+        raise ConnectionRefusedError("worker public TCP endpoint not ready")
+    host=f"[{addr}]" if addr.version==6 else str(addr)
+    return f"https://{host}:{port}"
+
+
+class DirectAnvilGatewayClient(AnvilGatewayClient):
+    """TLS trust is limited to the exact ephemeral certificate; no proxy or redirect."""
+    def __init__(self,pod_id,token,deadline,certificate,read_provider):
+        super().__init__(pod_id,token,deadline)
+        self.read_provider=read_provider
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname=False  # peer identity is the unique session certificate, not the NAT IP
+        context.verify_mode=ssl.CERT_REQUIRED
+        context.minimum_version=ssl.TLSVersion.TLSv1_2
+        context.load_verify_locations(cadata=certificate.decode("ascii"))
+        self.opener=build_opener(ProxyHandler({}),HTTPSHandler(context=context),NoRedirect())
+        self.base=None
+
+    def request(self,path,raw=None):
+        # Resolve before any operation, then freeze the endpoint after health.
+        # The certificate remains the authority even if a public IP is reused.
+        if self.base is None:
+            base=direct_endpoint(self.read_provider())
+            self.base=base
+            try:
+                result=super().request(path,raw)
+            except Exception:
+                self.base=None
+                raise
+            if path=="/health" and result!={"status":"ready"}:
+                self.base=None
+            return result
+        return super().request(path,raw)

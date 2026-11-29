@@ -4,6 +4,8 @@ The controller supplies a digest-pinned source archive and hashed dependency
 lock. No control-plane credentials, shell command endpoint or model downloads.
 """
 from datetime import datetime, timezone
+from base64 import b64decode
+import ssl
 from hashlib import sha256
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -123,7 +125,7 @@ def command_executor(root, deadline, source_hash, lock_hash):
         if remaining <= 0:
             raise TimeoutError("execution deadline reached")
         env = {k: v for k, v in os.environ.items() if k not in {
-            "ANVIL_LIVE_TOKEN", "RUNPOD_API_KEY", "ANVIL_POSTGRES_DSN",
+            "ANVIL_LIVE_TOKEN", "ANVIL_TLS_KEY_B64", "ANVIL_TLS_CERT_B64", "RUNPOD_API_KEY", "ANVIL_POSTGRES_DSN",
             "RUNPOD_S3_ACCESS_KEY_ID", "RUNPOD_S3_SECRET_ACCESS_KEY", "HF_TOKEN", "GITHUB_TOKEN",
         }}
         env.update(PYTHONPATH=str(source / "src"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
@@ -229,6 +231,35 @@ def serve(gateway):
                 self.reply(400, {"status": "rejected"})
 
     server = ThreadingHTTPServer(("0.0.0.0", 8787), Handler)
+    cert_b64=os.environ.get("ANVIL_TLS_CERT_B64")
+    key_b64=os.environ.get("ANVIL_TLS_KEY_B64")
+    if cert_b64 or key_b64:
+        if not cert_b64 or not key_b64:
+            raise PermissionError("incomplete session TLS material")
+        cert_path=gateway.root/"session-cert.pem"
+        key_path=gateway.root/"session-key.pem"
+        for path,encoded in ((cert_path,cert_b64),(key_path,key_b64)):
+            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+            with os.fdopen(fd,"wb") as stream:
+                stream.write(b64decode(encoded,validate=True))
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version=ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cert_path,key_path)
+        # Set timeout before TLS handshake on each accepted connection; no stalled
+        # public client can block the server's acceptance loop indefinitely.
+        original_get=server.get_request
+        def get_tls_request():
+            conn,addr=original_get()
+            conn.settimeout(3)
+            try:
+                return context.wrap_socket(conn,server_side=True),addr
+            except Exception:
+                conn.close()
+                raise
+        server.get_request=get_tls_request
+        cert_path.unlink()
+        key_path.unlink()
+        print("ANVIL_GATEWAY_EVENT=tls_enabled",flush=True)
     print("ANVIL_GATEWAY_EVENT=listener_bound", flush=True)
     server.timeout = 1
     try:

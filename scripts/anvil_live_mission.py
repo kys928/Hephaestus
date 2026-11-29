@@ -35,8 +35,8 @@ from hephaestus.providers.runpod.anvil_live_lease import (
     MAX_RATE, DISK_ALLOWANCE, CLEANUP_RESERVE_SECONDS, LIVE_LEASE_SECONDS, fundable,
 )
 from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedReader, AnvilRetainedWriter
-from hephaestus.providers.runpod.anvil_renewed_allocation import APPROVAL, RenewedAnvilAllocation
-from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient
+from hephaestus.providers.runpod.anvil_operator_allocation import APPROVAL, OperatorAnvilAllocation
+from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient, new_session_tls
 from hephaestus.providers.runpod.anvil_live_startup import (
     gateway_launch, health_probe, provider_state, startup_log_signals, WorkerHealthFailure,
 )
@@ -151,7 +151,7 @@ class Mission:
         s3config=RunPodConfig("EU-CZ-1",REGIONAL,self.config.s3_endpoint_url,self.config.api_base_url)
         storage=RunPodNetworkVolumeStorage.from_boto3(s3config,secrets)
         storage.head_volume()
-        self.mailbox=RenewedAnvilAllocation(storage.client,REGIONAL,self.marker,APPROVAL)
+        self.mailbox=OperatorAnvilAllocation(storage.client,REGIONAL,self.marker,APPROVAL)
         # Distinct remote reads; separate reviewer process receives its own client.
         self.reader=AnvilRetainedReader(storage.client,REGIONAL,self.marker)
         verify_runtime(self.plan["investigation"])
@@ -250,12 +250,14 @@ def allocate(mission,authority,deadline,price_ref,known):
     region,sku=mission.selected["region"],mission.selected["gpu"]
     token=token_hex(32)
     print("::add-mask::"+token,flush=True)
+    certificate,tls_env=new_session_tls(deadline)
+    print("::add-mask::"+tls_env["ANVIL_TLS_KEY_B64"],flush=True)
     source=(ROOT/"scripts/anvil_live_pod_gateway.py").read_bytes()
     entrypoint,cmd=gateway_launch(source)
     body={"name":BASE_NAME,"gpu":{"id":sku,"count":1},"cloud":"SECURE","dataCenterIds":[region],
-          "image":IMAGE,"disk":20,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/http"],
+          "image":IMAGE,"disk":20,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/tcp"],
           "entrypoint":entrypoint,"cmd":cmd,
-          "env":{"ANVIL_LIVE_ACTIVATION":mission.marker,"ANVIL_LIVE_TOKEN":token,
+          "env":{**tls_env,"ANVIL_LIVE_ACTIVATION":mission.marker,"ANVIL_LIVE_TOKEN":token,
                  "ANVIL_PRICE_REF":price_ref,"ANVIL_GPU_SKU":sku,
                  "ANVIL_DEADLINE_UTC":deadline.isoformat(),"ANVIL_SOURCE_SHA256":mission.source_hash,
                  "ANVIL_PACKAGE_LOCK_SHA256":LOCK_HASH,"ANVIL_AUTHORITY_PUBLIC_HEX":authority.public_key_hex,
@@ -297,7 +299,8 @@ def allocate(mission,authority,deadline,price_ref,known):
     known.add(pod_id)
     print("ANVIL_LIVE_EXACT_POD="+pod_id,flush=True)
     mission.provider_check(pod_id)
-    return pod_id,AnvilGatewayClient(pod_id,token,deadline)
+    return pod_id,DirectAnvilGatewayClient(pod_id,token,deadline,certificate,
+        lambda:mission.provider_check(pod_id))
 
 
 def select_and_allocate(mission,authority,deadline,hard_deadline,known,*,pause=sleep):
