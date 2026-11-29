@@ -21,6 +21,16 @@ def bootstrap(investigation: str) -> str:
     )
 
 
+def register_scope_sql(investigation: str) -> str:
+    """Owner-only additive registration; never recreate roles or edit prior scope."""
+    from hephaestus.schemas.anvil_scientific import INVESTIGATION
+    if investigation != INVESTIGATION:
+        raise PermissionError("only the reviewed separate scientific v2 scope is supported")
+    return ("BEGIN;\n"
+            f"INSERT INTO anvil.writer VALUES ('{_collection(investigation)}', 1);\n"
+            "COMMIT;\n")
+
+
 def connect_runtime():
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
@@ -87,13 +97,15 @@ def verify_runtime(investigation: str) -> None:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["emit-sql", "verify-runtime"])
+    parser.add_argument("action", choices=["emit-sql", "emit-register-scope-sql", "verify-runtime"])
     parser.add_argument("investigation")
     args = parser.parse_args()
     if not args.investigation or len(args.investigation) > 128:
         parser.error("investigation identity must contain 1 to 128 characters")
     if args.action == "emit-sql":
         print(bootstrap(args.investigation))
+    elif args.action == "emit-register-scope-sql":
+        print(register_scope_sql(args.investigation))
     else:
         try:
             verify_runtime(args.investigation)

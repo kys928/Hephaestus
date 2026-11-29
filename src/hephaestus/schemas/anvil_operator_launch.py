@@ -20,6 +20,8 @@ class AnvilPredecessor:
     pod_id: str
     packet_ref: str
     review_ref: str
+    plan_ref: str | None = None  # Explicit predecessor plan for a new investigation.
+    accepted_count: int = 0
 
     def __post_init__(self):
         require_execution_id(self.execution_id)
@@ -29,6 +31,12 @@ class AnvilPredecessor:
             raise ValueError("predecessor requires the exact previous Pod")
         require_digest(self.packet_ref)
         require_digest(self.review_ref)
+        if self.plan_ref is not None:
+            require_digest(self.plan_ref)
+        if type(self.accepted_count) is not int or not 0 <= self.accepted_count <= 4:
+            raise ValueError("predecessor admitted count must be exact and bounded")
+        if self.accepted_count and self.plan_ref is None:
+            raise ValueError("nonempty predecessor requires explicit plan identity")
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +57,8 @@ class AnvilOperatorLaunch:
         require_digest(self.plan_ref)
         if self.execution_id == self.predecessor.execution_id:
             raise ValueError("a new launch must have a distinct execution identifier")
+        if self.predecessor.accepted_count and self.predecessor.plan_ref == self.plan_ref:
+            raise ValueError("nonempty predecessor requires a separate investigation plan")
         if not re.fullmatch(r"0\.[0-9]{2}", self.maximum_usd) or not 0 < self.budget <= Decimal("0.65"):
             raise ValueError("operator launch exceeds the inherited cost envelope")
         if type(self.lease_seconds) is not int or not 0 < self.lease_seconds <= 2400:

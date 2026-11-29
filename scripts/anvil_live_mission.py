@@ -22,7 +22,7 @@ from urllib.error import URLError
 import anvil_global_audit_control as audit
 from anvil_live_pod_gateway import make_prebuilt_payload
 from anvil_neon_bootstrap import connect_runtime, verify_runtime
-from anvil_operator_launch import BUNDLE, SOURCE_PATHS, require_operator_launch
+from anvil_operator_launch import BUNDLE, SOURCE_PATHS, require_operator_launch, bundle_for_plan
 from hephaestus.control.anvil_attestation import AnvilAuthority
 from hephaestus.control.anvil_context import AnvilAdmission, material_collection
 from hephaestus.control.anvil_dispatch import AnvilDispatch
@@ -128,7 +128,7 @@ class Mission:
         self.artifacts=FileSystemArtifactStore(self.root/"artifacts")
         self.repository=SQLiteStateRepository(self.root/"state.sqlite")
         self.queue=SQLiteJobQueue(self.root/"jobs.sqlite",maximum_attempts=1)
-        self.bundle=json.loads(BUNDLE.read_bytes())
+        self.bundle=bundle_for_plan(self.launch.plan_ref)
         self.plan_ref=publish_frozen_inputs(self.bundle,self.artifacts)
         self.plan=self.bundle["plan"]["document"]
         self.material=frozenset(self.plan["material_refs"])

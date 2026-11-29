@@ -24,11 +24,24 @@ from hephaestus.state.anvil_postgres import PostgresAnvilState
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = ROOT / "configs/research/anvil_diagnosis_planner_first_live_v1.json"
+SCIENTIFIC_BUNDLE = ROOT / "configs/research/anvil_diagnosis_planner_scientific_v2.json"
 AUTHORIZATION = ROOT / "configs/research/anvil_operator_launch.json"
 SOURCE_PATHS = (
     "src", "scripts", "configs/models", "docs/evidence/role-model-stack-v1/certification.json",
     "requirements-anvil-live.lock", "configs/research/anvil_runtime_image_qualification.json",
+    str(BUNDLE.relative_to(ROOT)), str(SCIENTIFIC_BUNDLE.relative_to(ROOT)),
 )
+
+
+def bundle_for_plan(plan_ref):
+    matches = [json.loads(path.read_bytes()) for path in (BUNDLE, SCIENTIFIC_BUNDLE)]
+    matches = [bundle for bundle in matches if bundle["plan"]["ref"] == plan_ref]
+    if len(matches) != 1 or matches[0].get("execution_authorized") is not False:
+        raise PermissionError("launch does not select exactly one supported frozen input bundle")
+    from hephaestus.control.anvil_live import digest
+    if digest(matches[0]["plan"]["document"]) != plan_ref:
+        raise PermissionError("selected frozen plan digest differs")
+    return matches[0]
 
 
 def require_operator_launch(*, qualified=True):
@@ -44,10 +57,10 @@ def require_operator_launch(*, qualified=True):
     if (
         launch.global_volume != GLOBAL
         or launch.regional_volume != REGIONAL
-        or launch.plan_ref != json.loads(BUNDLE.read_bytes())["plan"]["ref"]
         or (qualified and launch.cpu_run_id is None)
     ):
         raise PermissionError("launch scope or required CPU qualification differs")
+    bundle_for_plan(launch.plan_ref)
     return launch
 
 
@@ -82,7 +95,7 @@ def preflight(launch):
         journal.verify_previous(provider)
         if journal.allocation_intent(launch.plan_ref) is not None or identity.discover(provider):
             raise PermissionError("launch already consumed or exact worker still exists")
-    bundle = json.loads(BUNDLE.read_bytes())
+    bundle = bundle_for_plan(launch.plan_ref)
     investigation = bundle["plan"]["document"]["investigation"]
     verify_runtime(investigation)
     board = PostgresAnvilState(connect_runtime, investigation, 1, lambda _: False, lambda *_: False)

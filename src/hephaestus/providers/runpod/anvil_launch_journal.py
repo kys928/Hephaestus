@@ -36,7 +36,7 @@ class AnvilLaunchJournal(AnvilRetainedWriter):
 
     def verify_previous(self, provider):
         previous = self.launch.predecessor
-        plan_ref = self.launch.plan_ref
+        plan_ref = previous.plan_ref or self.launch.plan_ref
         prior = AnvilRetainedWriter(self.client, self.bucket, previous.activation)
         key = super()._allocation_key(plan_ref).removesuffix(".json") + f"/{previous.execution_id}.json"
         intent = prior.read_allocation(key, plan_ref)
@@ -59,14 +59,17 @@ class AnvilLaunchJournal(AnvilRetainedWriter):
         ):
             raise PermissionError("predecessor terminal evidence differs")
         packet = read_verified_json(prior, previous.packet_ref)
-        if packet.get("accepted_count") != 0 or packet.get("primary_cleanup_confirmed") is not True:
-            raise PermissionError("a prior scientific frontier requires recovery before a fresh launch")
+        if (packet.get("plan_ref") != plan_ref or packet.get("accepted_count") != previous.accepted_count
+                or packet.get("primary_cleanup_confirmed") is not True):
+            raise PermissionError("predecessor retained scientific outcome differs from the declared closure")
+        if previous.accepted_count and plan_ref == self.launch.plan_ref:
+            raise PermissionError("a nonempty prior scientific frontier cannot be restarted")
         AnvilAuthority(ready["public_key_hex"], ready["public_key_ref"]).verify(
             prior, previous.review_ref, schema="anvil.execution-review.v1", expected={
                 "plan_ref": plan_ref,
                 "packet_ref": previous.packet_ref,
                 "frontier": packet["frontier"],
-                "accepted_count": 0,
+                "accepted_count": previous.accepted_count,
                 "independent_restore": True,
                 "independent_cleanup_confirmed": True,
                 "execution_authorized": False,
