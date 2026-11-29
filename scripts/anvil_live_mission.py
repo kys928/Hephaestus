@@ -36,7 +36,7 @@ from hephaestus.providers.runpod.anvil_live_lease import (
     MAX_RATE, DISK_ALLOWANCE, CLEANUP_RESERVE_SECONDS, LIVE_LEASE_SECONDS, fundable,
 )
 from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedReader, AnvilRetainedWriter
-from hephaestus.providers.runpod.anvil_operator_allocation import APPROVAL, OperatorAnvilAllocation
+from hephaestus.providers.runpod.anvil_offline_allocation import APPROVAL, OperatorAnvilAllocation
 from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient, new_session_tls, WorkerOperationFailure
 from hephaestus.providers.runpod.anvil_live_startup import (
     gateway_launch, health_probe, provider_state, startup_log_signals, WorkerHealthFailure,

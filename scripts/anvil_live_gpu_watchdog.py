@@ -11,7 +11,7 @@ from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity, REGIO
 from hephaestus.providers.runpod.config import RunPodConfig
 from hephaestus.providers.runpod.execution import RunPodExecutionAdapter
 from hephaestus.providers.runpod.storage import RunPodNetworkVolumeStorage
-from hephaestus.providers.runpod.anvil_operator_allocation import APPROVAL, OperatorAnvilAllocation
+from hephaestus.providers.runpod.anvil_offline_allocation import APPROVAL, OperatorAnvilAllocation
 from hephaestus.providers.runpod.anvil_hardware import GPU_NAMES, valid_region
 
 
