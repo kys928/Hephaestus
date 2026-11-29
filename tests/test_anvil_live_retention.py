@@ -84,3 +84,67 @@ def test_renewal_requires_exact_original_terminal_evidence():
     a=renewal.RenewedAnvilAllocation(S3(),"cviwpryzao","a"*40,renewal.APPROVAL)
     with pytest.raises(PermissionError,match="original consumed"):
         a.verify_previous(None)
+
+
+def test_operator_launch_reuses_journal_and_preserves_predecessor(tmp_path):
+    from hashlib import sha256
+
+    key = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
+    from hephaestus.control.anvil_live_review import OffPodAuthority
+    from hephaestus.providers.runpod.anvil_launch_journal import AnvilLaunchJournal
+    from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity
+    from hephaestus.providers.runpod.execution import RunPodApiError
+    from hephaestus.schemas.anvil_operator_launch import AnvilOperatorLaunch, AnvilPredecessor
+    from hephaestus.storage.verified import canonical_bytes
+
+    class Provider:
+        def list_pods(self):
+            return []
+
+        def get_pod(self, pod_id):
+            assert pod_id == "previous123"
+            raise RunPodApiError("fixture Pod absent", status_code=404)
+
+    client = S3()
+    bucket, marker = "cviwpryzao", "a" * 40
+    plan = "sha256:" + "f" * 64
+    previous = AnvilRetainedWriter(client, bucket, marker)
+    artifacts = FileSystemArtifactStore(tmp_path)
+    frontier = "sha256:" + "c" * 64
+    packet_ref = publish(artifacts, {"accepted_count": 0, "primary_cleanup_confirmed": True, "frontier": frontier})
+    authority = OffPodAuthority(key.Ed25519PrivateKey.generate())
+    review_ref = authority.sign(artifacts, {
+        "schema": "anvil.execution-review.v1", "plan_ref": plan, "packet_ref": packet_ref, "frontier": frontier,
+        "accepted_count": 0, "independent_restore": True, "independent_cleanup_confirmed": True,
+        "execution_authorized": False,
+    })
+    for ref in (packet_ref, review_ref):
+        previous.retain(ref, artifacts)
+    previous.publish_message("ready", {
+        "plan_ref": plan, "activation": marker, "public_key_hex": authority.verifier.public_key_hex,
+        "public_key_ref": authority.verifier.public_key_ref,
+    })
+    previous.publish_message("terminal-request", {
+        "packet_ref": packet_ref, "known_pod_ids": ["previous123"], "primary_cleanup_confirmed": True,
+    })
+    previous.publish_message("terminal-review", {"review_ref": review_ref})
+    intent = {
+        "schema": "anvil.first-live-allocation-intent.v1", "plan_ref": plan, "approval": "previous-operator",
+        "activation": marker, "operation_id": AnvilPodIdentity(marker).operation_id,
+    }
+    old_key = previous._allocation_key(plan).removesuffix(".json") + "/previous-operator.json"
+    client.put_object(Bucket=bucket, Key=old_key, Body=canonical_bytes(intent))
+    launch = AnvilOperatorLaunch("operator-next", plan, "0.50", 2100, 1, "global", bucket,
+                                 AnvilPredecessor("previous-operator", marker, "previous123", packet_ref, review_ref))
+    journal = AnvilLaunchJournal(client, bucket, "b" * 40, launch)
+    new_intent = {**intent, "activation": "b" * 40, "maximum_usd": "0.50", "maximum_pods": 1, "lease_seconds": 2100}
+    with pytest.raises(PermissionError, match="predecessor"):
+        journal.consume_allocation(plan, new_intent)
+    journal.verify_previous(Provider())
+    journal.consume_allocation(plan, new_intent)
+    recorded = AnvilLaunchJournal(client, bucket, "d" * 40, launch)
+    recorded.verify_previous(Provider())
+    assert recorded.allocation_intent(plan)["previous_intent_sha256"] == sha256(canonical_bytes(intent)).hexdigest()
+    with pytest.raises(PermissionError, match="already consumed"):
+        recorded.consume_allocation(plan, dict(new_intent, activation="d" * 40))
+    assert client.objects[bucket, old_key] == canonical_bytes(intent)

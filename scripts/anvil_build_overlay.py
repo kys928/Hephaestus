@@ -20,7 +20,7 @@ LOCK_HASH = "01dd1ff5af4241ac9b6f97f02009dcf21f30836fb3fa1687576eeece96d93c92"
 
 def package_overlay(overlay, destination, *, uid, gid):
     expanded_bytes = 0
-    with destination.open("xb") as output, gzip.GzipFile(filename="", fileobj=output, mtime=0) as compressed:
+    with destination.open("xb") as output, gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w") as archive:
             for path in sorted(overlay.rglob("*")):
                 info = archive.gettarinfo(path, arcname=path.relative_to(overlay).as_posix())
@@ -79,7 +79,7 @@ def build_overlay(wheels, destination):
             subprocess.run(runtime + ["-m", "pip", "check"], check=True)
             subprocess.run(runtime + [
                 "/repo/scripts/anvil_effective_environment.py", "/repo/requirements-anvil-live.lock",
-                "/out/effective.json",
+                "/out/effective.json", "/out/overlay",
             ], check=True)
             expected = json.loads((ROOT / "configs/research/anvil_runtime_image_qualification.json").read_bytes())
             actual = json.loads((root / "effective.json").read_bytes())

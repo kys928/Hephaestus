@@ -81,8 +81,10 @@ def test_lost_post_acknowledgement_does_not_retry():
 def test_failed_worker_step_reports_only_allowlisted_categories(tmp_path):
     import subprocess
     from hephaestus.providers.runpod.anvil_live_transport import WorkerOperationFailure
-    error=gateway.command_failure("pip_install",subprocess.CompletedProcess([],1,b"",b"SECRET no space left on device"))
-    assert error.detail=={"step":"pip_install","reason":"disk_exhausted","returncode":1}
+    stderr = b"SECRET no space left on device"
+    error=gateway.command_failure("pip_install",subprocess.CompletedProcess([],1,b"",stderr))
+    assert error.detail == {"step": "pip_install", "reason": "disk_exhausted", "returncode": 1,
+                            "stdout_bytes": 0, "stderr_bytes": len(stderr)}
     client=AnvilGatewayClient("fixture123","a"*64,datetime.now(timezone.utc)+timedelta(seconds=5))
     client.request=lambda path,raw=None:{"status":"consumed"} if raw is not None else {"status":"failed","detail":error.detail}
     with pytest.raises(WorkerOperationFailure) as exc:
@@ -124,7 +126,24 @@ def test_offline_setup_payload_verifies_every_locked_wheel(tmp_path):
 def test_pep668_failure_classification():
     import subprocess
     error=gateway.command_failure("pip_install",subprocess.CompletedProcess([],1,b"",b"error: externally-managed-environment"))
-    assert error.detail=={"step":"pip_install","reason":"externally_managed_environment","returncode":1}
+    assert error.detail["step"] == "pip_install"
+    assert error.detail["reason"] == "externally_managed_environment"
+
+
+def test_cuda_subprocess_failure_keeps_stage_and_type_without_raw_data():
+    import subprocess
+    from hephaestus.providers.runpod.anvil_live_transport import WorkerOperationFailure
+
+    stdout = b"ANVIL_WORKER_STAGE=planner_load\nprivate model input\n"
+    stderr = b"secret path\nANVIL_WORKER_EXCEPTION=OutOfMemoryError:cuda_out_of_memory\n"
+    child_failure = gateway.command_failure("cuda_qualification", subprocess.CompletedProcess([], 1, stdout, stderr))
+    observed = WorkerOperationFailure("qualify", {"detail": child_failure.detail}).diagnostic
+    assert observed["operation_stage"] == "planner_load"
+    assert observed["worker_exception"] == "OutOfMemoryError"
+    assert observed["worker_reason"] == "cuda_out_of_memory"
+    assert observed["stderr_bytes"] == len(stderr)
+    assert "secret path" not in json.dumps(observed)
+    assert "private model input" not in json.dumps(observed)
 
 
 def test_prebuilt_payload_extracts_without_package_manager(tmp_path):

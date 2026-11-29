@@ -18,6 +18,7 @@ from hephaestus.jobs import SQLiteJobQueue
 from hephaestus.production.original_cuda_identity import verified_original_roles
 from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedWriter, AnvilRetainedReader
 from hephaestus.schemas.anvil import ContributionOrigin
+from hephaestus.schemas.anvil_operator_launch import AnvilOperatorLaunch
 from hephaestus.state.anvil import AnvilState
 from hephaestus.storage.filesystem import FileSystemArtifactStore
 from hephaestus.storage.sqlite import SQLiteStateRepository
@@ -78,6 +79,7 @@ def test_complete_independent_handoff_without_real_compute(tmp_path,monkeypatch)
     class FixtureMission(mod.Mission):
         def __init__(self,mode):
             self.marker=marker
+            self.launch=AnvilOperatorLaunch.read(ROOT/"configs/research/anvil_operator_launch.json")
             self.root=tmp_path/mode
             self.root.mkdir()
             self.artifacts=FileSystemArtifactStore(self.root/"artifacts")
@@ -141,7 +143,7 @@ def test_complete_independent_handoff_without_real_compute(tmp_path,monkeypatch)
                     loads.append({"schema":"anvil.cuda-offline-load.v1","pod_id":"fixture123","role":role,
                         "model_id":model.model_id,"revision":model.revision,"adapter_sha256":model.adapter.sha256,
                         "manifest_sha256":MANIFEST,"cuda":"12.8","environment":env,
-                        "generation_count":0,"peak_allocated_bytes":100,"gpu_sku":"NVIDIA RTX A6000","gpu_name":"NVIDIA RTX A6000","vram_bytes":48*1024**3,"compute_capability":[8,6]})
+                        "generation_count":0,"peak_allocated_bytes":100,"bf16_cuda_probe":True,"gpu_sku":"NVIDIA RTX A6000","gpu_name":"NVIDIA RTX A6000","vram_bytes":48*1024**3,"compute_capability":[8,6]})
                 runtime={"schema":"anvil.qualified-runtime.v1","pod_id":"fixture123",
                     "source_sha256":primary.source_hash,"lock_sha256":mod.LOCK_HASH,"loads":loads}
                 return {"runtime":runtime,"runtime_ref":digest(runtime)}
@@ -170,7 +172,8 @@ def test_complete_independent_handoff_without_real_compute(tmp_path,monkeypatch)
         mission.mailbox.consume_allocation(mission.plan_ref,{
             "schema":"anvil.first-live-allocation-intent.v1","plan_ref":mission.plan_ref,
             "activation":mission.marker,"source_sha256":mission.source_hash,"price_ref":price_ref,
-            "operation_id":mission.identity.operation_id,"deadline":deadline.isoformat(),"gpu":"NVIDIA RTX A6000","region":"CA-MTL-1","maximum_usd":"0.65","maximum_pods":1})
+            "operation_id":mission.identity.operation_id,"deadline":deadline.isoformat(),"gpu":"NVIDIA RTX A6000","region":"CA-MTL-1","maximum_usd":"0.65","maximum_pods":1,
+            "lease_seconds":2400,"all_in_hour_ceiling_usd":"0.60"})
         known.add("fixture123")
         return "fixture123",Worker()
     monkeypatch.setattr(mod,"allocate",allocate)

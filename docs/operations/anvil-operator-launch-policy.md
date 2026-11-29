@@ -1,6 +1,6 @@
 # Anvil operator-directed execution policy
 
-**State: paused pending operator direction after balance recovery.** No automatic launch when credit changes. Existing activated commits are immutable; their independent cleanup remains enabled.
+An explicit operator instruction is required for a paid launch. Balance changes never trigger a launch. Historical activation commits and exact cleanup evidence remain in custody.
 
 ## Authorization and scope
 
@@ -10,6 +10,10 @@ An explicit operator instruction to launch a defined mission is the authorizatio
 
 Preserve model/runtime compatibility, authenticated funding and provider availability, exact Global Volume identity, resource ownership, independent cleanup, reproducible evidence and protection against duplicate provider creates. A lost provider acknowledgement requires reconciliation, not another create. Read-only catalog rechecks and global reselection are allowed within the approved mission. An exhausted balance is a real blocker, not an approval question.
 
-## Remaining migration
+## Operator launch configuration
 
-The historical Anvil pilot still has a fixed one-use grant identifier and a frozen investigation-specific implementation. Its immutable consumption records must remain. A reusable operator-launch interface must replace this pilot-specific activation mechanism with per-launch identifiers and explicit scope, allowing a later explicitly authorized mission without rewriting code, resetting prior records, or requesting redundant approval. This migration is not implemented by the cost-policy correction and must be qualified before reuse. No paid execution is triggered by this document.
+Record the unique execution identifier, frozen plan reference, exact storage scope, authorized total cost and lease in [the launch document](../../configs/research/anvil_operator_launch.json). Bind the previous consumed launch to its activation, exact Pod, terminal packet and signed review. Qualify the source on the pinned CPU image, then record the successful Actions run ID and SHA-256 of the retained overlay. The controller checks that the qualified and launched worker source trees match and hashes the downloaded overlay before it contacts RunPod.
+
+The read-only preflight checks prior exact Pod absence, the signed terminal review, unused intent, current placement and the initial Neon frontier. Activate both reviewed workflow templates together for an authorized push to the integration branch. Keep the default workflow allowlist and retire temporary triggers after dispatch. Future launches of this frozen plan can reuse the templates and runtime code with a new authorization document.
+
+The durable intent is keyed by plan and execution identifier across activation commits. A read-only or pre-intent infrastructure retry can retain that identifier. Once consumed, it can only reconcile the exact operation and complete cleanup. A new authorization uses a new identifier and preserves earlier consumption. If any scientific contribution is already accepted, use the retained frontier and receipts for recovery before considering further paid work under this plan.

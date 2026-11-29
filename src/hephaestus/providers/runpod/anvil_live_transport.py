@@ -22,7 +22,15 @@ class WorkerOperationFailure(RuntimeError):
         allowed_steps={"source_extract","dependency_lock","pip_install","pip_check","cuda_qualification","specialist_inference","environment_imports"}
         allowed_reasons={"archive_rejected","lock_mismatch","externally_managed_environment","disk_exhausted","dependency_hash_mismatch","dependency_unavailable",
                          "network_or_dns","tls_certificate","package_conflict","permission_denied","nonzero_exit",
-                         "timeout","process_start_failed","output_ceiling","filesystem_failure","import_failure","effective_environment_mismatch"}
+                         "timeout","process_start_failed","output_ceiling","filesystem_failure","import_failure","effective_environment_mismatch",
+                         "native_library","cuda_out_of_memory","cuda_runtime","generation_timeout","model_integrity","global_mount"}
+        allowed_stages = {"environment_imports", "cuda_probe", "global_mount", "model_manifest", "diagnosis_adapter",
+                          "diagnosis_load", "planner_adapter", "planner_load", "capsule_verification",
+                          "specialist_inference"}
+        allowed_exceptions = {"TypeError", "ValueError", "PermissionError", "FileNotFoundError", "OSError",
+                              "RuntimeError", "KeyError", "ImportError", "ModuleNotFoundError", "TimeoutError",
+                              "TimeoutExpired", "OutOfMemoryError", "ReadError", "BadZipFile",
+                              "LocalEntryNotFoundError", "SafetensorError", "JSONDecodeError"}
         self.diagnostic={"stage":"worker_"+name,"reason":"worker_operation_failed","exception":"WorkerOperationFailure"}
         if isinstance(detail,dict) and detail.get("step") in allowed_steps and detail.get("reason") in allowed_reasons:
             self.diagnostic["worker_step"]=detail["step"]
@@ -30,6 +38,14 @@ class WorkerOperationFailure(RuntimeError):
             rc=detail.get("returncode")
             if type(rc) is int and -255<=rc<=255:
                 self.diagnostic["returncode"]=rc
+            if detail.get("operation_stage") in allowed_stages:
+                self.diagnostic["operation_stage"] = detail["operation_stage"]
+            if detail.get("exception_type") in allowed_exceptions:
+                self.diagnostic["worker_exception"] = detail["exception_type"]
+            for key in ("stdout_bytes", "stderr_bytes", "worker_free_disk_bytes"):
+                count = detail.get(key)
+                if type(count) is int and 0 <= count < 2**63:
+                    self.diagnostic[key] = count
 
 
 class AnvilGatewayClient:
@@ -48,7 +64,8 @@ class AnvilGatewayClient:
         req = Request(self.base + path, data=raw, headers={
             "Authorization": "Bearer " + self.token, "Content-Type": "application/octet-stream",
         }, method="GET" if raw is None else "POST")
-        with self.opener.open(req, timeout=min(20, remaining)) as response:
+        socket_timeout = 90 if path == "/execute/setup" else 20
+        with self.opener.open(req, timeout=min(socket_timeout, remaining)) as response:
             body = response.read(2 * 1024 * 1024 + 1)
             if len(body) > 2 * 1024 * 1024:
                 raise ValueError("worker result exceeds payload ceiling")
@@ -68,6 +85,11 @@ class AnvilGatewayClient:
         while datetime.now(timezone.utc) < self.deadline:
             try:
                 result = self.request("/result/" + name)
+            except HTTPError as exc:
+                if exc.code < 500:
+                    raise
+                sleep(3)
+                continue
             except (URLError, TimeoutError, OSError):
                 sleep(3)
                 continue

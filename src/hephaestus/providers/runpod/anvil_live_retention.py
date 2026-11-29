@@ -95,10 +95,13 @@ class AnvilRetainedWriter(AnvilRetainedReader):
         return "hephaestus/anvil/first-live/plan-consumption/" + plan_ref[7:] + ".json"
 
     def allocation_intent(self, plan_ref):
-        import json
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", plan_ref):
             raise ValueError("exact plan digest required")
-        key = self._allocation_key(plan_ref)
+        return self.read_allocation(self._allocation_key(plan_ref), plan_ref)
+
+    def read_allocation(self, key, plan_ref):
+        import json
+
         try:
             response = self.client.get_object(Bucket=self.bucket, Key=key)
         except Exception as exc:

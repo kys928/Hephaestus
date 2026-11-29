@@ -3,14 +3,15 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from time import sleep
 from hephaestus.providers.runpod.anvil_hardware import GPU_NAMES, valid_region
-from hephaestus.providers.runpod.anvil_live_lease import GLOBAL, MAX_RATE, DISK_ALLOWANCE, LIVE_LEASE_SECONDS, fundable, mission_cost, MAX_POD_COST_USD
+from hephaestus.providers.runpod.anvil_live_lease import GLOBAL, DISK_ALLOWANCE, LIVE_LEASE_SECONDS, fundable, mission_cost, MAX_POD_COST_USD
 from hephaestus.providers.runpod.cost_intelligence import REST_URL, usd
 from hephaestus.providers.runpod.anvil_placement_diagnostics import safe_failure
 
 API="https://api.runpod.io/v2"
 STOCK={"HIGH":0,"MEDIUM":1,"LOW":2}
 
-def discover(pricing,report=lambda d:None,*,attempts=3,pause=sleep):
+def discover(pricing, report=lambda d: None, *, attempts=3, pause=sleep,
+             lease_seconds=LIVE_LEASE_SECONDS, budget=MAX_POD_COST_USD):
     if type(attempts) is not int or not 1<=attempts<=3:
         raise ValueError("regional scan count outside fixed bound")
     volume=pricing._request(API+"/global-volumes/"+GLOBAL,"GET",None)
@@ -32,15 +33,15 @@ def discover(pricing,report=lambda d:None,*,attempts=3,pause=sleep):
         if row.get("secure") is not True: reason="secure_unavailable"
         elif type(row.get("memory")) is not int or row["memory"]<48: reason="insufficient_vram"
         elif rate is None or rate<=0: reason="unknown_price"
-        elif mission_cost(rate+DISK_ALLOWANCE)>MAX_POD_COST_USD: reason="mission_cost_ceiling"
-        elif not fundable(account,rate+DISK_ALLOWANCE): reason="prepaid_funding"
+        elif mission_cost(rate+DISK_ALLOWANCE, lease_seconds)>budget: reason="mission_cost_ceiling"
+        elif not fundable(account, rate+DISK_ALLOWANCE, lease_seconds, budget=budget): reason="prepaid_funding"
         if reason:
             rejected.append({"gpu":sku,"reason":reason,"hourly_usd":str(rate) if rate is not None else None})
         else:
             eligible[sku]=(rate,row["memory"])
-    report({"schema":"anvil.gpu-eligibility.v1","lease_seconds":LIVE_LEASE_SECONDS,
-            "eligible_skus":sorted(eligible),"rejected":rejected,"maximum_pod_cost_usd":str(MAX_POD_COST_USD),
-            "derived_hourly_ceiling_usd":str(MAX_RATE),"allocation_attempted":False})
+    report({"schema":"anvil.gpu-eligibility.v1","lease_seconds":lease_seconds,
+            "eligible_skus":sorted(eligible),"rejected":rejected,"maximum_pod_cost_usd":str(budget),
+            "derived_hourly_ceiling_usd":str(budget * Decimal(3600) / lease_seconds),"allocation_attempted":False})
     raw=pricing._request(API+"/catalog/datacenters","GET",None)
     rows=raw.get("dataCenters",raw.get("datacenters",[])) if isinstance(raw,dict) else raw
     regions=sorted({r["id"] for r in rows if isinstance(r,dict) and valid_region(r.get("id"))})

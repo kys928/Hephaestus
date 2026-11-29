@@ -43,7 +43,7 @@ def verify_loaded_runtime(result, *, pod_id, source_sha256, lock_sha256, image_q
             "schema": "anvil.cuda-offline-load.v1", "pod_id": pod_id, "role": role,
             "model_id": model.model_id, "revision": model.revision, "adapter_sha256": model.adapter.sha256,
             "manifest_sha256": MANIFEST, "cuda": expected_environment["cuda"],
-            "environment": expected_environment, "generation_count": 0,
+            "environment": expected_environment, "generation_count": 0, "bf16_cuda_probe": True,
         }
         peak = row.get("peak_allocated_bytes")
         ceiling=48*1024**3
@@ -54,7 +54,7 @@ def verify_loaded_runtime(result, *, pod_id, source_sha256, lock_sha256, image_q
                 raise PermissionError("selected hardware qualification differs")
             if any(row.get(k)!=runtime["loads"][0].get(k) for k in ("gpu_sku","gpu_name","vram_bytes","compute_capability")):
                 raise PermissionError("load receipts disagree about selected hardware")
-        if (any(row.get(k) != v for k,v in expected.items())
+        if (any(row.get(k) != v for k,v in expected.items()) or row.get("bf16_cuda_probe") is not True
                 or type(peak) is not int or not 0 < peak <= ceiling):
             raise PermissionError("exact model load or qualified environment differs")
     return result["runtime_ref"]

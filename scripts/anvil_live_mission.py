@@ -22,6 +22,7 @@ from urllib.error import URLError
 import anvil_global_audit_control as audit
 from anvil_live_pod_gateway import make_prebuilt_payload
 from anvil_neon_bootstrap import connect_runtime, verify_runtime
+from anvil_operator_launch import BUNDLE, SOURCE_PATHS, require_operator_launch
 from hephaestus.control.anvil_attestation import AnvilAuthority
 from hephaestus.control.anvil_context import AnvilAdmission, material_collection
 from hephaestus.control.anvil_dispatch import AnvilDispatch
@@ -33,16 +34,16 @@ from hephaestus.jobs import SQLiteJobQueue
 from hephaestus.production.original_cuda_identity import verified_original_roles
 from hephaestus.providers.runpod.anvil_live_lease import (
     AnvilPodIdentity, BASE_NAME, REGION, REGIONAL, GLOBAL, GPU, IMAGE,
-    MAX_RATE, DISK_ALLOWANCE, CLEANUP_RESERVE_SECONDS, LIVE_LEASE_SECONDS, fundable,
+    DISK_ALLOWANCE, CLEANUP_RESERVE_SECONDS, fundable,
 )
-from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedReader, AnvilRetainedWriter
-from hephaestus.providers.runpod.anvil_offline_allocation import APPROVAL, OperatorAnvilAllocation
+from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedReader
+from hephaestus.providers.runpod.anvil_launch_journal import AnvilLaunchJournal
 from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient, new_session_tls, WorkerOperationFailure
 from hephaestus.providers.runpod.anvil_live_startup import (
     gateway_launch, health_probe, provider_state, startup_log_signals, WorkerHealthFailure,
 )
 from hephaestus.providers.runpod.config import RunPodConfig
-from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing, usd
 from hephaestus.providers.runpod.anvil_dynamic_placement import discover
 from hephaestus.providers.runpod.anvil_hardware import GPU_NAMES, valid_region
 from hephaestus.providers.runpod.anvil_placement_diagnostics import (
@@ -61,7 +62,6 @@ from hephaestus.storage.verified import canonical_bytes, read_verified_json
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "requirements-anvil-live.lock"
 IMAGE_QUALIFICATION = ROOT / "configs/research/anvil_runtime_image_qualification.json"
-BUNDLE = ROOT / "configs/research/anvil_diagnosis_planner_first_live_v1.json"
 LOCK_HASH = "01dd1ff5af4241ac9b6f97f02009dcf21f30836fb3fa1687576eeece96d93c92"
 IMAGE_QUALIFICATION_HASH = "58250b8f506bc80f1e53c03a0cb88f3674155a59e4f9418f09a2abf73d6c5ffd"
 
@@ -73,9 +73,7 @@ def now():
 def source_archive(marker):
     if subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()!=marker:
         raise PermissionError("checked out source differs from activation")
-    tar = subprocess.check_output(["git","archive","--format=tar",marker,"src","scripts","configs/models",
-        "docs/evidence/role-model-stack-v1/certification.json","requirements-anvil-live.lock",
-        "configs/research/anvil_runtime_image_qualification.json"],cwd=ROOT)
+    tar = subprocess.check_output(["git","archive","--format=tar",marker,*SOURCE_PATHS],cwd=ROOT)
     packed = gzip.compress(tar,mtime=0)
     if len(tar)>64*1024**2 or len(packed)>16*1024**2:
         raise ValueError("source archive exceeds gateway limits")
@@ -85,8 +83,7 @@ def source_archive(marker):
 def independent_deadline(marker):
     # Reuse the independently hosted, previously exercised Actions handshake.
     audit.WATCHDOG_FILE="anvil-live-gpu-watchdog.yml"
-    audit.LEASE_MINUTES=LIVE_LEASE_SECONDS//60
-    return audit.active_watchdog(marker)
+    return audit.active_watchdog(marker, lease_seconds=require_operator_launch().lease_seconds)
 
 
 def check_reviewer_active(marker):
@@ -123,11 +120,7 @@ def copy_ref(reader, artifacts, ref):
 class Mission:
     def __init__(self,mode):
         self.marker=os.environ["GITHUB_SHA"]
-        if (os.environ.get("GITHUB_REPOSITORY")!="kys928/Hephaestus"
-                or os.environ.get("GITHUB_REF")!="refs/heads/feature/anvil-integration"
-                or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"
-                or os.environ.get("ANVIL_FIRST_LIVE_ACTIVATION")!=APPROVAL):
-            raise PermissionError("fresh exact approved one-shot activation required")
+        self.launch = require_operator_launch()
         self.identity=AnvilPodIdentity(self.marker)
         self.selected=None
         self.root=Path("/tmp")/("anvil-live-"+os.environ["GITHUB_RUN_ID"]+"-"+mode)
@@ -151,7 +144,10 @@ class Mission:
             overlay=Path(os.environ["ANVIL_PREBUILT_OVERLAY"])
             if not overlay.is_file() or overlay.stat().st_size>128*1024*1024:
                 raise PermissionError("missing bounded CPU-prepared package overlay")
-            self.setup_payload=make_prebuilt_payload(self.source,overlay.read_bytes())
+            raw_overlay=overlay.read_bytes()
+            if sha256(raw_overlay).hexdigest() != self.launch.overlay_sha256:
+                raise PermissionError("overlay bytes differ from the successful CPU qualification")
+            self.setup_payload=make_prebuilt_payload(self.source,raw_overlay)
             self.setup_payload_hash=sha256(self.setup_payload).hexdigest()
             print("ANVIL_OFFLINE_SETUP_PAYLOAD="+json.dumps({"bytes":len(self.setup_payload),"sha256":self.setup_payload_hash}),flush=True)
         self.config=RunPodConfig(REGION,REGIONAL,"https://s3api-eu-cz-1.runpod.io","https://api.runpod.io/v2")
@@ -160,7 +156,7 @@ class Mission:
         s3config=RunPodConfig("EU-CZ-1",REGIONAL,self.config.s3_endpoint_url,self.config.api_base_url)
         storage=RunPodNetworkVolumeStorage.from_boto3(s3config,secrets)
         storage.head_volume()
-        self.mailbox=OperatorAnvilAllocation(storage.client,REGIONAL,self.marker,APPROVAL)
+        self.mailbox=AnvilLaunchJournal(storage.client,REGIONAL,self.marker,self.launch)
         # Distinct remote reads; separate reviewer process receives its own client.
         self.reader=AnvilRetainedReader(storage.client,REGIONAL,self.marker)
         verify_runtime(self.plan["investigation"])
@@ -197,7 +193,10 @@ class Mission:
 
     def provider_check(self,pod_id):
         pod=self.provider.get_pod(pod_id)
-        if not self.selected or not self.identity.qualified(pod,region=self.selected["region"],sku=self.selected["gpu"]):
+        if not self.selected or not self.identity.qualified(
+            pod, region=self.selected["region"], sku=self.selected["gpu"],
+            maximum_rate=min(self.launch.maximum_rate, Decimal(self.selected["all_in_hour_ceiling_usd"])),
+        ):
             raise PermissionError("provider worker differs from approved scope")
         return pod
 
@@ -224,6 +223,7 @@ class PreIntentStockLost(RuntimeError):
 def quote(mission):
     mission.selected=None
     eligibility=[]
+    scope = {"lease_seconds": mission.launch.lease_seconds, "budget": mission.launch.budget}
     pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
     def report(doc):
         if doc.get("schema")=="anvil.gpu-eligibility.v1":
@@ -231,11 +231,12 @@ def quote(mission):
         ref=publish(mission.artifacts,doc)
         mission.retain(ref)
         print("ANVIL_PLACEMENT_DIAGNOSTIC="+json.dumps(dict(doc,diagnostic_ref=ref),sort_keys=True),flush=True)
-    for candidate in discover(pricing,report,attempts=1):
+    for candidate in discover(pricing, report, attempts=1, **scope):
         config=RunPodConfig(candidate["region"],REGIONAL,mission.config.s3_endpoint_url,mission.config.api_base_url)
         provider=RunPodExecutionAdapter(config,EnvironmentSecretsProvider(),state_root=mission.root/"provider")
         try:
-            doc=inspect_with_rechecks(pricing,provider,region=candidate["region"],gpu=candidate["gpu"],report=report)
+            doc=inspect_with_rechecks(pricing,provider,region=candidate["region"],gpu=candidate["gpu"],
+                                      report=report, **scope)
         except PlacementFailure as error:
             if not retryable_placement(error):
                 raise
@@ -282,7 +283,7 @@ def allocate(mission,authority,deadline,price_ref,known):
     q=pricing.quote_gpu(gpu_id=sku,datacenter_id=region)
     total=q.price_usd_per_hour+DISK_ALLOWANCE
     if (q.gpu_memory_gb<48 or total>Decimal(mission.selected["all_in_hour_ceiling_usd"])
-            or not fundable(account,total)):
+            or not fundable(account, total, mission.launch.lease_seconds, budget=mission.launch.budget)):
         raise PermissionError("fresh pre-intent price or bounded funding differs")
     try:
         recheck_exact_stock(mission.provider,sku,report=report_stock)
@@ -298,7 +299,9 @@ def allocate(mission,authority,deadline,price_ref,known):
         "activation":mission.marker,"source_sha256":mission.source_hash,"price_ref":price_ref,
         "setup_payload_sha256":mission.setup_payload_hash,
         "operation_id":mission.identity.operation_id,"deadline":deadline.isoformat(),
-        "gpu":sku,"region":region,"maximum_usd":"0.65","maximum_pods":1})
+        "gpu":sku,"region":region,"maximum_usd":mission.launch.maximum_usd,
+        "maximum_pods":mission.launch.maximum_pods,"lease_seconds":mission.launch.lease_seconds,
+        "all_in_hour_ceiling_usd":mission.selected["all_in_hour_ceiling_usd"]})
     # One durable provider intent. A lost acknowledgement is reconciled by the
     # independent marker watcher; never invoke this allocator twice.
     pod=mission.provider._create_pod(body,operation_id=mission.marker,gpu_type_ids=[sku])
@@ -309,7 +312,8 @@ def allocate(mission,authority,deadline,price_ref,known):
         raise PermissionError("invalid created provider Pod identity")
     known.add(pod_id)
     print("ANVIL_LIVE_EXACT_POD="+pod_id,flush=True)
-    mission.provider_check(pod_id)
+    observed = mission.provider_check(pod_id)
+    print("ANVIL_LIVE_PROVIDER_GPU_RATE=" + str(usd(observed.get("costPerHr", observed.get("cost")))), flush=True)
     return pod_id,DirectAnvilGatewayClient(pod_id,token,deadline,certificate,
         lambda:mission.provider_check(pod_id))
 
@@ -454,6 +458,9 @@ def controller(mission):
     except Exception as error:
         failure=type(error).__name__
         failure_detail=error.diagnostic if isinstance(error,(PlacementFailure,WorkerHealthFailure,WorkerOperationFailure)) else safe_failure(stage,error)
+        if isinstance(error, WorkerOperationFailure):
+            failure_detail.update(source_sha256=mission.source_hash, lock_sha256=LOCK_HASH,
+                                  setup_payload_sha256=mission.setup_payload_hash)
         if isinstance(error,WorkerHealthFailure):
             # Preserve startup evidence before destroying the exact owned worker.
             try:
@@ -468,6 +475,9 @@ def controller(mission):
         # Provider cleanup precedes scientific closure, even on model failure.
         try:
             cleanup_confirmed=mission.identity.cleanup(mission.provider,known_ids=known)
+            print("ANVIL_LIVE_PRIMARY_CLEANUP=" + json.dumps({
+                "confirmed": cleanup_confirmed, "known_pod_ids": sorted(known),
+            }, sort_keys=True), flush=True)
         finally:
             checkpoint=mission.checkpoint()
             packet=build_review_packet(mission.dispatch,slot_records=slots,checkpoint_ref=checkpoint)
@@ -535,8 +545,11 @@ def reviewer(mission):
         if (price.get("gpu")!=intent.get("gpu") or price.get("region")!=intent.get("region")
                 or price.get("gpu") not in GPU_NAMES or not valid_region(price.get("region"))
                 or price.get("schema")!="anvil.first-live-price.v1" or price.get("existing_volume")!=GLOBAL
-                or not 0<Decimal(price["all_in_hour_ceiling_usd"])<=MAX_RATE
-                or intent.get("maximum_usd")!="0.65" or intent.get("maximum_pods")!=1):
+                or not 0<Decimal(price["all_in_hour_ceiling_usd"])<=mission.launch.maximum_rate
+                or intent.get("all_in_hour_ceiling_usd") != price["all_in_hour_ceiling_usd"]
+                or intent.get("maximum_usd")!=mission.launch.maximum_usd
+                or intent.get("maximum_pods")!=mission.launch.maximum_pods
+                or intent.get("lease_seconds")!=mission.launch.lease_seconds):
             raise PermissionError("independent placement identity or price differs")
         mission.selected=price
         runtime_ref=runtime["runtime_ref"]

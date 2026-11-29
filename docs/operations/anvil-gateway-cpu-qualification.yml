@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install '.[test,postgres,s3,independent-certification]'
-      - run: python -m pytest -q tests/test_anvil_direct_transport.py tests/test_anvil_live_gateway.py tests/test_anvil_live_mission.py tests/test_anvil_live_startup.py tests/test_anvil_live_lease.py tests/test_anvil_live_retention.py tests/test_anvil_dynamic_placement.py tests/test_anvil_placement_diagnostics.py
+      - run: python -m pytest -q tests/test_anvil_direct_transport.py tests/test_anvil_live_gateway.py tests/test_anvil_live_mission.py tests/test_anvil_live_startup.py tests/test_anvil_live_lease.py tests/test_anvil_live_retention.py tests/test_anvil_live_runtime.py tests/test_anvil_dynamic_placement.py tests/test_anvil_placement_diagnostics.py
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Acquire the same locked wheelhouse as live controller
+      - name: Acquire the locked wheels for the CPU overlay build
         run: |
           python -m pip --isolated --disable-pip-version-check download --index-url https://pypi.org/simple --no-cache-dir --require-hashes --no-deps --only-binary=:all: --dest /tmp/anvil-live-wheelhouse -r requirements-anvil-live.lock
           python -m pip install '.[independent-certification]'
@@ -46,3 +46,29 @@ jobs:
         env:
           PYTHONPATH: src
         run: python scripts/anvil_gateway_cpu_qualification.py /tmp/anvil-overlay.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-qualified-package-overlay
+          path: /tmp/anvil-overlay.tar.gz
+          retention-days: 2
+          if-no-files-found: error
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[postgres,s3,independent-certification]'
+      - name: Confirm current funding, historical closure and hosted frontier
+        if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+          ANVIL_POSTGRES_DSN: ${{ secrets.ANVIL_POSTGRES_DSN }}
+          PYTHONPATH: src
+        run: python scripts/anvil_operator_launch.py preflight

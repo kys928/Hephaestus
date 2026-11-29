@@ -21,7 +21,7 @@ def fixture():
         loads.append({"schema":"anvil.cuda-offline-load.v1","pod_id":"fixture123","role":role,
             "model_id":model.model_id,"revision":model.revision,"adapter_sha256":model.adapter.sha256,
             "manifest_sha256":MANIFEST,"cuda":"12.8","environment":env,
-            "generation_count":0,"peak_allocated_bytes":100})
+            "generation_count":0,"peak_allocated_bytes":100,"bf16_cuda_probe":True})
     runtime={"schema":"anvil.qualified-runtime.v1","pod_id":"fixture123",
              "source_sha256":"a"*64,"lock_sha256":"b"*64,"loads":loads}
     return runtime, dict(pod_id="fixture123",source_sha256="a"*64,lock_sha256="b"*64,image_qualification=image)
@@ -30,7 +30,7 @@ def fixture():
 def test_runtime_binding_and_mutations():
     runtime, args = fixture()
     assert verify_loaded_runtime({"runtime":runtime,"runtime_ref":digest(runtime)},**args)==digest(runtime)
-    for field,value in [("adapter_sha256","0"*64),("generation_count",1),("peak_allocated_bytes",0),
+    for field,value in [("adapter_sha256","0"*64),("generation_count",1),("peak_allocated_bytes",0),("bf16_cuda_probe",False),
                         ("environment",{}),("role","planner"),("pod_id","other123")]:
         bad=copy.deepcopy(runtime)
         bad["loads"][0][field]=value

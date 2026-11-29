@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+from shutil import disk_usage
 import subprocess
 import sys
 import tarfile
@@ -215,28 +216,64 @@ def extract_prebuilt_payload(raw,root,source_hash,lock_hash,payload_hash):
 
 
 class WorkerStepFailure(RuntimeError):
-    def __init__(self,step,reason,returncode=None):
+    def __init__(self, step, reason, returncode=None, **observations):
         super().__init__(step)
-        self.detail={"step":step,"reason":reason,"returncode":returncode}
+        self.detail = {"step": step, "reason": reason, "returncode": returncode, **observations}
 
 
-def command_failure(step,result):
-    # Only fixed categories, never raw subprocess output, package URLs, or env.
-    data=(result.stdout+result.stderr).lower()
+def diagnostic_reason(raw, default):
+    data = raw.lower()
     categories=[
         ("externally_managed_environment",(b"externally-managed-environment",)),
-        ("import_failure",(b"modulenotfounderror",b"importerror",b"undefined symbol")),
-        ("effective_environment_mismatch",(b"effective locked distribution differs",b"imported cryptography differs",b"pinned cuda torch differs")),
+        ("cuda_out_of_memory", (b"cuda out of memory", b"outofmemoryerror")),
+        ("cuda_runtime", (b"cuda error", b"cuda driver", b"failed exact cuda", b"bf16 cuda smoke")),
+        ("generation_timeout", (b"hard generation window",)),
+        ("native_library", (b"undefined symbol", b"cannot open shared object file")),
+        ("import_failure",(b"modulenotfounderror",b"importerror")),
+        ("effective_environment_mismatch", (b"effective locked distribution differs",
+          b"imported cryptography differs", b"pinned cuda torch differs", b"runtime overlay import origin")),
         ("disk_exhausted",(b"no space left on device",)),
         ("dependency_hash_mismatch",(b"do not match the hashes",b"hash mismatch")),
+        ("model_integrity", (b"model payload differs", b"tensor mapping differs", b"byte length differs")),
+        ("global_mount", (b"global volume mount absent", b"global mount absent", b"offline cache differs")),
         ("dependency_unavailable",(b"no matching distribution found",b"could not find a version")),
         ("network_or_dns",(b"temporary failure in name resolution",b"connection refused",b"network is unreachable",b"read timed out",b"connection broken")),
         ("tls_certificate",(b"certificate_verify_failed",b"certificate verify failed")),
         ("package_conflict",(b"has requirement",b"not installed",b"incompatible")),
         ("permission_denied",(b"permission denied",)),
     ]
-    reason=next((label for label,needles in categories if any(n in data for n in needles)),"nonzero_exit")
-    return WorkerStepFailure(step,reason,result.returncode)
+    return next((label for label, needles in categories if any(n in data for n in needles)), default)
+
+
+def report_worker_error(error):
+    # Only a type and fixed diagnosis can leave a disposable worker process.
+    reason = diagnostic_reason(str(error).encode("utf-8", errors="replace"), "nonzero_exit")
+    print(f"ANVIL_WORKER_EXCEPTION={type(error).__name__}:{reason}", file=sys.stderr, flush=True)
+
+
+def command_failure(step, result):
+    # Preserve bounded diagnostics without returning raw subprocess output.
+    observations = {"stdout_bytes": len(result.stdout), "stderr_bytes": len(result.stderr)}
+    stages = re.findall(rb"^ANVIL_WORKER_STAGE=([a-z_]{1,40})\r?$", result.stdout, re.MULTILINE)
+    if stages:
+        observations["operation_stage"] = stages[-1].decode("ascii")
+    errors = re.findall(
+        rb"^ANVIL_WORKER_EXCEPTION=([A-Za-z]{1,40}):([a-z_]{1,40})\r?$", result.stderr, re.MULTILINE
+    )
+    if errors:
+        exception_type, reason = errors[-1]
+        observations["exception_type"] = exception_type.decode("ascii")
+        reason = reason.decode("ascii")
+    else:
+        reason = diagnostic_reason(result.stderr, "nonzero_exit")
+    return WorkerStepFailure(step, reason, result.returncode, **observations)
+
+
+def filesystem_observation(root):
+    try:
+        return {"worker_free_disk_bytes": disk_usage(root).free}
+    except OSError:
+        return {}
 
 
 class Gateway:
@@ -289,8 +326,8 @@ class Gateway:
             result = {"status": "complete", "result": self.executor(name, raw)}
         except Exception as exc:
             result = {"status": "failed", "error_type": type(exc).__name__}
-            if isinstance(exc,WorkerStepFailure):
-                result["detail"]=exc.detail
+            if isinstance(exc, WorkerStepFailure):
+                result["detail"] = dict(exc.detail, **filesystem_observation(self.root))
         encoded = json.dumps(result, sort_keys=True, allow_nan=False).encode()
         if len(encoded) > MAX_CAPSULE:
             encoded = b'{"status":"failed","error_type":"ResultTooLarge"}'
@@ -312,18 +349,25 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
         env = {k: v for k, v in os.environ.items() if k not in {
             "ANVIL_LIVE_TOKEN", "ANVIL_TLS_KEY_B64", "ANVIL_TLS_CERT_B64", "RUNPOD_API_KEY", "ANVIL_POSTGRES_DSN",
             "RUNPOD_S3_ACCESS_KEY_ID", "RUNPOD_S3_SECRET_ACCESS_KEY", "HF_TOKEN", "GITHUB_TOKEN",
+            "PYTHONHOME", "PYTHONUSERBASE", "PYTHONPLATLIBDIR",
         }}
         env.update(PYTHONPATH=os.pathsep.join((str(source/"src"),str(root/"overlay"))),
-                   PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+                   PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1",
+                   HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         if runtime_ref is not None:
             env["ANVIL_RUNTIME_REF"] = runtime_ref
         try:
             result = subprocess.run(args, cwd=source, env=env, input=raw, capture_output=True,
                                     timeout=min(remaining, maximum_seconds), check=False)
-        except subprocess.TimeoutExpired:
-            raise WorkerStepFailure(step,"timeout") from None
-        except OSError:
-            raise WorkerStepFailure(step,"process_start_failed") from None
+        except subprocess.TimeoutExpired as error:
+            detail = command_failure(step, subprocess.CompletedProcess(
+                args, 0, error.stdout or b"", error.stderr or b""
+            )).detail
+            raise WorkerStepFailure(step, "timeout", exception_type=type(error).__name__,
+                                    **{key: detail[key] for key in
+                                       ("operation_stage", "stdout_bytes", "stderr_bytes") if key in detail}) from None
+        except OSError as error:
+            raise WorkerStepFailure(step, "process_start_failed", exception_type=type(error).__name__) from None
         if result.returncode:
             raise command_failure(step,result)
         if len(result.stdout)>MAX_CAPSULE:
@@ -334,14 +378,16 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
         if name == "setup":
             try:
                 extract_prebuilt_payload(raw,root,source_hash,lock_hash,payload_hash)
-            except OSError:
-                raise WorkerStepFailure("source_extract","filesystem_failure") from None
-            except Exception:
-                raise WorkerStepFailure("source_extract","archive_rejected") from None
+            except OSError as error:
+                reason = diagnostic_reason(str(error).encode(), "filesystem_failure")
+                raise WorkerStepFailure("source_extract", reason, exception_type=type(error).__name__) from None
+            except (ValueError, tarfile.TarError, zipfile.BadZipFile) as error:
+                raise WorkerStepFailure("source_extract", "archive_rejected",
+                                        exception_type=type(error).__name__) from None
             # No package manager, network access, or global site mutation on GPU.
             output=root/"effective.json"
             run([sys.executable,"-u","scripts/anvil_effective_environment.py",
-                 str(source/"requirements-anvil-live.lock"),str(output)],step="environment_imports")
+                 str(source/"requirements-anvil-live.lock"),str(output),str(root/"overlay")],step="environment_imports")
             expected=source/"configs/research/anvil_runtime_image_qualification.json"
             if json.loads(output.read_bytes())!=json.loads(expected.read_bytes()):
                 raise WorkerStepFailure("environment_imports","effective_environment_mismatch")

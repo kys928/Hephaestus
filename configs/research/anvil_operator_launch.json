@@ -1,0 +1,17 @@
+{
+  "schema": "anvil.operator-launch.v1",
+  "execution_id": "operator-20261129-overlay-391a3d4e",
+  "plan_ref": "sha256:a7d8d0e9bf44fec0981b5639fc3bce1d735865ed9fa0ab44256df6c6b63e1950",
+  "maximum_usd": "0.65",
+  "lease_seconds": 2400,
+  "maximum_pods": 1,
+  "global_volume": "cmw51pjsk000007l9a0mv1jga",
+  "regional_volume": "cviwpryzao",
+  "predecessor": {
+    "execution_id": "operator-20261129-offline-qualified-one-gpu-0.65-usd-2400s",
+    "activation": "9102fcb11a2d7fb5d8b4d291e9a745bdbc90f223",
+    "pod_id": "e87pr0mjhif7sq",
+    "packet_ref": "sha256:9481a23db1edd016ac760260310436473e39dd13a04b61f2ae6ec7aafa53bbac",
+    "review_ref": "sha256:510eb5986f3c9d47cbde7e5a097c46628df84fb3d0fb975ebd614fe5664d5247"
+  }
+}

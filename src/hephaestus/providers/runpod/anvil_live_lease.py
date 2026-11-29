@@ -45,9 +45,9 @@ def account_draw(account, hourly_total, seconds=LIVE_LEASE_SECONDS):
     return (hourly_total + account.already_spending_usd_per_hour) * Decimal(seconds) / Decimal(3600)
 
 
-def fundable(account, hourly_total, seconds=LIVE_LEASE_SECONDS):
+def fundable(account, hourly_total, seconds=LIVE_LEASE_SECONDS, *, budget=MAX_POD_COST_USD):
     return (not account.autopay_enabled and 0 < hourly_total
-            and mission_cost(hourly_total,seconds)<=MAX_POD_COST_USD
+            and mission_cost(hourly_total,seconds)<=budget
             and account.credit_balance_usd >= account_draw(account,hourly_total,seconds)+FUNDING_RESERVE_USD)
 CLEANUP_RESERVE_SECONDS = 300
 BASE_NAME = "hephaestus-anvil-first-live"
@@ -79,14 +79,14 @@ class AnvilPodIdentity:
             raise PermissionError("refuse cleanup of unowned provider resource")
         return pod["id"]
 
-    def qualified(self, pod, *, region=REGION, sku=GPU):
+    def qualified(self, pod, *, region=REGION, sku=GPU, maximum_rate=MAX_RATE):
         self.owned(pod)
         gpu = pod.get("gpu") or {}
         return (pod.get("cloud") == "SECURE" and valid_region(region) and pod.get("dataCenterId") == region
                 and sku in GPU_NAMES and gpu.get("id") == sku and gpu.get("count") == 1
                 and pod.get("image") == IMAGE and pod.get("mounts") == GlobalVolumeConfig(GLOBAL).mounts()
                 and type(pod.get("disk")) is int and 10 <= pod["disk"] <= MAX_DISK_GB
-                and 0 < usd(pod.get("costPerHr", pod.get("cost"))) <= MAX_RATE - DISK_ALLOWANCE)
+                and 0 < usd(pod.get("costPerHr", pod.get("cost"))) <= maximum_rate - DISK_ALLOWANCE)
 
     def discover(self, provider):
         rows = [row for row in provider.list_pods() if row.get("name") == self.name]

@@ -124,7 +124,7 @@ def watchdog(provider, name, marker):
         cleanup(provider, name, marker)
 
 
-def active_watchdog(marker):
+def active_watchdog(marker, *, lease_seconds=None):
     token = os.environ["GITHUB_TOKEN"]
     deadline = monotonic() + 150
     while monotonic() < deadline:
@@ -145,7 +145,7 @@ def active_watchdog(marker):
                     elapsed = datetime.now(timezone.utc) - started
                     if timedelta(seconds=0) <= elapsed <= timedelta(minutes=5):
                         print("INDEPENDENT_WATCHDOG_RUN=" + str(run["id"]), flush=True)
-                        return started + timedelta(minutes=LEASE_MINUTES)
+                        return started + timedelta(seconds=lease_seconds if lease_seconds is not None else LEASE_MINUTES * 60)
         sleep(6)
     raise RuntimeError("independent exact-Pod watchdog is not active")
 
