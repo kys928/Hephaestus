@@ -147,3 +147,24 @@ def test_prebuilt_payload_extracts_without_package_manager(tmp_path):
     root=tmp_path/"bad";root.mkdir()
     with pytest.raises(ValueError,match="unsafe"):
         gateway.extract_prebuilt_payload(bad,root,sha256(src).hexdigest(),sha256(lock).hexdigest(),sha256(bad).hexdigest())
+
+
+def test_overlay_packaging_requires_runner_ownership_and_normalizes_archive(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.syspath_prepend(str(Path(SPEC.origin).parent))
+    from anvil_build_overlay import package_overlay
+
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    entry = overlay / "module.py"
+    entry.write_text("value = 1\n")
+    uid, gid = os.geteuid(), os.getegid()
+    archive_one = tmp_path / "one.tar.gz"
+    archive_two = tmp_path / "two.tar.gz"
+    assert package_overlay(overlay, archive_one, uid=uid, gid=gid) == entry.stat().st_size
+    os.utime(entry, (10_000, 10_000))
+    package_overlay(overlay, archive_two, uid=uid, gid=gid)
+    assert archive_one.read_bytes() == archive_two.read_bytes()
+    with pytest.raises(PermissionError, match="owned by the build runner"):
+        package_overlay(overlay, tmp_path / "foreign.tar.gz", uid=uid + 1, gid=gid)

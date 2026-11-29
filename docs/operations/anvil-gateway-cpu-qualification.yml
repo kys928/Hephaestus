@@ -33,11 +33,16 @@ jobs:
         run: |
           python -m pip --isolated --disable-pip-version-check download --index-url https://pypi.org/simple --no-cache-dir --require-hashes --no-deps --only-binary=:all: --dest /tmp/anvil-live-wheelhouse -r requirements-anvil-live.lock
           python -m pip install '.[independent-certification]'
-      - name: Real offline setup with no container network
+      - name: Build and clean up the pinned-image overlay as the runner
         env:
           PYTHONPATH: src
         run: |
           set -euo pipefail
-          docker pull --platform linux/amd64 runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851
+          image=runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851
+          docker pull --platform linux/amd64 "$image"
+          docker image inspect --format 'ANVIL_IMAGE_CONFIG_USER={{json .Config.User}}' "$image"
           python scripts/anvil_build_overlay.py /tmp/anvil-live-wheelhouse /tmp/anvil-overlay.tar.gz
-          python scripts/anvil_gateway_cpu_qualification.py /tmp/anvil-overlay.tar.gz
+      - name: Run the relocated worker over TLS with no container network
+        env:
+          PYTHONPATH: src
+        run: python scripts/anvil_gateway_cpu_qualification.py /tmp/anvil-overlay.tar.gz

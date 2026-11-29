@@ -9,12 +9,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from anvil_build_overlay import IMAGE, LOCK_HASH
 from anvil_live_pod_gateway import make_prebuilt_payload
 from hephaestus.providers.runpod.anvil_live_transport import new_session_tls
 
 ROOT=Path(__file__).resolve().parents[1]
-IMAGE="runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851"
-LOCK_HASH="01dd1ff5af4241ac9b6f97f02009dcf21f30836fb3fa1687576eeece96d93c92"
 RUNNER=r'''
 from datetime import datetime,timezone
 from hashlib import sha256
@@ -110,7 +109,7 @@ def main():
         (root/"check.py").write_text(RUNNER)
         shutil.copyfile(ROOT/"scripts/anvil_live_pod_gateway.py",root/"anvil_live_pod_gateway.py")
         shutil.copyfile(ROOT/"configs/research/anvil_runtime_image_qualification.json",root/"expected.json")
-        subprocess.run(["docker","run","--rm","--network","none","--entrypoint","python",
+        subprocess.run(["docker","run","--rm","--platform","linux/amd64","--network","none","--entrypoint","python",
                         "-v",str(root)+":/fixture:ro",IMAGE,"/fixture/check.py"],check=True,cwd=ROOT)
 if __name__=="__main__":
     main()
