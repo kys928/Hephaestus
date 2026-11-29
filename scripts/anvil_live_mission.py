@@ -36,7 +36,7 @@ from hephaestus.providers.runpod.anvil_live_lease import (
 )
 from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedReader, AnvilRetainedWriter
 from hephaestus.providers.runpod.anvil_operator_allocation import APPROVAL, OperatorAnvilAllocation
-from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient, new_session_tls
+from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient, new_session_tls, WorkerOperationFailure
 from hephaestus.providers.runpod.anvil_live_startup import (
     gateway_launch, health_probe, provider_state, startup_log_signals, WorkerHealthFailure,
 )
@@ -441,7 +441,7 @@ def controller(mission):
             print("ANVIL_LIVE_ACCEPTED_SLOT="+str(slot),flush=True)
     except Exception as error:
         failure=type(error).__name__
-        failure_detail=error.diagnostic if isinstance(error,(PlacementFailure,WorkerHealthFailure)) else safe_failure(stage,error)
+        failure_detail=error.diagnostic if isinstance(error,(PlacementFailure,WorkerHealthFailure,WorkerOperationFailure)) else safe_failure(stage,error)
         if isinstance(error,WorkerHealthFailure):
             # Preserve startup evidence before destroying the exact owned worker.
             try:

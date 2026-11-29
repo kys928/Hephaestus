@@ -15,6 +15,23 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class WorkerOperationFailure(RuntimeError):
+    def __init__(self,name,result):
+        super().__init__("worker operation failed; no automatic retry")
+        detail=result.get("detail")
+        allowed_steps={"source_extract","dependency_lock","pip_install","pip_check","cuda_qualification","specialist_inference"}
+        allowed_reasons={"archive_rejected","lock_mismatch","disk_exhausted","dependency_hash_mismatch","dependency_unavailable",
+                         "network_or_dns","tls_certificate","package_conflict","permission_denied","nonzero_exit",
+                         "timeout","process_start_failed","output_ceiling"}
+        self.diagnostic={"stage":"worker_"+name,"reason":"worker_operation_failed","exception":"WorkerOperationFailure"}
+        if isinstance(detail,dict) and detail.get("step") in allowed_steps and detail.get("reason") in allowed_reasons:
+            self.diagnostic["worker_step"]=detail["step"]
+            self.diagnostic["worker_reason"]=detail["reason"]
+            rc=detail.get("returncode")
+            if type(rc) is int and -255<=rc<=255:
+                self.diagnostic["returncode"]=rc
+
+
 class AnvilGatewayClient:
     def __init__(self, pod_id, token, deadline):
         if (not re.fullmatch(r"[A-Za-z0-9]{4,40}", pod_id)
@@ -57,7 +74,7 @@ class AnvilGatewayClient:
             if result.get("status") == "complete":
                 return result["result"]
             if result.get("status") == "failed":
-                raise RuntimeError("worker operation failed; no automatic retry")
+                raise WorkerOperationFailure(name,result)
             if result.get("status") not in {"running", "not_started"}:
                 raise ValueError("unrecognized bounded worker response")
             sleep(3)

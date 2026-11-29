@@ -56,6 +56,28 @@ def extract_source(raw, destination, expected_hash):
                     raise ValueError("archive member length differs")
 
 
+class WorkerStepFailure(RuntimeError):
+    def __init__(self,step,reason,returncode=None):
+        super().__init__(step)
+        self.detail={"step":step,"reason":reason,"returncode":returncode}
+
+
+def command_failure(step,result):
+    # Only fixed categories, never raw subprocess output, package URLs, or env.
+    data=(result.stdout+result.stderr).lower()
+    categories=[
+        ("disk_exhausted",(b"no space left on device",)),
+        ("dependency_hash_mismatch",(b"do not match the hashes",b"hash mismatch")),
+        ("dependency_unavailable",(b"no matching distribution found",b"could not find a version")),
+        ("network_or_dns",(b"temporary failure in name resolution",b"connection refused",b"network is unreachable",b"read timed out",b"connection broken")),
+        ("tls_certificate",(b"certificate_verify_failed",b"certificate verify failed")),
+        ("package_conflict",(b"has requirement",b"not installed",b"incompatible")),
+        ("permission_denied",(b"permission denied",)),
+    ]
+    reason=next((label for label,needles in categories if any(n in data for n in needles)),"nonzero_exit")
+    return WorkerStepFailure(step,reason,result.returncode)
+
+
 class Gateway:
     def __init__(self, root, token, deadline, executor):
         if not re.fullmatch(r"[a-f0-9]{64}", token) or deadline.tzinfo is None:
@@ -106,6 +128,8 @@ class Gateway:
             result = {"status": "complete", "result": self.executor(name, raw)}
         except Exception as exc:
             result = {"status": "failed", "error_type": type(exc).__name__}
+            if isinstance(exc,WorkerStepFailure):
+                result["detail"]=exc.detail
         encoded = json.dumps(result, sort_keys=True, allow_nan=False).encode()
         if len(encoded) > MAX_CAPSULE:
             encoded = b'{"status":"failed","error_type":"ResultTooLarge"}'
@@ -120,7 +144,7 @@ class Gateway:
 def command_executor(root, deadline, source_hash, lock_hash):
     source = root / "source"
 
-    def run(args, raw=None, runtime_ref=None, maximum_seconds=600):
+    def run(args, raw=None, runtime_ref=None, maximum_seconds=600, *, step):
         remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
         if remaining <= 0:
             raise TimeoutError("execution deadline reached")
@@ -131,24 +155,34 @@ def command_executor(root, deadline, source_hash, lock_hash):
         env.update(PYTHONPATH=str(source / "src"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         if runtime_ref is not None:
             env["ANVIL_RUNTIME_REF"] = runtime_ref
-        result = subprocess.run(args, cwd=source, env=env, input=raw, capture_output=True,
-                                timeout=min(remaining, maximum_seconds), check=False)
-        if result.returncode or len(result.stdout) > MAX_CAPSULE:
-            raise RuntimeError("bounded worker command failed")
+        try:
+            result = subprocess.run(args, cwd=source, env=env, input=raw, capture_output=True,
+                                    timeout=min(remaining, maximum_seconds), check=False)
+        except subprocess.TimeoutExpired:
+            raise WorkerStepFailure(step,"timeout") from None
+        except OSError:
+            raise WorkerStepFailure(step,"process_start_failed") from None
+        if result.returncode:
+            raise command_failure(step,result)
+        if len(result.stdout)>MAX_CAPSULE:
+            raise WorkerStepFailure(step,"output_ceiling")
         return result.stdout.decode("utf-8")
 
     def execute(name, raw):
         if name == "setup":
-            extract_source(raw, source, source_hash)
+            try:
+                extract_source(raw, source, source_hash)
+            except Exception:
+                raise WorkerStepFailure("source_extract","archive_rejected") from None
             lock = source / "requirements-anvil-live.lock"
             if not lock.is_file() or sha256(lock.read_bytes()).hexdigest() != lock_hash:
-                raise PermissionError("reviewed dependency lock absent or altered")
+                raise WorkerStepFailure("dependency_lock","lock_mismatch")
             run([sys.executable, "-m", "pip", "install", "--require-hashes", "--no-deps",
-                 "--only-binary=:all:", "-r", str(lock)])
-            run([sys.executable, "-m", "pip", "check"])
+                 "--only-binary=:all:", "-r", str(lock)],step="pip_install")
+            run([sys.executable, "-m", "pip", "check"],step="pip_check")
             return {"source_sha256": source_hash, "lock_sha256": lock_hash}
         if name == "qualify":
-            out = run([sys.executable, "-u", "scripts/anvil_qualify_cuda_offline.py"], maximum_seconds=900)
+            out = run([sys.executable, "-u", "scripts/anvil_qualify_cuda_offline.py"], maximum_seconds=900,step="cuda_qualification")
             rows = []
             for line in out.splitlines():
                 if line.startswith("{"):
@@ -168,7 +202,7 @@ def command_executor(root, deadline, source_hash, lock_hash):
         runtime_ref = qualified["result"]["runtime_ref"]
         if json.loads(raw).get("runtime_ref") != runtime_ref:
             raise PermissionError("slot differs from actual worker load evidence")
-        out = run([sys.executable, "-u", "scripts/anvil_live_worker.py"], raw, runtime_ref=runtime_ref)
+        out = run([sys.executable, "-u", "scripts/anvil_live_worker.py"], raw, runtime_ref=runtime_ref,step="specialist_inference")
         rows = [json.loads(line.removeprefix("ANVIL_LIVE_RECEIPT=")) for line in out.splitlines()
                 if line.startswith("ANVIL_LIVE_RECEIPT=")]
         if len(rows) != 1:

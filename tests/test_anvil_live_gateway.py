@@ -76,3 +76,17 @@ def test_lost_post_acknowledgement_does_not_retry():
     client.request = request
     assert client.execute("slot-0", b"fixture") == {"fixture": True}
     assert [p for p, raw in calls if raw is not None] == ["/execute/slot-0"]
+
+
+def test_failed_worker_step_reports_only_allowlisted_categories(tmp_path):
+    import subprocess
+    from hephaestus.providers.runpod.anvil_live_transport import WorkerOperationFailure
+    error=gateway.command_failure("pip_install",subprocess.CompletedProcess([],1,b"",b"SECRET no space left on device"))
+    assert error.detail=={"step":"pip_install","reason":"disk_exhausted","returncode":1}
+    client=AnvilGatewayClient("fixture123","a"*64,datetime.now(timezone.utc)+timedelta(seconds=5))
+    client.request=lambda path,raw=None:{"status":"consumed"} if raw is not None else {"status":"failed","detail":error.detail}
+    with pytest.raises(WorkerOperationFailure) as exc:
+        client.execute("setup",b"fixture")
+    assert exc.value.diagnostic["worker_step"]=="pip_install"
+    assert exc.value.diagnostic["worker_reason"]=="disk_exhausted"
+    assert "SECRET" not in json.dumps(exc.value.diagnostic)
