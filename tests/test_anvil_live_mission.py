@@ -27,7 +27,8 @@ from hephaestus.storage.verified import canonical_bytes, read_verified_json
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def test_complete_independent_handoff_without_real_compute(tmp_path,monkeypatch):
+@pytest.mark.parametrize("planner_bare_digests", [False, True])
+def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch, planner_bare_digests):
     pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
     monkeypatch.syspath_prepend(str(ROOT/"scripts"))
     spec=spec_from_file_location("anvil_mission_fixture",ROOT/"scripts/anvil_live_mission.py")
@@ -157,6 +158,9 @@ def test_complete_independent_handoff_without_real_compute(tmp_path,monkeypatch)
             answer={k:vocab[k][0] for k in ("decision","action","primary_variable")}
             answer.update(confidence=.5,uncertainties=["CPU fixture only"],evidence_refs=[task.evidence[0].ref],
                           rationale="Synthetic integration fixture, never scientific evidence.")
+            rejected = planner_bare_digests and name == "slot-1"
+            if rejected:
+                answer["evidence_refs"] = [ref.removeprefix("sha256:") for ref in answer["evidence_refs"]]
             output=canonical_bytes(answer).decode()
             prompt=contract.prompt(task)
             receipt=dict(schema="role-inference.v1",status="accepted",role=task.role,run_id=task.run_id,
@@ -167,6 +171,11 @@ def test_complete_independent_handoff_without_real_compute(tmp_path,monkeypatch)
                 tokenizer_id=model.model_id,tokenizer_revision=model.revision,evidence_refs=[e.ref for e in task.evidence],
                 generator="PinnedTransformersRoleGenerator",seed=271828,max_new_tokens=512,
                 execution={"device":"cuda:0","gpu_name":"NVIDIA RTX A6000","cuda_version":"12.8","generated_token_ids":[1,2]})
+            if rejected:
+                with pytest.raises(ValueError, match="missing, duplicate or empty evidence") as parsed:
+                    contract.parse(task.role, output, {e.ref for e in task.evidence})
+                receipt.pop("answer")
+                receipt.update(status="rejected", error=str(parsed.value))
             return {"receipt_ref":digest(receipt),"document":receipt}
     def allocate(mission,authority,deadline,price_ref,known):
         mission.mailbox.consume_allocation(mission.plan_ref,{
@@ -187,15 +196,28 @@ def test_complete_independent_handoff_without_real_compute(tmp_path,monkeypatch)
     threads=[Thread(target=run,args=(fn,m),daemon=True) for fn,m in [(mod.reviewer,reviewer),(mod.controller,primary)]]
     for t in threads:t.start()
     for t in threads:t.join(20)
-    assert not errors, repr(errors)
     assert not any(t.is_alive() for t in threads)
-    assert len(contexts)==4 and contexts[0]==contexts[1] and contexts[2]==contexts[3]
-    assert len(contexts[2]["advisory_history"])==2
+    assert contexts[0] == contexts[1]
     assert closed==["fixture123"]
     snap=primary.dispatch.admission._board.replay(plan["investigation"])
-    assert len(snap.contributions)==4
     review=primary.repository.all("anvil.live-execution-review")
     assert len(review)==1 and review[0]["scientific_review_pending"] is True
+    if planner_bare_digests:
+        assert [str(error) for error in errors] == ["bounded first live mission ended unresolved"]
+        assert len(contexts) == 2 and len(snap.contributions) == 1
+        packet = read_verified_json(primary.artifacts, review[0]["packet_ref"])
+        terminal = primary.mailbox.read_message("terminal-request")
+        rejected = terminal["slot_records"][1]
+        assert packet["execution_failure_detail"] == {
+            "stage": "slot_1", "reason": "independent_receipt_rejected", "exception": "SpecialistReceiptRejected",
+            "receipt_ref": rejected["receipt_ref"], "retention_ref": rejected["retention_ref"],
+        }
+        assert [slot["status"] for slot in packet["slots"]] == ["accepted", "rejected", "missing", "missing"]
+    else:
+        assert not errors, repr(errors)
+        assert len(contexts) == 4 and contexts[2] == contexts[3]
+        assert len(contexts[2]["advisory_history"]) == 2
+        assert len(snap.contributions) == 4
 
 
 def test_pre_intent_rediscovery_never_retries_create(monkeypatch):

@@ -220,6 +220,18 @@ class PreIntentStockLost(RuntimeError):
     """Only raised before the durable intent or any provider create operation."""
 
 
+class SpecialistReceiptRejected(RuntimeError):
+    def __init__(self, slot, receipt_ref, retention_ref):
+        super().__init__("independent reviewer rejected the specialist receipt")
+        self.diagnostic = {
+            "stage": f"slot_{slot}",
+            "reason": "independent_receipt_rejected",
+            "exception": type(self).__name__,
+            "receipt_ref": receipt_ref,
+            "retention_ref": retention_ref,
+        }
+
+
 def quote(mission):
     mission.selected=None
     eligibility=[]
@@ -444,9 +456,11 @@ def controller(mission):
                 "capsule_ref":capsule_ref,"receipt_ref":receipt_ref})
             review,_=wait_message(mission.mailbox,f"slot-{slot}-attestation",deadline)
             mission.import_refs(review["retention_ref"])
-            if review["status"]!="verified":
-                slots[-1]["status"]="rejected"
-                raise RuntimeError("independently rejected role receipt; no retry")
+            if review["status"] == "rejected":
+                slots[-1].update(status="rejected", retention_ref=review["retention_ref"])
+                raise SpecialistReceiptRejected(slot, receipt_ref, review["retention_ref"])
+            if review["status"] != "verified":
+                raise ValueError("unrecognized independent receipt review status")
             mission.import_refs(review["attestation_ref"])
             accepted=ctl.admit_slot(slot=slot,receipt_ref=receipt_ref,attestation_ref=review["attestation_ref"],
                 retention_ref=review["retention_ref"],retained_artifacts=mission.reader,
@@ -457,7 +471,9 @@ def controller(mission):
             print("ANVIL_LIVE_ACCEPTED_SLOT="+str(slot),flush=True)
     except Exception as error:
         failure=type(error).__name__
-        failure_detail=error.diagnostic if isinstance(error,(PlacementFailure,WorkerHealthFailure,WorkerOperationFailure)) else safe_failure(stage,error)
+        failure_detail = error.diagnostic if isinstance(
+            error, (PlacementFailure, WorkerHealthFailure, WorkerOperationFailure, SpecialistReceiptRejected)
+        ) else safe_failure(stage, error)
         if isinstance(error, WorkerOperationFailure):
             failure_detail.update(source_sha256=mission.source_hash, lock_sha256=LOCK_HASH,
                                   setup_payload_sha256=mission.setup_payload_hash)
