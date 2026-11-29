@@ -6,6 +6,7 @@ from hephaestus.control.anvil_context import AnvilAdmission
 from hephaestus.jobs import DurableWorker, JobRecord, SQLiteJobQueue
 from hephaestus.jobs.durable_worker import JobExecutionContext
 from hephaestus.schemas.anvil import ContributionOrigin, require_digest
+from hephaestus.schemas.anvil_scientific import uses_v2
 from hephaestus.storage.verified import canonical_bytes, read_verified_json
 
 
@@ -26,8 +27,8 @@ class AnvilDispatch:
 
     def _plan(self) -> dict:
         plan = read_verified_json(self.admission.artifacts, self.plan_ref, limit=8192)
-        if (plan.get("schema") != "anvil.dispatch.v1"
-                or plan.get("registry_ref") != self.admission.registry_ref
+        uses_v2(plan)
+        if (plan.get("registry_ref") != self.admission.registry_ref
                 or not all(isinstance(plan.get(key), str) and plan[key]
                            for key in ("investigation", "run_id", "lineage_id"))
                 or not isinstance(plan.get("material_refs"), list)
@@ -49,10 +50,13 @@ class AnvilDispatch:
                 != (plan["investigation"], plan["run_id"], plan["lineage_id"])):
             raise PermissionError("dispatch scope or specialist slot differs from the plan")
         round_two = slot >= 2
-        expected_refs = sorted(plan["material_refs"] if round_two else plan["material_refs"][:2])
+        ordered_refs = plan["material_refs"] if round_two else plan["material_refs"][:2]
+        expected_refs = sorted(ordered_refs)
         if payload["sequence"] != (2 if round_two else 0) or payload["material_refs"] != expected_refs:
             raise PermissionError("dispatch inputs differ from the pinned investigation round")
-        return self.admission.prepare(origin, payload["sequence"], tuple(expected_refs))
+        scientific = uses_v2(plan)
+        return self.admission.prepare(origin, payload["sequence"],
+                                      tuple(ordered_refs if scientific else expected_refs), scientific=scientific)
 
     def _publish(self, document: dict) -> str:
         return self.admission.artifacts.put_bytes(

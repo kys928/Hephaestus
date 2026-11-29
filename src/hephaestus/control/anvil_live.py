@@ -18,6 +18,7 @@ from hephaestus.jobs.models import JobStatus
 from hephaestus.llm.inference_receipts import verify_inference_receipt
 from hephaestus.production.original_cuda_identity import verified_original_roles
 from hephaestus.schemas.anvil import ContributionOrigin
+from hephaestus.schemas.anvil_scientific import uses_v2
 from hephaestus.state.anvil import AnvilState
 from hephaestus.state.execution_ownership import execution_owner
 from hephaestus.storage.filesystem import FileSystemArtifactStore
@@ -42,13 +43,14 @@ def publish(store, doc, ref=None):
 
 def publish_frozen_inputs(bundle, artifacts):
     """Validate and publish the checked-in, non-authorizing input bundle."""
-    if (bundle.get("schema") != "anvil.live-inputs.v1"
+    if (bundle.get("schema") not in {"anvil.live-inputs.v1", "anvil.live-inputs.v2"}
             or bundle.get("execution_authorized") is not False):
         raise ValueError("expected frozen non-authorizing input bundle")
     plan = bundle["plan"]["document"]
     rows = bundle["materials"]
     scope = {key: plan[key] for key in SCOPE_KEYS}
-    if (plan.get("schema") != "anvil.dispatch.v1" or len(rows) != 3
+    scientific = uses_v2(plan)
+    if ((bundle["schema"] == "anvil.live-inputs.v2") != scientific or len(rows) != 3
             or [row["ref"] for row in rows] != plan["material_refs"]
             or [row["document"]["kind"] for row in rows] != ["objective", "evidence", "evidence"]
             or bundle["expected_initial_frontier"] != digest(["anvil.snapshot.v2", scope["investigation"]])):

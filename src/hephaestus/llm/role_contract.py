@@ -118,6 +118,10 @@ class RoleMasteryContract:
             raise ValueError("certified base model identity/revision drift from frozen contract")
 
     def prompt(self, task: RoleTask) -> str:
+        from hephaestus.schemas.anvil_scientific import STAGE
+        if task.stage_name == STAGE:
+            from hephaestus.llm.anvil_scientific_protocol import render
+            return render(self, task)
         cfg = self.profile(task.role)
         if not task.situation.strip() or len(task.situation) > 12_000:
             raise ValueError("role situation must be nonempty and bounded")

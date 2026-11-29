@@ -12,6 +12,7 @@ from hephaestus.control.deterministic_role_boundary import (
 from hephaestus.llm.certified_runtime import CertifiedRoleReasoner, PinnedTransformersRoleGenerator
 from hephaestus.production.original_cuda_identity import verified_original_roles
 from hephaestus.schemas.anvil import ContributionOrigin, require_digest
+from hephaestus.schemas.anvil_scientific import STAGE
 from hephaestus.state.execution_ownership import execution_owner
 from hephaestus.storage.verified import canonical_bytes, read_verified_json
 
@@ -77,11 +78,12 @@ def admit_attested(
     if prepared.get("schema") != "anvil.prepared-role-task.v1":
         raise ValueError("incorrect prepared task schema")
     payload = read_verified_json(artifacts, prepared["dispatch_payload_ref"], limit=8192)
-    dispatch._prepare(payload)
+    task = dispatch._prepare(payload)
     origin = replace(ContributionOrigin(**payload["origin"]), inference_ref=receipt_ref)
     with execution_owner(repository, "anvil-investigation", dispatch.plan_ref):
         _require_open(repository, dispatch.plan_ref)
-        return dispatch.admission.accept(origin, payload["sequence"], tuple(payload["material_refs"]))
+        return dispatch.admission.accept(origin, payload["sequence"], tuple(e.ref for e in task.evidence),
+                                         scientific=task.stage_name == STAGE)
 
 
 def retain_terminal(

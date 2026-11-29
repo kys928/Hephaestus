@@ -11,6 +11,7 @@ from hephaestus.control.anvil_attestation import AnvilAuthority
 from hephaestus.control.anvil_live import ROLES, digest, publish
 from hephaestus.control.anvil_live_runtime import verify_loaded_runtime
 from hephaestus.llm.inference_receipts import verify_inference_receipt
+from hephaestus.llm.anvil_scientific_protocol import receipt_fields
 from hephaestus.production.original_cuda_identity import verified_original_roles
 from hephaestus.storage.verified import canonical_bytes, read_verified_json
 
@@ -81,7 +82,7 @@ def attest_retained_slot(authority, dispatch, *, slot, capsule_ref, receipt_ref,
     stack, contract = verified_original_roles(dispatch.admission.registry_ref)
     model = stack.resolve(ROLES[slot])
     verify_inference_receipt(artifacts, receipt_ref, contract)
-    expected = {"schema":"role-inference.v1", "role":task.role, "run_id":task.run_id,
+    expected = {**receipt_fields(task), "role":task.role, "run_id":task.run_id,
         "lineage_id":task.lineage_id, "stage_name":task.stage_name, "prompt":contract.prompt(task),
         "model_id":model.model_id, "base_revision":model.revision, "adapter_sha256":model.adapter.sha256,
         "adapter_source":model.adapter.s3_key, "tokenizer_id":model.model_id,

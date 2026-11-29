@@ -35,6 +35,7 @@ from hephaestus.providers.models.role_stack import (
     CertifiedRoleModel, CertifiedRoleModelStack,
 )
 from .role_contract import RoleAnswer, RoleMasteryContract, RoleTask
+from .anvil_scientific_protocol import parse_for_stage, receipt_fields
 
 
 MAX_ARCHIVE_MEMBERS = 80
@@ -523,7 +524,7 @@ class CertifiedRoleReasoner:
         prompt_hash = hashlib.sha256(prompt.encode()).hexdigest()
         output_hash = hashlib.sha256(raw.encode()).hexdigest()
         receipt = {
-            "schema":"role-inference.v1", "role":task.role, "run_id":task.run_id,
+            **receipt_fields(task), "role":task.role, "run_id":task.run_id,
             "lineage_id":task.lineage_id, "stage_name":task.stage_name,
             "prompt":prompt, "raw_output":raw, "prompt_sha256":prompt_hash, "output_sha256":output_hash,
             "model_id":spec.model_id, "base_revision":spec.revision,
@@ -535,7 +536,7 @@ class CertifiedRoleReasoner:
             "python":platform.python_version(), "evidence_refs":refs,
         }
         try:
-            answer = self.contract.parse(task.role, raw, set(refs))
+            answer = parse_for_stage(self.contract, task.stage_name, task.role, raw, refs)
         except ValueError as exc:
             # Keep original real generator text and execution metadata in a
             # content-addressed rejected receipt. A caller may perform one
