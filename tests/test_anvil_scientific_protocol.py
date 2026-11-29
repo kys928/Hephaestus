@@ -46,7 +46,9 @@ def test_frozen_scope_and_alias_append_only(tmp_path):
     assert aliases(REFS[:2])=={key:value for key,value in aliases(REFS).items() if key!="E3"}
     prompt=contract().prompt(task())
     assert all(ref not in prompt for ref in REFS)
-    assert "- E1: objective:" in prompt and "- E2: evidence:" in prompt and "- E3:" not in prompt
+    assert "- E1: objective:" in prompt and "- E2: evidence:" in prompt and "E3" not in prompt
+    assert "- action: request_recheck\n" in prompt
+    assert "branch_new_experiment" not in prompt and "replace_or_mix_dataset" not in prompt
     assert "- E3: evidence:" in contract().prompt(task(True))
     assert parse(answer()).evidence_refs==(REFS[1],)
     assert parse(answer(True),True).evidence_refs==tuple(REFS[1:])
@@ -61,6 +63,10 @@ def test_aliases_never_guess_or_reference_unseen_material(labels):
 def test_scope_and_peer_response_rules():
     doc=answer()
     doc["action"]="branch_new_experiment"
+    with pytest.raises(ValueError,match="evaluation-only"):
+        parse(doc)
+    doc=answer()
+    doc["decision"]="replace_or_mix_dataset"
     with pytest.raises(ValueError,match="evaluation-only"):
         parse(doc)
     doc=answer(True)

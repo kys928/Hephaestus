@@ -14,6 +14,7 @@ SCIENCE_KEYS = frozenset({"procedure", "metric", "coverage_prediction",
                          "retrieval_prediction", "inconclusive_if", "peer_response"})
 ALLOWED_ACTIONS = {"diagnosis": {"collect_more_evidence", "request_recheck"},
                    "planner": {"request_recheck"}}
+PLANNER_DECISIONS = {"collect_more_evidence", "stop_experiment"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,8 +50,15 @@ def render(contract, task):
     base = contract.prompt(alias_task)
     base = base.replace("exactly these keys: " + ", ".join(KEYS) + ".",
                         "exactly these keys: " + ", ".join(KEYS) + ", science.")
+    observation_labels = " or ".join(list(mapping)[1:])
     base = base.replace("cite only material evidence from this case",
-                        "cite exact visible E-labels only, including at least one observation (E2 or E3); never copy hashes")
+                        "cite exact visible E-labels only, including at least one observation (" + observation_labels + "); never copy hashes")
+    vocab = contract.profile(task.role)["vocabulary"]
+    base = base.replace("- action: " + ", ".join(vocab["action"]),
+                        "- action: " + ", ".join(sorted(ALLOWED_ACTIONS[task.role])))
+    if task.role == "planner":
+        base = base.replace("- decision: " + ", ".join(vocab["decision"]),
+                            "- decision: " + ", ".join(sorted(PLANNER_DECISIONS)))
     peer = ("peer_response must be null; there is no prior contribution."
             if len(refs) == 2 else
             f'peer_response must be an object with exactly target ("{"P2" if task.role == "diagnosis" else "P1"}"), '
@@ -109,6 +117,8 @@ def parse(contract, role, raw, refs):
         raise ValueError("scientific response must cite distinct visible observation aliases")
     if not isinstance(data["action"], str) or data["action"] not in ALLOWED_ACTIONS[role]:
         raise ValueError("scientific response proposes an action outside evaluation-only scope")
+    if role == "planner" and (not isinstance(data["decision"], str) or data["decision"] not in PLANNER_DECISIONS):
+        raise ValueError("scientific planner decision is outside evaluation-only scope")
     if (not _text(data["rationale"], 400) or not isinstance(data["uncertainties"], list)
             or len(data["uncertainties"]) > 3
             or any(not _text(item, 120) for item in data["uncertainties"])):

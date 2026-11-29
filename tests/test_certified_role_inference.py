@@ -392,3 +392,41 @@ def test_global_mount_requires_registered_keys_real_mount_and_confined_ancestors
     (mount / "hephaestus").symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(PermissionError):
         source.get_object(Bucket="volume123", Key=key)
+
+
+@pytest.mark.parametrize("valid",[True,False])
+def test_scientific_reasoner_preserves_raw_alias_receipt(tmp_path,valid):
+    """Actual reasoner path with explicit fake generation; never CUDA evidence."""
+    from hephaestus.llm.inference_receipts import verify_inference_receipt
+    from hephaestus.schemas.anvil_scientific import STAGE, PROTOCOL
+    refs=["sha256:"+"a"*64,"sha256:"+"b"*64]
+    task=RoleTask("planner","Fixture",tuple(RoleEvidence(ref,f"fact {i}") for i,ref in enumerate(refs)),
+                  "run-1","lineage-1",STAGE)
+    registry=EvidenceRegistry({ref:EvidenceRecord(ref,"anvil_material",task.run_id,task.lineage_id) for ref in refs})
+    context=DeterministicRoleContext(task.run_id,task.lineage_id,task.stage_name)
+    raw=json.dumps({"decision":"collect_more_evidence","action":"request_recheck",
+        "primary_variable":"diagnostic_measurement","confidence":.4,
+        "evidence_refs":["E2" if valid else "E3"],"uncertainties":[],"rationale":"Fixture",
+        "science":{"procedure":"Fixture procedure","metric":"Fixture metric",
+            "coverage_prediction":"Fixture coverage","retrieval_prediction":"Fixture retrieval",
+            "inconclusive_if":"Fixture uncertainty","peer_response":None}})
+    class Fake:
+        def generate(self,**kwargs):
+            assert "- E2:" in kwargs["prompt"] and refs[1] not in kwargs["prompt"]
+            return RoleGeneration(raw,metadata={"test_double":True})
+    blob=_archive(role="planner")
+    store=FileSystemArtifactStore(tmp_path/"receipts")
+    contract=RoleMasteryContract.load(CONTRACT)
+    reasoner=CertifiedRoleReasoner(_roles(blob),contract,VerifiedRoleAdapters(FakeS3(blob),"volume-1",tmp_path),Fake(),store)
+    if valid:
+        output=reasoner.propose(task,registry,context=context)
+        assert output.answer.evidence_refs==(refs[1],) and output.action_gate is None
+        ref=output.inference_receipt_ref
+    else:
+        with pytest.raises(ValueError,match="visible observation aliases") as error:
+            reasoner.propose(task,registry,context=context)
+        ref=error.value.rejected_inference_receipt_ref
+    receipt=verify_inference_receipt(store,ref,contract)
+    assert receipt["schema"]=="role-inference.v2" and receipt["response_protocol"]==PROTOCOL
+    assert receipt["raw_output"]==raw and receipt["evidence_aliases"]==dict(E1=refs[0],E2=refs[1])
+    assert receipt["status"]==("accepted" if valid else "rejected")

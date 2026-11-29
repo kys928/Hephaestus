@@ -1,6 +1,6 @@
 # INACTIVE CPU-only qualification template. No credentials or paid operations.
 # Run authenticated operator preflight separately after an explicit launch document is prepared.
-name: Anvil exact image prebuilt overlay qualification
+name: Anvil exact image prebuilt overlay qualification (scientific v2)
 on:
   push:
     branches: [feature/anvil-integration]

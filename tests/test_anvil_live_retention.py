@@ -111,7 +111,8 @@ def test_operator_launch_reuses_journal_and_preserves_predecessor(tmp_path):
     previous = AnvilRetainedWriter(client, bucket, marker)
     artifacts = FileSystemArtifactStore(tmp_path)
     frontier = "sha256:" + "c" * 64
-    packet_ref = publish(artifacts, {"accepted_count": 0, "primary_cleanup_confirmed": True, "frontier": frontier})
+    packet_ref = publish(artifacts, {"schema":"anvil.scientific-review-packet.v1", "plan_ref":plan,
+                                     "accepted_count": 0, "primary_cleanup_confirmed": True, "frontier": frontier})
     authority = OffPodAuthority(key.Ed25519PrivateKey.generate())
     review_ref = authority.sign(artifacts, {
         "schema": "anvil.execution-review.v1", "plan_ref": plan, "packet_ref": packet_ref, "frontier": frontier,

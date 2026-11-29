@@ -21,7 +21,7 @@ The original seven role keys remain, with exact visible E-labels instead of dige
 - inconclusive_if: ambiguity, coexistence or missing evidence;
 - peer_response: null in round one; in round two, exact opposite peer identifier, stance (revise/retain/challenge), and specific rationale.
 
-Only evaluation-only request/recheck actions are permitted. Honest inability to design a test may be expressed explicitly; it is not scientific success. A schema-valid string can be vacuous or false. A stance label does not demonstrate genuine revision. The controller does not execute proposals, repair data, mutate evaluation, train or promote anything.
+Only evaluation-only request/recheck actions are permitted. Planner's decisions are restricted to collect more evidence or stop; its action remains request/recheck. Diagnosis may identify hypotheses using its original diagnostic vocabulary but cannot propose a mutation. Honest inability to design a test may be expressed explicitly; it is not scientific success. A schema-valid string can be vacuous or false. A stance label does not demonstrate genuine revision. The controller does not execute proposals, repair data, mutate evaluation, train or promote anything.
 
 ## Fixed execution design
 
