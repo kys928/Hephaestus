@@ -89,6 +89,8 @@ def test_complete_independent_handoff_without_real_compute(tmp_path,monkeypatch)
             self.plan_ref=publish_frozen_inputs(bundle,self.artifacts)
             self.source=b"fixture source bytes"
             self.source_hash=sha256(self.source).hexdigest()
+            self.setup_payload=b"fixture offline payload"
+            self.setup_payload_hash=sha256(self.setup_payload).hexdigest()
             self.image_qualification=image
             self.provider=object()
             self.identity=Identity()
@@ -128,7 +130,8 @@ def test_complete_independent_handoff_without_real_compute(tmp_path,monkeypatch)
             return {"status":"ready"}
         def execute(self,name,raw):
             if name=="setup":
-                return {"source_sha256":primary.source_hash,"lock_sha256":mod.LOCK_HASH}
+                assert raw==primary.setup_payload
+                return {"source_sha256":primary.source_hash,"lock_sha256":mod.LOCK_HASH,"setup_payload_sha256":primary.setup_payload_hash}
             if name=="qualify":
                 env={k:image[k] for k in ("python","torch","cuda")}
                 env["packages_sha256"]=sha256(canonical_bytes(image["packages"])).hexdigest()

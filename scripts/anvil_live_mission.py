@@ -20,6 +20,7 @@ from time import sleep
 from urllib.error import URLError
 
 import anvil_global_audit_control as audit
+from anvil_live_pod_gateway import make_setup_payload
 from anvil_neon_bootstrap import connect_runtime, verify_runtime
 from hephaestus.control.anvil_attestation import AnvilAuthority
 from hephaestus.control.anvil_context import AnvilAdmission, material_collection
@@ -145,6 +146,11 @@ class Mission:
         self.image_qualification=json.loads(image_raw)
         if sha256(LOCK.read_bytes()).hexdigest()!=LOCK_HASH or self.image_qualification.get("lock_sha256")!=LOCK_HASH:
             raise PermissionError("exact effective image qualification missing")
+        if mode=="controller":
+            wheelhouse=Path(os.environ["ANVIL_WHEELHOUSE"])
+            self.setup_payload=make_setup_payload(self.source,wheelhouse,LOCK.read_bytes())
+            self.setup_payload_hash=sha256(self.setup_payload).hexdigest()
+            print("ANVIL_OFFLINE_SETUP_PAYLOAD="+json.dumps({"bytes":len(self.setup_payload),"sha256":self.setup_payload_hash}),flush=True)
         self.config=RunPodConfig(REGION,REGIONAL,"https://s3api-eu-cz-1.runpod.io","https://api.runpod.io/v2")
         secrets=EnvironmentSecretsProvider()
         self.provider=RunPodExecutionAdapter(self.config,secrets,state_root=self.root/"provider")
@@ -260,7 +266,8 @@ def allocate(mission,authority,deadline,price_ref,known):
           "env":{**tls_env,"ANVIL_LIVE_ACTIVATION":mission.marker,"ANVIL_LIVE_TOKEN":token,
                  "ANVIL_PRICE_REF":price_ref,"ANVIL_GPU_SKU":sku,
                  "ANVIL_DEADLINE_UTC":deadline.isoformat(),"ANVIL_SOURCE_SHA256":mission.source_hash,
-                 "ANVIL_PACKAGE_LOCK_SHA256":LOCK_HASH,"ANVIL_AUTHORITY_PUBLIC_HEX":authority.public_key_hex,
+                 "ANVIL_PACKAGE_LOCK_SHA256":LOCK_HASH,"ANVIL_SETUP_PAYLOAD_SHA256":mission.setup_payload_hash,
+                 "ANVIL_AUTHORITY_PUBLIC_HEX":authority.public_key_hex,
                  "ANVIL_AUTHORITY_REF":authority.public_key_ref}}
     mission.mailbox.verify_previous(mission.provider)
     def report_stock(doc):
@@ -286,6 +293,7 @@ def allocate(mission,authority,deadline,price_ref,known):
     mission.mailbox.consume_allocation(mission.plan_ref,{
         "schema":"anvil.first-live-allocation-intent.v1","plan_ref":mission.plan_ref,
         "activation":mission.marker,"source_sha256":mission.source_hash,"price_ref":price_ref,
+        "setup_payload_sha256":mission.setup_payload_hash,
         "operation_id":mission.identity.operation_id,"deadline":deadline.isoformat(),
         "gpu":sku,"region":region,"maximum_usd":"0.65","maximum_pods":1})
     # One durable provider intent. A lost acknowledgement is reconciled by the
@@ -396,7 +404,8 @@ def controller(mission):
         mission.retain(health_ref)
         print("ANVIL_WORKER_HEALTH_REF="+health_ref,flush=True)
         stage="worker_setup"
-        if client.execute("setup",mission.source)!={"source_sha256":mission.source_hash,"lock_sha256":LOCK_HASH}:
+        if client.execute("setup",mission.setup_payload)!={"source_sha256":mission.source_hash,"lock_sha256":LOCK_HASH,
+                "setup_payload_sha256":mission.setup_payload_hash}:
             raise PermissionError("worker source setup differs")
         stage="cuda_qualification"
         runtime=client.execute("qualify",b"{}")

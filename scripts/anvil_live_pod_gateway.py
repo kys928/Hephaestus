@@ -17,10 +17,13 @@ import re
 import subprocess
 import sys
 import tarfile
+import zipfile
 from threading import Lock, Thread
 
 ACTIONS = ("setup", "qualify", "slot-0", "slot-1", "slot-2", "slot-3")
 MAX_SOURCE = 16 * 1024 * 1024
+MAX_SETUP = 128 * 1024 * 1024
+MAX_WHEEL = 64 * 1024 * 1024
 MAX_CAPSULE = 2 * 1024 * 1024
 MAX_EXTRACTED = 64 * 1024 * 1024
 
@@ -54,6 +57,89 @@ def extract_source(raw, destination, expected_hash):
                     output.write(stream.read(member.size + 1))
                 if target.stat().st_size != member.size:
                     raise ValueError("archive member length differs")
+
+
+def wheel_hashes(lock):
+    hashes=set()
+    for line in lock.decode("ascii").splitlines():
+        match=re.fullmatch(r"[a-z0-9-]+==[^ ]+ --hash=sha256:([a-f0-9]{64})",line)
+        if not match or match[1] in hashes:
+            raise ValueError("invalid or duplicate wheel lock")
+        hashes.add(match[1])
+    if not hashes:
+        raise ValueError("empty wheel lock")
+    return hashes
+
+
+def check_wheel(name,raw,remaining):
+    if (not re.fullmatch(r"[A-Za-z0-9_.+!-]+\.whl",name)
+            or not 0<len(raw)<=MAX_WHEEL):
+        raise ValueError("invalid wheel name or size")
+    digest=sha256(raw).hexdigest()
+    if digest not in remaining:
+        raise ValueError("wheel bytes differ from dependency lock")
+    remaining.remove(digest)
+
+
+def make_setup_payload(source, wheelhouse, lock):
+    """Controller-side packaging; all bytes must match the reviewed lock."""
+    if not 0<len(source)<=MAX_SOURCE:
+        raise ValueError("source archive exceeds bound")
+    remaining=wheel_hashes(lock)
+    blob=BytesIO()
+    with zipfile.ZipFile(blob,"w",compression=zipfile.ZIP_STORED) as out:
+        out.writestr("source.tar.gz",source)
+        for path in sorted(wheelhouse.iterdir()):
+            if path.is_symlink() or not path.is_file() or path.stat().st_size>MAX_WHEEL:
+                raise ValueError("unexpected wheelhouse entry")
+            raw=path.read_bytes()
+            check_wheel(path.name,raw,remaining)
+            out.writestr("wheels/"+path.name,raw)
+            if blob.tell()>MAX_SETUP:
+                raise ValueError("setup payload exceeds bound")
+    if remaining or blob.tell()>MAX_SETUP:
+        raise ValueError("incomplete or oversized wheelhouse")
+    return blob.getvalue()
+
+
+def extract_setup_payload(raw,root,source_hash,lock_hash,payload_hash):
+    """No network, no links, no unchecked package bytes or arbitrary extraction."""
+    if not 0<len(raw)<=MAX_SETUP or sha256(raw).hexdigest()!=payload_hash:
+        raise ValueError("setup payload differs from pinned bytes")
+    source=root/"source"
+    wheelhouse=root/"wheels"
+    with zipfile.ZipFile(BytesIO(raw)) as z:
+        entries=z.infolist()
+        names=[i.filename for i in entries]
+        if (len(names)!=len(set(names)) or "source.tar.gz" not in names
+                or len(names)>128 or sum(i.file_size for i in entries)>MAX_SETUP
+                or any(i.compress_type!=zipfile.ZIP_STORED for i in entries)):
+            raise ValueError("invalid setup archive")
+        source_entry=z.getinfo("source.tar.gz")
+        if not 0<source_entry.file_size<=MAX_SOURCE:
+            raise ValueError("invalid source size")
+        extract_source(z.read(source_entry),source,source_hash)
+        lock=source/"requirements-anvil-live.lock"
+        if not lock.is_file() or sha256(lock.read_bytes()).hexdigest()!=lock_hash:
+            raise ValueError("dependency lock differs")
+        remaining=wheel_hashes(lock.read_bytes())
+        wheelhouse.mkdir(mode=0o700,exist_ok=False)
+        for info in entries:
+            if info.filename=="source.tar.gz":
+                continue
+            if (not info.filename.startswith("wheels/") or
+                    not 0<info.file_size<=MAX_WHEEL):
+                raise ValueError("unexpected setup archive entry")
+            name=info.filename.removeprefix("wheels/")
+            if not re.fullmatch(r"[A-Za-z0-9_.+!-]+\.whl",name):
+                raise ValueError("invalid wheel filename")
+            data=z.read(info)
+            check_wheel(name,data,remaining)
+            with (wheelhouse/name).open("xb") as f:
+                f.write(data)
+        if remaining:
+            raise ValueError("missing locked wheels")
+    return source,wheelhouse
 
 
 class WorkerStepFailure(RuntimeError):
@@ -100,7 +186,7 @@ class Gateway:
     def start(self, name, raw):
         if name not in ACTIONS or datetime.now(timezone.utc) >= self.deadline:
             raise PermissionError("operation outside bounded mission")
-        limit = MAX_SOURCE if name == "setup" else MAX_CAPSULE
+        limit = MAX_SETUP if name == "setup" else MAX_CAPSULE
         if len(raw) > limit:
             raise ValueError("operation exceeds payload ceiling")
         if name == "qualify" and raw != b"{}":
@@ -141,7 +227,7 @@ class Gateway:
         os.replace(tmp, self.root / (name + ".result.json"))
 
 
-def command_executor(root, deadline, source_hash, lock_hash):
+def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
     source = root / "source"
 
     def run(args, raw=None, runtime_ref=None, maximum_seconds=600, *, step):
@@ -171,16 +257,15 @@ def command_executor(root, deadline, source_hash, lock_hash):
     def execute(name, raw):
         if name == "setup":
             try:
-                extract_source(raw, source, source_hash)
+                _,wheelhouse=extract_setup_payload(raw,root,source_hash,lock_hash,payload_hash)
             except Exception:
                 raise WorkerStepFailure("source_extract","archive_rejected") from None
-            lock = source / "requirements-anvil-live.lock"
-            if not lock.is_file() or sha256(lock.read_bytes()).hexdigest() != lock_hash:
-                raise WorkerStepFailure("dependency_lock","lock_mismatch")
-            run([sys.executable, "-m", "pip", "install", "--require-hashes", "--no-deps",
-                 "--only-binary=:all:", "-r", str(lock)],step="pip_install")
-            run([sys.executable, "-m", "pip", "check"],step="pip_check")
-            return {"source_sha256": source_hash, "lock_sha256": lock_hash}
+            lock=source/"requirements-anvil-live.lock"
+            run([sys.executable,"-m","pip","--isolated","--disable-pip-version-check","install",
+                 "--no-index","--find-links",str(wheelhouse),"--no-cache-dir","--require-hashes",
+                 "--no-deps","--only-binary=:all:","-r",str(lock)],step="pip_install")
+            run([sys.executable,"-m","pip","--isolated","--disable-pip-version-check","check"],step="pip_check")
+            return {"source_sha256":source_hash,"lock_sha256":lock_hash,"setup_payload_sha256":payload_hash}
         if name == "qualify":
             out = run([sys.executable, "-u", "scripts/anvil_qualify_cuda_offline.py"], maximum_seconds=900,step="cuda_qualification")
             rows = []
@@ -253,7 +338,7 @@ def serve(gateway):
                 return
             try:
                 size = int(self.headers.get("Content-Length", "-1"))
-                limit = MAX_SOURCE if name == "setup" else MAX_CAPSULE
+                limit = MAX_SETUP if name == "setup" else MAX_CAPSULE
                 if not 0 <= size <= limit:
                     raise ValueError("payload length")
                 raw = self.rfile.read(size)
@@ -310,7 +395,8 @@ if __name__ == "__main__":
         deadline = datetime.fromisoformat(os.environ["ANVIL_DEADLINE_UTC"])
         gateway = Gateway(root, os.environ["ANVIL_LIVE_TOKEN"], deadline,
                           command_executor(root, deadline, os.environ["ANVIL_SOURCE_SHA256"],
-                                           os.environ["ANVIL_PACKAGE_LOCK_SHA256"]))
+                                           os.environ["ANVIL_PACKAGE_LOCK_SHA256"],
+                                           os.environ["ANVIL_SETUP_PAYLOAD_SHA256"]))
         print("ANVIL_GATEWAY_EVENT=env_validated", flush=True)
         serve(gateway)
     except Exception as exc:

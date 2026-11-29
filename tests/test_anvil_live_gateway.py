@@ -90,3 +90,32 @@ def test_failed_worker_step_reports_only_allowlisted_categories(tmp_path):
     assert exc.value.diagnostic["worker_step"]=="pip_install"
     assert exc.value.diagnostic["worker_reason"]=="disk_exhausted"
     assert "SECRET" not in json.dumps(exc.value.diagnostic)
+
+
+def test_offline_setup_payload_verifies_every_locked_wheel(tmp_path):
+    import zipfile
+    wheel=b"exact locked wheel"
+    lock=("example==1.0 --hash=sha256:"+sha256(wheel).hexdigest()+"\n").encode()
+    src=BytesIO()
+    with tarfile.open(fileobj=src,mode="w:gz") as t:
+        member=tarfile.TarInfo("requirements-anvil-live.lock")
+        member.size=len(lock)
+        t.addfile(member,BytesIO(lock))
+    source=src.getvalue()
+    wheels=tmp_path/"input";wheels.mkdir()
+    w=wheels/"example-1.0-py3-none-any.whl";w.write_bytes(wheel)
+    payload=gateway.make_setup_payload(source,wheels,lock)
+    out=tmp_path/"output";out.mkdir()
+    srcdir,wheelhouse=gateway.extract_setup_payload(payload,out,sha256(source).hexdigest(),
+                    sha256(lock).hexdigest(),sha256(payload).hexdigest())
+    assert (srcdir/"requirements-anvil-live.lock").read_bytes()==lock
+    assert (wheelhouse/w.name).read_bytes()==wheel
+    w.write_bytes(b"tampered")
+    with pytest.raises(ValueError,match="wheel bytes"):
+        gateway.make_setup_payload(source,wheels,lock)
+    w.unlink()
+    with pytest.raises(ValueError,match="incomplete"):
+        gateway.make_setup_payload(source,wheels,lock)
+    with pytest.raises(ValueError,match="pinned"):
+        gateway.extract_setup_payload(payload,tmp_path/"bad",sha256(source).hexdigest(),
+                     sha256(lock).hexdigest(),"0"*64)
