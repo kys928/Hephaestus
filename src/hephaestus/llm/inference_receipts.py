@@ -27,7 +27,7 @@ def verify_inference_receipt(store: ArtifactStore, ref: str, contract) -> dict:
                doc.get("evidence_aliases") != aliases(doc["evidence_refs"])):
         raise ValueError("scientific receipt alias mapping differs from canonical material order")
     if doc["status"] == "accepted":
-        parsed = parse_for_stage(contract, doc["stage_name"], doc["role"],
+        parsed = parse_for_stage(contract, doc.get("stage_name", ""), doc["role"],
                                  doc["raw_output"], doc["evidence_refs"])
         if parsed.to_dict() != doc["answer"]:
             raise ValueError("role inference receipt decision differs from raw output")

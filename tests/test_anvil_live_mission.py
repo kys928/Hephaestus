@@ -27,8 +27,8 @@ from hephaestus.storage.verified import canonical_bytes, read_verified_json
 ROOT=Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("planner_bare_digests", [False, True])
-def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch, planner_bare_digests):
+@pytest.mark.parametrize("scientific,planner_bare_digests", [(False, False), (False, True), (True, False), (True, True)])
+def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch, scientific, planner_bare_digests):
     pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
     monkeypatch.syspath_prepend(str(ROOT/"scripts"))
     spec=spec_from_file_location("anvil_mission_fixture",ROOT/"scripts/anvil_live_mission.py")
@@ -40,7 +40,8 @@ def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch
     monkeypatch.setattr(mod,"independent_deadline",lambda _:hard)
     monkeypatch.setattr(mod,"check_reviewer_active",lambda _:None)
     monkeypatch.setattr(mod,"sleep",lambda _:sleep(.01))
-    bundle=json.loads(mod.BUNDLE.read_bytes())
+    bundle_path = ROOT/"configs/research/anvil_diagnosis_planner_scientific_v2.json" if scientific else mod.BUNDLE
+    bundle=json.loads(bundle_path.read_bytes())
     plan=bundle["plan"]["document"]
     stack,contract=verified_original_roles(plan["registry_ref"])
     material=frozenset(plan["material_refs"])
@@ -158,13 +159,25 @@ def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch
             answer={k:vocab[k][0] for k in ("decision","action","primary_variable")}
             answer.update(confidence=.5,uncertainties=["CPU fixture only"],evidence_refs=[task.evidence[0].ref],
                           rationale="Synthetic integration fixture, never scientific evidence.")
+            from hephaestus.llm.anvil_scientific_protocol import parse_for_stage, receipt_fields
+            if scientific:
+                answer.update(action="request_recheck", evidence_refs=["E2"] if len(task.evidence)==2 else ["E2","E3"],
+                    science={"procedure":"Fixture procedure retained in full",
+                        "metric":"fixture numerator / denominator",
+                        "coverage_prediction":"Fixture coverage prediction",
+                        "retrieval_prediction":"Fixture retrieval prediction",
+                        "inconclusive_if":"Fixture uncertainty",
+                        "peer_response":None if len(task.evidence)==2 else {
+                            "target":"P2" if task.role=="diagnosis" else "P1",
+                            "stance":"challenge", "reason":"Fixture response to the actual other peer"}})
             rejected = planner_bare_digests and name == "slot-1"
             if rejected:
-                answer["evidence_refs"] = [ref.removeprefix("sha256:") for ref in answer["evidence_refs"]]
+                answer["evidence_refs"] = ["E3"] if scientific else [ref.removeprefix("sha256:") for ref in answer["evidence_refs"]]
             output=canonical_bytes(answer).decode()
             prompt=contract.prompt(task)
-            receipt=dict(schema="role-inference.v1",status="accepted",role=task.role,run_id=task.run_id,
-                lineage_id=task.lineage_id,stage_name=task.stage_name,raw_output=output,answer=answer,
+            parsed_answer = answer if rejected else parse_for_stage(contract,task.stage_name,task.role,output,[e.ref for e in task.evidence]).to_dict()
+            receipt=dict(**receipt_fields(task),status="accepted",role=task.role,run_id=task.run_id,
+                lineage_id=task.lineage_id,stage_name=task.stage_name,raw_output=output,answer=parsed_answer,
                 output_sha256=sha256(output.encode()).hexdigest(),prompt=prompt,
                 prompt_sha256=sha256(prompt.encode()).hexdigest(),model_id=model.model_id,
                 base_revision=model.revision,adapter_sha256=model.adapter.sha256,adapter_source=model.adapter.s3_key,
@@ -172,8 +185,8 @@ def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch
                 generator="PinnedTransformersRoleGenerator",seed=271828,max_new_tokens=512,
                 execution={"device":"cuda:0","gpu_name":"NVIDIA RTX A6000","cuda_version":"12.8","generated_token_ids":[1,2]})
             if rejected:
-                with pytest.raises(ValueError, match="missing, duplicate or empty evidence") as parsed:
-                    contract.parse(task.role, output, {e.ref for e in task.evidence})
+                with pytest.raises(ValueError, match="visible observation aliases" if scientific else "missing, duplicate or empty evidence") as parsed:
+                    parse_for_stage(contract,task.stage_name,task.role,output,[e.ref for e in task.evidence])
                 receipt.pop("answer")
                 receipt.update(status="rejected", error=str(parsed.value))
             return {"receipt_ref":digest(receipt),"document":receipt}
@@ -218,6 +231,12 @@ def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch
         assert len(contexts) == 4 and contexts[2] == contexts[3]
         assert len(contexts[2]["advisory_history"]) == 2
         assert len(snap.contributions) == 4
+        if scientific:
+            peers=contexts[2]["advisory_history"]
+            assert [row["peer_id"] for row in peers]==["P1","P2"]
+            assert all(row["claim"]["science"]["procedure"]=="Fixture procedure retained in full" for row in peers)
+            assert all(row["evidence_refs"]==["E2"] for row in peers)
+            assert all(row.payload.evidence_refs[0]==plan["material_refs"][1] for row in snap.contributions)
 
 
 def test_pre_intent_rediscovery_never_retries_create(monkeypatch):
