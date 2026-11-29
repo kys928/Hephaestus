@@ -69,6 +69,10 @@ jobs:
       - name: Acquire exact locked CPU-side wheelhouse
         run: |
           python -m pip --isolated --disable-pip-version-check download --index-url https://pypi.org/simple --no-cache-dir --require-hashes --no-deps --only-binary=:all: --dest /tmp/anvil-live-wheelhouse -r requirements-anvil-live.lock
+      - name: Build and verify CPU package overlay in pinned image
+        run: |
+          docker pull --platform linux/amd64 runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851
+          python scripts/anvil_build_overlay.py /tmp/anvil-live-wheelhouse /tmp/anvil-overlay.tar.gz
       - name: Execute bounded live mission
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -78,7 +82,7 @@ jobs:
           ANVIL_POSTGRES_DSN: ${{ secrets.ANVIL_POSTGRES_DSN }}
           ANVIL_FIRST_LIVE_ACTIVATION: approved-dynamic-one-gpu-0.65-usd-3600s
           PYTHONPATH: src
-          ANVIL_WHEELHOUSE: /tmp/anvil-live-wheelhouse
+          ANVIL_PREBUILT_OVERLAY: /tmp/anvil-overlay.tar.gz
         run: python scripts/anvil_live_mission.py controller
       - uses: actions/upload-artifact@v4
         if: always()

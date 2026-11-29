@@ -125,3 +125,25 @@ def test_pep668_failure_classification():
     import subprocess
     error=gateway.command_failure("pip_install",subprocess.CompletedProcess([],1,b"",b"error: externally-managed-environment"))
     assert error.detail=={"step":"pip_install","reason":"externally_managed_environment","returncode":1}
+
+
+def test_prebuilt_payload_extracts_without_package_manager(tmp_path):
+    lock=b"fixture lock"
+    def tar(files):
+        b=BytesIO()
+        with tarfile.open(fileobj=b,mode="w:gz") as t:
+            for name,data in files.items():
+                member=tarfile.TarInfo(name);member.size=len(data)
+                t.addfile(member,BytesIO(data))
+        return b.getvalue()
+    src=tar({"requirements-anvil-live.lock":lock})
+    overlay=tar({"example/__init__.py":b"x=1","example-1.0.dist-info/METADATA":b"Name: example"})
+    payload=gateway.make_prebuilt_payload(src,overlay)
+    root=tmp_path/"ok";root.mkdir()
+    source,packages=gateway.extract_prebuilt_payload(payload,root,sha256(src).hexdigest(),
+                    sha256(lock).hexdigest(),sha256(payload).hexdigest())
+    assert (packages/"example/__init__.py").read_bytes()==b"x=1"
+    bad=gateway.make_prebuilt_payload(src,tar({"../escape":b"x"}))
+    root=tmp_path/"bad";root.mkdir()
+    with pytest.raises(ValueError,match="unsafe"):
+        gateway.extract_prebuilt_payload(bad,root,sha256(src).hexdigest(),sha256(lock).hexdigest(),sha256(bad).hexdigest())

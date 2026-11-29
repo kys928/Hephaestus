@@ -9,7 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from anvil_live_pod_gateway import make_setup_payload
+from anvil_live_pod_gateway import make_prebuilt_payload
 from hephaestus.providers.runpod.anvil_live_transport import new_session_tls
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -25,17 +25,12 @@ from urllib.request import Request,urlopen
 from urllib.error import URLError,HTTPError
 from anvil_live_pod_gateway import Gateway,command_executor,serve
 # This container is a credential-free, network-disabled CPU fixture only.
-# Capture full local pip failure output here, never in the deployed gateway.
+# Assert the paid-worker path never invokes pip, even in this CPU fixture.
 _original_run=subprocess.run
 def observe_run(args,*a,**kw):
-    result=_original_run(args,*a,**kw)
     if isinstance(args,list) and args[1:3]==["-m","pip"]:
-        print("ANVIL_CPU_PIP_ARGV="+json.dumps(args),flush=True)
-        for label,data in (("STDOUT",result.stdout),("STDERR",result.stderr)):
-            if data:
-                print("ANVIL_CPU_PIP_"+label+"="+data.decode("utf-8","replace")[-20000:],flush=True)
-        print("ANVIL_CPU_PIP_RETURN="+str(result.returncode),flush=True)
-    return result
+        raise AssertionError("worker path must not invoke pip")
+    return _original_run(args,*a,**kw)
 subprocess.run=observe_run
 fixture=Path("/fixture")
 manifest=json.loads((fixture/"manifest.json").read_bytes())
@@ -82,8 +77,6 @@ try:
         assert doc["status"]=="running"
         time.sleep(2)
     else: raise TimeoutError("offline setup deadline")
-    subprocess.run([sys.executable,str(root/"source/scripts/anvil_effective_environment.py"),
-                    str(root/"source/requirements-anvil-live.lock"),str(root/"effective.json")],check=True)
     actual=json.loads((root/"effective.json").read_bytes())
     expected=json.loads((fixture/"expected.json").read_bytes())
     if actual!=expected:
@@ -92,7 +85,7 @@ try:
                if expected["packages"].get(k)!=actual["packages"].get(k)}
         print("ANVIL_CPU_ENVIRONMENT_DIFF="+json.dumps(diffs,sort_keys=True),flush=True)
         raise RuntimeError("effective environment differs from certified CPU receipt")
-    print("ANVIL_EXACT_IMAGE_OFFLINE_SETUP_QUALIFIED=true",flush=True)
+    print("ANVIL_EXACT_IMAGE_PREBUILT_OVERLAY_QUALIFIED=true",flush=True)
 finally:
     g.deadline=datetime.now(timezone.utc)
     t.join(3)
@@ -101,9 +94,10 @@ def main():
     lock=(ROOT/"requirements-anvil-live.lock").read_bytes()
     assert sha256(lock).hexdigest()==LOCK_HASH
     source=gzip.compress(subprocess.check_output(["git","archive","--format=tar","HEAD","src","scripts","configs/models",
-        "docs/evidence/role-model-stack-v1/certification.json","requirements-anvil-live.lock"],cwd=ROOT),mtime=0)
-    wheelhouse=Path(sys.argv[1])
-    payload=make_setup_payload(source,wheelhouse,lock)
+        "docs/evidence/role-model-stack-v1/certification.json","requirements-anvil-live.lock",
+        "configs/research/anvil_runtime_image_qualification.json"],cwd=ROOT),mtime=0)
+    overlay=Path(sys.argv[1]).read_bytes()
+    payload=make_prebuilt_payload(source,overlay)
     print("ANVIL_OFFLINE_PAYLOAD_BYTES="+str(len(payload)),flush=True)
     with TemporaryDirectory(prefix="anvil-offline-fixture-") as directory:
         root=Path(directory)

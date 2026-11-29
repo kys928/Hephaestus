@@ -26,6 +26,7 @@ MAX_SETUP = 128 * 1024 * 1024
 MAX_WHEEL = 64 * 1024 * 1024
 MAX_CAPSULE = 2 * 1024 * 1024
 MAX_EXTRACTED = 64 * 1024 * 1024
+MAX_OVERLAY_EXPANDED = 512 * 1024 * 1024
 
 
 def extract_source(raw, destination, expected_hash):
@@ -142,6 +143,77 @@ def extract_setup_payload(raw,root,source_hash,lock_hash,payload_hash):
     return source,wheelhouse
 
 
+def make_prebuilt_payload(source,overlay):
+    """Package the CPU-prepared dependency overlay with the exact source."""
+    if not 0<len(source)<=MAX_SOURCE or not 0<len(overlay)<=MAX_SETUP:
+        raise ValueError("invalid source or overlay size")
+    blob=BytesIO()
+    with zipfile.ZipFile(blob,"w",compression=zipfile.ZIP_STORED) as out:
+        out.writestr("source.tar.gz",source)
+        out.writestr("overlay.tar.gz",overlay)
+    if blob.tell()>MAX_SETUP:
+        raise ValueError("prebuilt payload exceeds bound")
+    return blob.getvalue()
+
+
+def extract_overlay(raw,destination):
+    """Extract only ordinary package files from the digest-bound CPU build."""
+    destination.mkdir(mode=0o700,exist_ok=False)
+    seen=set()
+    total=0
+    with tarfile.open(fileobj=BytesIO(raw),mode="r:gz") as archive:
+        for member in archive:
+            path=PurePosixPath(member.name)
+            if (not path.parts or path.is_absolute() or ".." in path.parts
+                    or "\\" in member.name or member.name in seen
+                    or not (member.isdir() or member.isfile())):
+                raise ValueError("unsafe overlay member")
+            seen.add(member.name)
+            if len(seen)>100000:
+                raise ValueError("too many overlay files")
+            target=destination.joinpath(*path.parts)
+            if member.isdir():
+                target.mkdir(parents=True,exist_ok=True)
+                continue
+            total+=member.size
+            if total>MAX_OVERLAY_EXPANDED or member.size>MAX_OVERLAY_EXPANDED:
+                raise ValueError("expanded overlay exceeds bound")
+            target.parent.mkdir(parents=True,exist_ok=True)
+            with target.open("xb") as out:
+                data=archive.extractfile(member)
+                remaining=member.size
+                while remaining:
+                    chunk=data.read(min(1024*1024,remaining))
+                    if not chunk:
+                        raise ValueError("truncated overlay file")
+                    out.write(chunk)
+                    remaining-=len(chunk)
+    if not any(destination.glob("*.dist-info")):
+        raise ValueError("overlay has no distribution metadata")
+
+
+def extract_prebuilt_payload(raw,root,source_hash,lock_hash,payload_hash):
+    if not 0<len(raw)<=MAX_SETUP or sha256(raw).hexdigest()!=payload_hash:
+        raise ValueError("setup payload differs from pinned bytes")
+    source=root/"source"
+    overlay=root/"overlay"
+    with zipfile.ZipFile(BytesIO(raw)) as z:
+        entries=z.infolist()
+        if (len(entries)!=2 or {i.filename for i in entries}!={"source.tar.gz","overlay.tar.gz"}
+                or any(i.compress_type!=zipfile.ZIP_STORED for i in entries)
+                or sum(i.file_size for i in entries)>MAX_SETUP):
+            raise ValueError("invalid prebuilt payload")
+        info=z.getinfo("source.tar.gz")
+        if not 0<info.file_size<=MAX_SOURCE:
+            raise ValueError("invalid source size")
+        extract_source(z.read(info),source,source_hash)
+        lock=source/"requirements-anvil-live.lock"
+        if not lock.is_file() or sha256(lock.read_bytes()).hexdigest()!=lock_hash:
+            raise ValueError("dependency lock differs")
+        extract_overlay(z.read("overlay.tar.gz"),overlay)
+    return source,overlay
+
+
 class WorkerStepFailure(RuntimeError):
     def __init__(self,step,reason,returncode=None):
         super().__init__(step)
@@ -153,6 +225,8 @@ def command_failure(step,result):
     data=(result.stdout+result.stderr).lower()
     categories=[
         ("externally_managed_environment",(b"externally-managed-environment",)),
+        ("import_failure",(b"modulenotfounderror",b"importerror",b"undefined symbol")),
+        ("effective_environment_mismatch",(b"effective locked distribution differs",b"imported cryptography differs",b"pinned cuda torch differs")),
         ("disk_exhausted",(b"no space left on device",)),
         ("dependency_hash_mismatch",(b"do not match the hashes",b"hash mismatch")),
         ("dependency_unavailable",(b"no matching distribution found",b"could not find a version")),
@@ -239,7 +313,8 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
             "ANVIL_LIVE_TOKEN", "ANVIL_TLS_KEY_B64", "ANVIL_TLS_CERT_B64", "RUNPOD_API_KEY", "ANVIL_POSTGRES_DSN",
             "RUNPOD_S3_ACCESS_KEY_ID", "RUNPOD_S3_SECRET_ACCESS_KEY", "HF_TOKEN", "GITHUB_TOKEN",
         }}
-        env.update(PYTHONPATH=str(source / "src"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+        env.update(PYTHONPATH=os.pathsep.join((str(source/"src"),str(root/"overlay"))),
+                   PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
         if runtime_ref is not None:
             env["ANVIL_RUNTIME_REF"] = runtime_ref
         try:
@@ -258,17 +333,18 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
     def execute(name, raw):
         if name == "setup":
             try:
-                _,wheelhouse=extract_setup_payload(raw,root,source_hash,lock_hash,payload_hash)
+                extract_prebuilt_payload(raw,root,source_hash,lock_hash,payload_hash)
+            except OSError:
+                raise WorkerStepFailure("source_extract","filesystem_failure") from None
             except Exception:
                 raise WorkerStepFailure("source_extract","archive_rejected") from None
-            lock=source/"requirements-anvil-live.lock"
-            # This is the disposable, pinned RunPod container, not the host OS.
-            # Isolated pip ignores PIP_BREAK_SYSTEM_PACKAGES; explicitly opt in
-            # while retaining the offline, exact-hash installation boundary.
-            run([sys.executable,"-m","pip","--isolated","--disable-pip-version-check","install","--break-system-packages",
-                 "--no-index","--find-links",str(wheelhouse),"--no-cache-dir","--require-hashes",
-                 "--no-deps","--only-binary=:all:","-r",str(lock)],step="pip_install")
-            run([sys.executable,"-m","pip","--isolated","--disable-pip-version-check","check"],step="pip_check")
+            # No package manager, network access, or global site mutation on GPU.
+            output=root/"effective.json"
+            run([sys.executable,"-u","scripts/anvil_effective_environment.py",
+                 str(source/"requirements-anvil-live.lock"),str(output)],step="environment_imports")
+            expected=source/"configs/research/anvil_runtime_image_qualification.json"
+            if json.loads(output.read_bytes())!=json.loads(expected.read_bytes()):
+                raise WorkerStepFailure("environment_imports","effective_environment_mismatch")
             return {"source_sha256":source_hash,"lock_sha256":lock_hash,"setup_payload_sha256":payload_hash}
         if name == "qualify":
             out = run([sys.executable, "-u", "scripts/anvil_qualify_cuda_offline.py"], maximum_seconds=900,step="cuda_qualification")

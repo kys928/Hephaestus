@@ -376,3 +376,7 @@ Operator explicitly requested launch after successful offline image qualificatio
 Activated 9102fcb11a2d7fb5d8b4d291e9a745bdbc90f223; mission 46269610775 and watchdog 46269610773 both accepted and in progress. Retired one-shot triggers without cancelling exact runs. Physical allocation and live offline setup not yet confirmed.
 
 Read-only launch observer 46269689677 dispatched; observes exact provider identity and runtime evidence without any additional allocation. Retire temporary observer trigger. Result pending.
+
+### Live offline pip failure and CPU-built runtime overlay
+
+Mission 46269610775 allocated e87pr0mjhif7sq (CA-MTL-1 A40), authenticated TLS ready, exact offline source/wheels extracted, pip_install exit 1 nonzero_exit. Raw pip stderr not retained, cause not determined; PEP 668 was resolved in CPU test but cannot explain this specific live failure. Watchdog confirmed absence; independent restore passed. Packet 9481a23db1edd016ac760260310436473e39dd13a04b61f2ae6ec7aafa53bbac, review 510eb5986f3c9d47cbde7e5a097c46628df84fb3d0fb975ebd614fe5664d5247. Eliminate all paid-worker pip installation: CPU builds private package overlay from exact locked wheels in digest-pinned base image, checks pip and complete effective environment, packages regular files with bounded safe extraction; worker uses source/overlay PYTHONPATH and checks complete effective environment before model loading. Exact-image network-disabled TLS qualification must prove no worker pip and same package receipt. No new paid launch or approval reset.

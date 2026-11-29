@@ -20,7 +20,7 @@ from time import sleep
 from urllib.error import URLError
 
 import anvil_global_audit_control as audit
-from anvil_live_pod_gateway import make_setup_payload
+from anvil_live_pod_gateway import make_prebuilt_payload
 from anvil_neon_bootstrap import connect_runtime, verify_runtime
 from hephaestus.control.anvil_attestation import AnvilAuthority
 from hephaestus.control.anvil_context import AnvilAdmission, material_collection
@@ -74,7 +74,8 @@ def source_archive(marker):
     if subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()!=marker:
         raise PermissionError("checked out source differs from activation")
     tar = subprocess.check_output(["git","archive","--format=tar",marker,"src","scripts","configs/models",
-        "docs/evidence/role-model-stack-v1/certification.json","requirements-anvil-live.lock"],cwd=ROOT)
+        "docs/evidence/role-model-stack-v1/certification.json","requirements-anvil-live.lock",
+        "configs/research/anvil_runtime_image_qualification.json"],cwd=ROOT)
     packed = gzip.compress(tar,mtime=0)
     if len(tar)>64*1024**2 or len(packed)>16*1024**2:
         raise ValueError("source archive exceeds gateway limits")
@@ -147,8 +148,10 @@ class Mission:
         if sha256(LOCK.read_bytes()).hexdigest()!=LOCK_HASH or self.image_qualification.get("lock_sha256")!=LOCK_HASH:
             raise PermissionError("exact effective image qualification missing")
         if mode=="controller":
-            wheelhouse=Path(os.environ["ANVIL_WHEELHOUSE"])
-            self.setup_payload=make_setup_payload(self.source,wheelhouse,LOCK.read_bytes())
+            overlay=Path(os.environ["ANVIL_PREBUILT_OVERLAY"])
+            if not overlay.is_file() or overlay.stat().st_size>128*1024*1024:
+                raise PermissionError("missing bounded CPU-prepared package overlay")
+            self.setup_payload=make_prebuilt_payload(self.source,overlay.read_bytes())
             self.setup_payload_hash=sha256(self.setup_payload).hexdigest()
             print("ANVIL_OFFLINE_SETUP_PAYLOAD="+json.dumps({"bytes":len(self.setup_payload),"sha256":self.setup_payload_hash}),flush=True)
         self.config=RunPodConfig(REGION,REGIONAL,"https://s3api-eu-cz-1.runpod.io","https://api.runpod.io/v2")

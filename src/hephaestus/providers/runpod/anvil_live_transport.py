@@ -19,10 +19,10 @@ class WorkerOperationFailure(RuntimeError):
     def __init__(self,name,result):
         super().__init__("worker operation failed; no automatic retry")
         detail=result.get("detail")
-        allowed_steps={"source_extract","dependency_lock","pip_install","pip_check","cuda_qualification","specialist_inference"}
+        allowed_steps={"source_extract","dependency_lock","pip_install","pip_check","cuda_qualification","specialist_inference","environment_imports"}
         allowed_reasons={"archive_rejected","lock_mismatch","externally_managed_environment","disk_exhausted","dependency_hash_mismatch","dependency_unavailable",
                          "network_or_dns","tls_certificate","package_conflict","permission_denied","nonzero_exit",
-                         "timeout","process_start_failed","output_ceiling"}
+                         "timeout","process_start_failed","output_ceiling","filesystem_failure","import_failure","effective_environment_mismatch"}
         self.diagnostic={"stage":"worker_"+name,"reason":"worker_operation_failed","exception":"WorkerOperationFailure"}
         if isinstance(detail,dict) and detail.get("step") in allowed_steps and detail.get("reason") in allowed_reasons:
             self.diagnostic["worker_step"]=detail["step"]
