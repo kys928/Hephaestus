@@ -1,0 +1,86 @@
+name: Anvil scientific v2 no-allocation preflight
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-scientific-v2-preflight.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[postgres,s3,independent-certification]'
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: python scripts/anvil_operator_launch.py qualification
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install '.[postgres,s3,independent-certification]'
+      - name: Read only exact predecessor and separate hosted scope
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+          ANVIL_POSTGRES_DSN: ${{ secrets.ANVIL_POSTGRES_DSN }}
+          PYTHONPATH: src:scripts
+        run: |
+          python - <<'PY'
+          from anvil_operator_launch import require_operator_launch,bundle_for_plan
+          from anvil_neon_bootstrap import connect_runtime,verify_runtime
+          from hephaestus.state.anvil import _collection
+          from hephaestus.state.anvil_postgres import PostgresAnvilState
+          from hephaestus.providers.runpod.anvil_launch_journal import AnvilLaunchJournal
+          from hephaestus.providers.runpod.anvil_live_lease import REGION,REGIONAL,AnvilPodIdentity
+          from hephaestus.providers.runpod.config import RunPodConfig
+          from hephaestus.providers.runpod.storage import RunPodNetworkVolumeStorage
+          from hephaestus.providers.runpod.execution import RunPodExecutionAdapter
+          from hephaestus.providers.runpod.anvil_dynamic_placement import discover
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          from pathlib import Path
+          import os,json
+          launch=require_operator_launch()
+          bundle=bundle_for_plan(launch.plan_ref)
+          investigation=bundle["plan"]["document"]["investigation"]
+          cfg=RunPodConfig(REGION,REGIONAL,"https://s3api-eu-cz-1.runpod.io","https://api.runpod.io/v2")
+          sec=EnvironmentSecretsProvider()
+          storage=RunPodNetworkVolumeStorage.from_boto3(RunPodConfig("EU-CZ-1",REGIONAL,cfg.s3_endpoint_url,cfg.api_base_url),sec)
+          storage.head_volume()
+          identity=AnvilPodIdentity(os.environ["GITHUB_SHA"])
+          journal=AnvilLaunchJournal(storage.client,REGIONAL,identity.marker,launch)
+          provider=RunPodExecutionAdapter(cfg,sec,state_root=Path("/tmp/anvil-v2-readonly"))
+          journal.verify_previous(provider)
+          assert journal.allocation_intent(launch.plan_ref) is None and not identity.discover(provider)
+          print("ANVIL_V2_PRIOR_SIGNED_CLOSURE_VERIFIED=true",flush=True)
+          with connect_runtime() as conn:
+              epoch=conn.execute("SELECT anvil.lock_epoch(%s)",(_collection(investigation),)).fetchone()
+              privilege=conn.execute("SELECT has_table_privilege(current_user, 'anvil.writer', 'INSERT')").fetchone()[0]
+              print("ANVIL_V2_WRITER="+json.dumps({"registered":epoch==(1,),"runtime_can_register":privilege,"collection":_collection(investigation)}),flush=True)
+              conn.rollback()
+          pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+          candidates=discover(pricing,lambda doc: print("ANVIL_V2_PLACEMENT="+json.dumps(doc,sort_keys=True),flush=True),lease_seconds=launch.lease_seconds,budget=launch.budget)
+          print("ANVIL_V2_CANDIDATES="+str(len(candidates)),flush=True)
+          if epoch!=(1,):
+              raise SystemExit("V2 writer scope absent or invalid; no allocation")
+          verify_runtime(investigation)
+          snapshot=PostgresAnvilState(connect_runtime,investigation,1,lambda _:False,lambda *_:False).replay(investigation,expected_frontier=bundle["expected_initial_frontier"])
+          assert not snapshot.contributions
+          print("ANVIL_V2_HOSTED_FRONTIER_VERIFIED=true",flush=True)
+          PY
