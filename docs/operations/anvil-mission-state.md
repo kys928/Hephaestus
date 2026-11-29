@@ -366,3 +366,5 @@ Offline setup qualification 46265397755 failed reproducibly at pip_install (exit
 ### Offline setup PEP 668 diagnosis — 2026-11-29
 
 Credential-free reproduction 46265806826 exposed exact pip stderr `error: externally-managed-environment` for the newly introduced isolated offline invocation. This proves the offline test failure, not the cause of the earlier opaque online GPU setup failure. Explicitly allow installation into the disposable pinned image via --break-system-packages, retaining --isolated, --no-index, --require-hashes, --no-deps, binary-only and no-cache. Add sanitized PEP 668 classification. Requalify exact offline image including full package identity comparison. No paid allocation.
+
+PEP 668 fix qualification 46268600444 dispatched at 631b09c; 55 focused tests passed. Exact-image offline installation and environment comparison pending at readback. Retire one-shot trigger; no paid activation.
