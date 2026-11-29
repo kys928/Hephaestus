@@ -119,3 +119,9 @@ def test_offline_setup_payload_verifies_every_locked_wheel(tmp_path):
     with pytest.raises(ValueError,match="pinned"):
         gateway.extract_setup_payload(payload,tmp_path/"bad",sha256(source).hexdigest(),
                      sha256(lock).hexdigest(),"0"*64)
+
+
+def test_pep668_failure_classification():
+    import subprocess
+    error=gateway.command_failure("pip_install",subprocess.CompletedProcess([],1,b"",b"error: externally-managed-environment"))
+    assert error.detail=={"step":"pip_install","reason":"externally_managed_environment","returncode":1}

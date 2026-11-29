@@ -20,7 +20,7 @@ class WorkerOperationFailure(RuntimeError):
         super().__init__("worker operation failed; no automatic retry")
         detail=result.get("detail")
         allowed_steps={"source_extract","dependency_lock","pip_install","pip_check","cuda_qualification","specialist_inference"}
-        allowed_reasons={"archive_rejected","lock_mismatch","disk_exhausted","dependency_hash_mismatch","dependency_unavailable",
+        allowed_reasons={"archive_rejected","lock_mismatch","externally_managed_environment","disk_exhausted","dependency_hash_mismatch","dependency_unavailable",
                          "network_or_dns","tls_certificate","package_conflict","permission_denied","nonzero_exit",
                          "timeout","process_start_failed","output_ceiling"}
         self.diagnostic={"stage":"worker_"+name,"reason":"worker_operation_failed","exception":"WorkerOperationFailure"}

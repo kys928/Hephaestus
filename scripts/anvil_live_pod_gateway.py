@@ -152,6 +152,7 @@ def command_failure(step,result):
     # Only fixed categories, never raw subprocess output, package URLs, or env.
     data=(result.stdout+result.stderr).lower()
     categories=[
+        ("externally_managed_environment",(b"externally-managed-environment",)),
         ("disk_exhausted",(b"no space left on device",)),
         ("dependency_hash_mismatch",(b"do not match the hashes",b"hash mismatch")),
         ("dependency_unavailable",(b"no matching distribution found",b"could not find a version")),
@@ -261,7 +262,10 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
             except Exception:
                 raise WorkerStepFailure("source_extract","archive_rejected") from None
             lock=source/"requirements-anvil-live.lock"
-            run([sys.executable,"-m","pip","--isolated","--disable-pip-version-check","install",
+            # This is the disposable, pinned RunPod container, not the host OS.
+            # Isolated pip ignores PIP_BREAK_SYSTEM_PACKAGES; explicitly opt in
+            # while retaining the offline, exact-hash installation boundary.
+            run([sys.executable,"-m","pip","--isolated","--disable-pip-version-check","install","--break-system-packages",
                  "--no-index","--find-links",str(wheelhouse),"--no-cache-dir","--require-hashes",
                  "--no-deps","--only-binary=:all:","-r",str(lock)],step="pip_install")
             run([sys.executable,"-m","pip","--isolated","--disable-pip-version-check","check"],step="pip_check")
