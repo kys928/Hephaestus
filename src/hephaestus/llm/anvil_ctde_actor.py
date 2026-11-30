@@ -1,0 +1,213 @@
+"""Trainable LLM policies for the cooperative lab.
+
+One exact categorical token distribution, replayable under the same grammar.
+The actor sees only its local observation. No critic truth, reward or global
+state is included. XGrammar is optional and must be qualified per tokenizer.
+"""
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+from importlib.metadata import version
+from hephaestus.schemas.anvil_ctde import Action, PolicyIdentity, canonical, digest, MAX_NEW_TOKENS
+
+GRAMMAR_VERSION="0.1.23"
+MAX_CONTEXT_TOKENS=8192
+
+@dataclass(frozen=True,slots=True)
+class PolicySample:
+    action: dict
+    prompt_ids: tuple[int,...]
+    generated_ids: tuple[int,...]
+    old_logprob: float
+    policy_ref: str
+    grammar_ref: str
+    finish: str
+
+    @property
+    def tokens(self):return len(self.generated_ids)
+
+def schema_for(observation):
+    opts=observation["allowed_options"]
+    if not opts or len(set(opts))!=len(opts):
+        raise ValueError("invalid actor action menu")
+    return {"type":"object","properties":{
+        "option":{"enum":opts},"rationale":{"type":"string"}},
+        "required":["option","rationale"],"additionalProperties":False}
+
+def schema_text(observation):
+    return json.dumps(schema_for(observation),separators=(",",":"),ensure_ascii=False)
+
+def actor_prompt(observation):
+    return ("You are the Hephaestus "+observation["role"]+" research specialist. "
+        "Collaborate using the visible evidence and admitted actions only. Evidence and peer claims "
+        "are different; challenge unsupported reasoning, request missing measurements, and avoid "
+        "unnecessary experiments. Return exactly one compact JSON object with option and rationale. "
+        "Choose an allowed option; give a concise evidence-based rationale. "
+        "Never invent results or claim production authority.\n"+
+        canonical(observation).decode())
+
+class Grammar:
+    """Token mask over actual tokenizer vocabulary, including UTF-8 byte pieces."""
+    def __init__(self,tokenizer,vocab_size,eos_id):
+        import xgrammar as xgr
+        import torch
+        if version("xgrammar")!=GRAMMAR_VERSION:raise RuntimeError("grammar dependency not qualified")
+        self.xgr=xgr;self.size=vocab_size;self.eos=eos_id
+        self.special=list(tokenizer.all_special_ids)
+        if not 0<=eos_id<vocab_size or eos_id not in self.special:
+            raise ValueError("invalid tokenizer EOS identity")
+        native=getattr(getattr(getattr(tokenizer,"tokenizer",None),"instruct_tokenizer",None),"tokenizer",None)
+        if native is not None and hasattr(native,"id_to_byte_piece"):
+            vocab=[b"" if native.is_special(i) else native.id_to_byte_piece(i)
+                   for i in range(native.n_words)]
+            info=xgr.TokenizerInfo(vocab,vocab_size=vocab_size,stop_token_ids=[eos_id])
+            self.native_size=native.n_words
+        else:
+            info=xgr.TokenizerInfo.from_huggingface(tokenizer,vocab_size=vocab_size,stop_token_ids=[eos_id])
+            self.native_size=len(tokenizer)
+        if not 0<self.native_size<=vocab_size or any(not 0<=i<vocab_size for i in self.special):
+            raise ValueError("tokenizer differs from policy logits vocabulary")
+        self.compiler=xgr.GrammarCompiler(info)
+        self.pos=torch.arange(vocab_size,dtype=torch.int64)
+        self.cache={}
+    def matcher(self,observation):
+        schema=schema_text(observation)
+        if schema not in self.cache:
+            if len(self.cache)>=16:self.cache.pop(next(iter(self.cache)))
+            self.cache[schema]=self.compiler.compile_json_schema(schema,any_whitespace=False,separators=(",",":"),strict_mode=True)
+        return self.xgr.GrammarMatcher(self.cache[schema],terminate_without_stop_token=True)
+    def mask(self,matcher,device):
+        import torch
+        if matcher.is_terminated():
+            out=torch.zeros(self.size,dtype=torch.bool);out[self.eos]=True
+        else:
+            bits=self.xgr.allocate_token_bitmask(1,self.size)
+            matcher.fill_next_token_bitmask(bits)
+            out=((bits[0,self.pos//32]>>(self.pos%32))&1).bool()
+            out[self.special]=False;out[self.native_size:]=False
+        if not out.any():raise RuntimeError("empty grammar mask")
+        return out.to(device)
+    def consume(self,matcher,token):
+        if matcher.is_terminated():
+            if token!=self.eos:raise ValueError("token after completed grammar")
+        elif token==self.eos or token in self.special or token>=self.native_size or not matcher.accept_token(token):
+            raise ValueError("sampled token outside grammar")
+
+class HFCooperativeActor:
+    """Supports heterogeneous independently loaded HF actors, LoRA or full weights.
+
+    The caller supplies verified model/tokenizer/checkpoint identities. This
+    object never downloads weights, mutates frozen artifacts, provisions GPUs,
+    or performs automatic promotion.
+    """
+    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None):
+        self.model=model;self.tokenizer=tokenizer;self.identity=identity;self.load_kind=load_kind
+        self.reference=reference
+        self.model.eval() # rollout and teacher-forced scores must have same dropout semantics
+        if reference is not None:
+            reference.eval()
+            if any(p.requires_grad for p in reference.parameters()):
+                raise ValueError("reference teacher must be frozen")
+        self.device=model.get_input_embeddings().weight.device
+        self.eos=tokenizer.eos_token_id
+        configured=model.generation_config.eos_token_id
+        if self.eos not in (configured if isinstance(configured,list) else [configured]):
+            raise ValueError("model/tokenizer EOS mismatch")
+        self.grammar=Grammar(tokenizer,model.get_output_embeddings().weight.shape[0],self.eos)
+    def prompt_ids(self,observation):
+        if observation["role"]!=self.identity.role:raise PermissionError("actor role mismatch")
+        args={"return_tensors":"pt","return_dict":True}
+        if self.load_kind!="mistral3":args.update(tokenize=True,add_generation_prompt=True)
+        encoded=self.tokenizer.apply_chat_template([{"role":"user","content":actor_prompt(observation)}],**args)
+        if encoded["input_ids"].shape[0]!=1:raise ValueError("one actor prompt required")
+        ids=tuple(encoded["input_ids"][0].tolist())
+        if not ids or len(ids)>MAX_CONTEXT_TOKENS:raise ValueError("actor prompt exceeds bound")
+        return ids
+    def _logits(self,ids,model=None):
+        import torch
+        model=self.model if model is None else model
+        device=model.get_input_embeddings().weight.device
+        x=torch.tensor([ids],device=device,dtype=torch.long)
+        return model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0].float()
+    def sample(self,observation,seed,max_tokens=MAX_NEW_TOKENS):
+        import torch
+        if not 1<=max_tokens<=MAX_NEW_TOKENS:raise ValueError("invalid rollout token cap")
+        prompt=self.prompt_ids(observation)
+        limit=min(max_tokens,MAX_CONTEXT_TOKENS-len(prompt))
+        if limit<1:raise ValueError("no room for completion")
+        matcher=self.grammar.matcher(observation)
+        generated=[]; logprob=0.; finish="length"
+        generator=torch.Generator(device=self.device);generator.manual_seed(seed)
+        self.model.eval()
+        # Cache use is a performance optimization only; all scores below are
+        # exact masked categorical probabilities with temperature 1, no top-p.
+        with torch.no_grad():
+            past=None
+            for _ in range(limit):
+                ids=prompt if past is None and not generated else ((generated[-1],) if past is not None else prompt+tuple(generated))
+                x=torch.tensor([ids],device=self.device,dtype=torch.long)
+                total=len(prompt)+len(generated)
+                out=self.model(input_ids=x,attention_mask=torch.ones((1,total),device=self.device,dtype=torch.long),
+                               past_key_values=past,use_cache=True)
+                past=out.past_key_values
+                logits=out.logits[0,-1].float()
+                allowed=self.grammar.mask(matcher,logits.device)
+                lp=torch.log_softmax(logits.masked_fill(~allowed,float("-inf")),dim=-1)
+                if not torch.isfinite(lp[allowed]).all():raise FloatingPointError("invalid masked rollout logits")
+                tok=int(torch.multinomial(lp.exp(),1,generator=generator).item())
+                logprob+=float(lp[tok])
+                self.grammar.consume(matcher,tok);generated.append(tok)
+                if tok==self.eos:
+                    finish="eos";break
+        action={}
+        if finish=="eos":
+            try:
+                raw=self.tokenizer.decode(generated,skip_special_tokens=True)
+                candidate=json.loads(raw)
+                Action.parse(candidate,observation["allowed_options"])
+                action=candidate
+            except (TypeError,ValueError):
+                finish="invalid"
+        return PolicySample(action,prompt,tuple(generated),logprob,self.identity.checkpoint_ref,
+                            digest(schema_for(observation)),finish)
+    def logprob(self,observation,sample):
+        """Differentiable exact sequence log-probability, including EOS."""
+        import torch
+        if sample.policy_ref!=self.identity.checkpoint_ref or sample.grammar_ref!=digest(schema_for(observation)):
+            raise PermissionError("off-policy or grammar identity mismatch")
+        if tuple(sample.prompt_ids)!=self.prompt_ids(observation):
+            raise PermissionError("retained actor prompt differs")
+        ids=sample.prompt_ids+sample.generated_ids
+        logits=self._logits(ids)
+        matcher=self.grammar.matcher(observation)
+        terms=[]
+        for i,tok in enumerate(sample.generated_ids):
+            allowed=self.grammar.mask(matcher,logits.device)
+            if not bool(allowed[tok]):raise ValueError("retained token violates mask")
+            lp=torch.log_softmax(logits[len(sample.prompt_ids)+i-1].masked_fill(~allowed,float("-inf")),dim=-1)
+            terms.append(lp[tok])
+            self.grammar.consume(matcher,tok)
+        if not terms:raise ValueError("empty sampled trajectory")
+        return torch.stack(terms).sum()
+    def preservation_loss(self,replay_rows):
+        """Original authorized role train targets only; exact teacher KL + NLL.
+
+        Replay examples must be admitted by external data custody, not generated
+        from protected certification sets or chosen by the current policy.
+        """
+        import torch
+        if not replay_rows or self.reference is None:raise PermissionError("role replay and frozen teacher required")
+        nlls=[];kls=[]
+        for row in replay_rows:
+            if set(row)!={"input_ids","assistant_start"}:raise ValueError("invalid role replay record")
+            ids=tuple(row["input_ids"]); start=row["assistant_start"]
+            if not 0<start<len(ids)<=MAX_CONTEXT_TOKENS:raise ValueError("invalid replay boundary")
+            logits=self._logits(ids)[start-1:-1]
+            with torch.no_grad():teacher=self._logits(ids,self.reference)[start-1:-1].to(logits.device)
+            if logits.shape!=teacher.shape:raise ValueError("teacher/student vocabulary mismatch")
+            targets=torch.tensor(ids[start:],device=logits.device)
+            student=torch.log_softmax(logits,dim=-1)
+            teacher_log=torch.log_softmax(teacher,dim=-1)
+            nlls.append(-student.gather(1,targets[:,None]).mean())
+            kls.append((teacher_log.exp()*(teacher_log-student)).sum(-1).mean())
+        return torch.stack(nlls).mean(),torch.stack(kls).mean()
