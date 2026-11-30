@@ -15,7 +15,7 @@ def action_options(episode, role):
         return ("record_result","challenge_result","finish","stop_unresolved")
     options=["pass"]
     options += [f"request:{p}" for p in PROBES if p not in episode.visible(role)]
-    options += [f"share:{p}" for p in episode.private[role] if p not in episode.public_evidence]
+    options += [f"share:{p}" for p in sorted(episode.private[role]) if p not in episode.public_evidence]
     options += [f"hypothesis:{f}" for f in FAULTS]
     options += [f"challenge:{i}" for i,m in enumerate(episode.messages)
                 if m["role"]!=role and m["option"].startswith(("hypothesis:","propose:"))]
