@@ -8,7 +8,10 @@ from dataclasses import dataclass, replace
 import json
 
 from hephaestus.llm.role_contract import KEYS, RoleAnswer, RoleEvidence
-from hephaestus.schemas.anvil_scientific import STAGE, PROTOCOL, RECEIPT_SCHEMA, aliases
+from hephaestus.schemas.anvil_scientific import (
+    STAGE, PROTOCOL, RECEIPT_SCHEMA, SCIENTIFIC_STAGES, CONSTRAINED_STAGE,
+    CONSTRAINED_RECEIPT_SCHEMA, DECODING_POLICY, aliases,
+)
 
 SCIENCE_KEYS = frozenset({"procedure", "metric", "coverage_prediction",
                          "retrieval_prediction", "inconclusive_if", "peer_response"})
@@ -39,7 +42,7 @@ def _text(value, maximum):
 
 
 def render(contract, task):
-    if task.role not in ALLOWED_ACTIONS or task.stage_name != STAGE:
+    if task.role not in ALLOWED_ACTIONS or task.stage_name not in SCIENTIFIC_STAGES:
         raise ValueError("scientific protocol is scoped to the two specialists")
     refs = [row.ref for row in task.evidence]
     mapping = aliases(refs)
@@ -81,12 +84,12 @@ def render(contract, task):
     )
 
 
-def parse(contract, role, raw, refs):
+def parse(contract, role, raw, refs, *, project_reasoning=True):
     if role not in ALLOWED_ACTIONS:
         raise ValueError("scientific protocol role not supported")
     mapping = aliases(refs)
     projected = raw.strip()
-    for stop in contract.profile(role).get("reasoning_projection", []):
+    for stop in (contract.profile(role).get("reasoning_projection", []) if project_reasoning else []):
         if stop in projected:
             projected = projected.rsplit(stop, 1)[-1].strip()
     try:
@@ -126,20 +129,24 @@ def parse(contract, role, raw, refs):
     # Translate exact labels only. No guessing, prefix repair or raw-output edits.
     v1 = {key: data[key] for key in KEYS}
     v1["evidence_refs"] = [mapping[label] for label in labels]
-    answer = contract.parse(role, json.dumps(v1, ensure_ascii=False), set(refs))
+    answer = contract.parse(role, json.dumps(v1, ensure_ascii=False), set(refs),
+                            project_reasoning=project_reasoning)
     return ScientificRoleAnswer(answer.decision, answer.action, answer.primary_variable,
                                 answer.confidence, answer.evidence_refs, answer.uncertainties,
                                 answer.rationale, science)
 
 
 def parse_for_stage(contract, stage, role, raw, refs):
-    if stage == STAGE:
-        return parse(contract, role, raw, refs)
+    if stage in SCIENTIFIC_STAGES:
+        return parse(contract, role, raw, refs, project_reasoning=stage == STAGE)
     return contract.parse(role, raw, set(refs))
 
 
 def receipt_fields(task):
-    if task.stage_name == STAGE:
-        return {"schema": RECEIPT_SCHEMA, "response_protocol": PROTOCOL,
-                "evidence_aliases": aliases([row.ref for row in task.evidence])}
+    if task.stage_name in SCIENTIFIC_STAGES:
+        result = {"schema": RECEIPT_SCHEMA, "response_protocol": PROTOCOL,
+                  "evidence_aliases": aliases([row.ref for row in task.evidence])}
+        if task.stage_name == CONSTRAINED_STAGE:
+            result.update(schema=CONSTRAINED_RECEIPT_SCHEMA, decoding_policy=DECODING_POLICY)
+        return result
     return {"schema": "role-inference.v1"}

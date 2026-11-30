@@ -6,7 +6,7 @@ from hephaestus.control.anvil_context import AnvilAdmission
 from hephaestus.jobs import DurableWorker, JobRecord, SQLiteJobQueue
 from hephaestus.jobs.durable_worker import JobExecutionContext
 from hephaestus.schemas.anvil import ContributionOrigin, require_digest
-from hephaestus.schemas.anvil_scientific import uses_v2
+from hephaestus.schemas.anvil_scientific import uses_v2, uses_constrained
 from hephaestus.storage.verified import canonical_bytes, read_verified_json
 
 
@@ -56,7 +56,8 @@ class AnvilDispatch:
             raise PermissionError("dispatch inputs differ from the pinned investigation round")
         scientific = uses_v2(plan)
         return self.admission.prepare(origin, payload["sequence"],
-                                      tuple(ordered_refs if scientific else expected_refs), scientific=scientific)
+                                      tuple(ordered_refs if scientific else expected_refs), scientific=scientific,
+                                      constrained=uses_constrained(plan))
 
     def _publish(self, document: dict) -> str:
         return self.admission.artifacts.put_bytes(

@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
-from hephaestus.schemas.anvil_scientific import STAGE, aliases
+from hephaestus.schemas.anvil_scientific import STAGE, CONSTRAINED_STAGE, aliases
 from hephaestus.llm.anvil_scientific_protocol import receipt_fields
 from typing import Protocol
 
@@ -54,7 +54,9 @@ class AnvilAdmission:
         )
 
 
-    def prepare(self, origin: ContributionOrigin, sequence: int, material_refs: tuple[str, ...], *, scientific=False) -> RoleTask:
+    def prepare(self, origin: ContributionOrigin, sequence: int, material_refs: tuple[str, ...], *, scientific=False, constrained=False) -> RoleTask:
+        if constrained and not scientific:
+            raise ValueError("constrained decoding requires the scientific protocol")
         snapshot = self._board.read_snapshot(origin.investigation, sequence=sequence)
         if snapshot.frontier != origin.context_frontier:
             raise PermissionError("context frontier differs from retained snapshot")
@@ -99,7 +101,7 @@ class AnvilAdmission:
                     "uncertainties": list(row.payload.uncertainties)})
             situation = canonical_bytes({"investigation": origin.investigation,
                 "round": 1 if sequence == 0 else 2, "advisory_history": peers}).decode()
-            return RoleTask(origin.role, situation, tuple(evidence), origin.run_id, origin.lineage_id, STAGE)
+            return RoleTask(origin.role, situation, tuple(evidence), origin.run_id, origin.lineage_id, CONSTRAINED_STAGE if constrained else STAGE)
         rows = []
         for row in scoped[-8:]:
             entry = {"id": row.contribution_id, "role": row.origin.role, "kind": row.payload.kind,
@@ -117,13 +119,13 @@ class AnvilAdmission:
         }).decode()
         return RoleTask(origin.role, situation, tuple(evidence), origin.run_id, origin.lineage_id, "anvil_rehearsal")
 
-    def accept(self, origin: ContributionOrigin, sequence: int, material_refs: tuple[str, ...], *, scientific=False) -> AcceptedContribution:
+    def accept(self, origin: ContributionOrigin, sequence: int, material_refs: tuple[str, ...], *, scientific=False, constrained=False) -> AcceptedContribution:
         stack, contract = verified_original_roles(self.registry_ref)
         require_digest(origin.inference_ref)
         if origin.inference_ref not in self.trusted_receipts:
             raise PermissionError("receipt lacks independent admission")
         model = stack.resolve(origin.role)
-        task = self.prepare(origin, sequence, material_refs, scientific=scientific)
+        task = self.prepare(origin, sequence, material_refs, scientific=scientific, constrained=constrained)
         receipt = verify_inference_receipt(self.artifacts, origin.inference_ref, contract)
         expected = {
             **receipt_fields(task), "status": "accepted", "role": origin.role, "run_id": origin.run_id,

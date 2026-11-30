@@ -12,7 +12,7 @@ from hephaestus.control.deterministic_role_boundary import (
 from hephaestus.llm.certified_runtime import CertifiedRoleReasoner, PinnedTransformersRoleGenerator
 from hephaestus.production.original_cuda_identity import verified_original_roles
 from hephaestus.schemas.anvil import ContributionOrigin, require_digest
-from hephaestus.schemas.anvil_scientific import STAGE
+from hephaestus.schemas.anvil_scientific import SCIENTIFIC_STAGES, CONSTRAINED_STAGE
 from hephaestus.state.execution_ownership import execution_owner
 from hephaestus.storage.verified import canonical_bytes, read_verified_json
 
@@ -83,7 +83,8 @@ def admit_attested(
     with execution_owner(repository, "anvil-investigation", dispatch.plan_ref):
         _require_open(repository, dispatch.plan_ref)
         return dispatch.admission.accept(origin, payload["sequence"], tuple(e.ref for e in task.evidence),
-                                         scientific=task.stage_name == STAGE)
+                                         scientific=task.stage_name in SCIENTIFIC_STAGES,
+                                         constrained=task.stage_name == CONSTRAINED_STAGE)
 
 
 def retain_terminal(
