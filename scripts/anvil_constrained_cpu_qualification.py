@@ -91,7 +91,8 @@ def qualify(destination):
             logits[0,eos] = 100
             for token in tokens:
                 mask = decoder(torch.tensor([prefix]),logits)
-                assert torch.isfinite(mask[0,token]), (role,round_two,len(prefix),token)
+                assert torch.isfinite(mask[0,token]), (role,round_two,len(prefix),token,
+                    tokenizer.decode(prefix[1:],skip_special_tokens=True),native.id_to_byte_piece(token).hex())
                 assert not torch.isfinite(mask[0,eos])
                 assert not torch.isfinite(mask[0,decoder.special]).any()
                 assert not torch.isfinite(mask[0,decoder.native_size:]).any()
@@ -109,6 +110,17 @@ def qualify(destination):
                 matcher=fresh()
                 return all(matcher.accept_token(t) for t in encode(value)) and matcher.is_terminated()
             assert accepted(serialized)
+            # Reproduce the original candidate's invalid rejection of escaped quotes.
+            if role == "diagnosis" and not round_two:
+                old_schema=deepcopy(schema)
+                old_schema["properties"]["rationale"].update(minLength=1,maxLength=400)
+                old=ScientificJsonConstraint(old_schema,tokenizer,vocab_size,1,eos)
+                first_rejected=next((i for i,t in enumerate(tokens) if not old.matcher.accept_token(t)),None)
+                assert first_rejected is not None
+                print("ANVIL_OLD_BOUNDED_STRING_REJECTION="+json.dumps({
+                    "token_index":first_rejected,"token_id":tokens[first_rejected],
+                    "piece_hex":native.id_to_byte_piece(tokens[first_rejected]).hex(),
+                    "prefix":tokenizer.decode(tokens[:first_rejected],skip_special_tokens=True)}),flush=True)
             assert not accepted(serialized+serialized)
             assert not accepted(serialized+" Note: extra output")
             assert not accepted(serialized[:-1])

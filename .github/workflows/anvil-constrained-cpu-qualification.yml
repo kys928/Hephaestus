@@ -35,9 +35,7 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/anvil-live-wheelhouse /tmp/anvil-grammar-wheels /tmp/anvil-constrained-runtime
           python -m pip --isolated --disable-pip-version-check download --index-url https://pypi.org/simple --no-cache-dir --require-hashes --no-deps --only-binary=:all: --dest /tmp/anvil-live-wheelhouse -r requirements-anvil-live.lock
-          printf '%s\n' 'xgrammar==0.1.23 --hash=sha256:e0ff9c0a1d46c95d82345a5bf026956ef6d98f1aac7115b57ce88d1d93c4a374' > /tmp/anvil-grammar.lock
-          python -m pip --isolated --disable-pip-version-check download --index-url https://pypi.org/simple --no-cache-dir --require-hashes --no-deps --only-binary=:all: --dest /tmp/anvil-grammar-wheels -r /tmp/anvil-grammar.lock
-          python -m pip --isolated --disable-pip-version-check download --index-url https://pypi.org/simple --no-cache-dir --no-deps --only-binary=:all: --dest /tmp/anvil-grammar-wheels ninja==1.13.0
+          python -m pip --isolated --disable-pip-version-check download --index-url https://pypi.org/simple --no-cache-dir --require-hashes --no-deps --only-binary=:all: --dest /tmp/anvil-grammar-wheels -r requirements-anvil-constrained-cpu.lock
           sha256sum /tmp/anvil-grammar-wheels/*.whl
       - name: Qualify real Tekken vocabulary and token masks in pinned image
         run: |

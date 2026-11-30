@@ -21,7 +21,11 @@ def response_schema(contract, role, refs):
         raise ValueError("constrained scientific role not supported")
     vocab = contract.profile(role)["vocabulary"]
     def text(maximum):
-        return {"type": "string", "minLength": 1, "maxLength": maximum}
+        # XGrammar 0.1.23 translates length-bounded strings into a character
+        # class that excludes backslashes (including valid JSON escapes).
+        # Use the standard JSON string grammar. Nonempty/length bounds remain
+        # enforced by the independent scientific parser; do not constrain prose.
+        return {"type": "string"}
     def obj(properties):
         return {"type": "object", "properties": properties,
                 "required": list(properties), "additionalProperties": False}
