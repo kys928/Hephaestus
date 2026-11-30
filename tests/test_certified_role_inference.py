@@ -395,13 +395,15 @@ def test_global_mount_requires_registered_keys_real_mount_and_confined_ancestors
 
 
 @pytest.mark.parametrize("valid",[True,False])
-def test_scientific_reasoner_preserves_raw_alias_receipt(tmp_path,valid):
+@pytest.mark.parametrize("constrained",[True,False])
+def test_scientific_reasoner_preserves_raw_alias_receipt(tmp_path,valid,constrained):
     """Actual reasoner path with explicit fake generation; never CUDA evidence."""
     from hephaestus.llm.inference_receipts import verify_inference_receipt
-    from hephaestus.schemas.anvil_scientific import STAGE, PROTOCOL
+    from hephaestus.schemas.anvil_scientific import STAGE, PROTOCOL, CONSTRAINED_STAGE, DECODING_POLICY
+    from hephaestus.llm.anvil_constrained_decoding import response_schema, policy_identity
     refs=["sha256:"+"a"*64,"sha256:"+"b"*64]
     task=RoleTask("planner","Fixture",tuple(RoleEvidence(ref,f"fact {i}") for i,ref in enumerate(refs)),
-                  "run-1","lineage-1",STAGE)
+                  "run-1","lineage-1",CONSTRAINED_STAGE if constrained else STAGE)
     registry=EvidenceRegistry({ref:EvidenceRecord(ref,"anvil_material",task.run_id,task.lineage_id) for ref in refs})
     context=DeterministicRoleContext(task.run_id,task.lineage_id,task.stage_name)
     raw=json.dumps({"decision":"collect_more_evidence","action":"request_recheck",
@@ -413,6 +415,14 @@ def test_scientific_reasoner_preserves_raw_alias_receipt(tmp_path,valid):
     class Fake:
         def generate(self,**kwargs):
             assert "- E2:" in kwargs["prompt"] and refs[1] not in kwargs["prompt"]
+            if constrained:
+                schema=response_schema(contract,task.role,refs)
+                assert kwargs["constraint_schema"]==schema
+                return RoleGeneration(raw,"eos",metadata={"test_double":True,
+                    "generated_token_ids":[12,2], "constraint":{**policy_identity(schema),
+                    "vocab_sha256":"a"*64,"vocab_size":100,"eos_id":2,
+                    "grammar_complete":True,"eos_seen":True,"token_count":2}})
+            assert "constraint_schema" not in kwargs
             return RoleGeneration(raw,metadata={"test_double":True})
     blob=_archive(role="planner")
     store=FileSystemArtifactStore(tmp_path/"receipts")
@@ -427,6 +437,8 @@ def test_scientific_reasoner_preserves_raw_alias_receipt(tmp_path,valid):
             reasoner.propose(task,registry,context=context)
         ref=error.value.rejected_inference_receipt_ref
     receipt=verify_inference_receipt(store,ref,contract)
-    assert receipt["schema"]=="role-inference.v2" and receipt["response_protocol"]==PROTOCOL
+    assert receipt["schema"]==("role-inference.v3" if constrained else "role-inference.v2") and receipt["response_protocol"]==PROTOCOL
+    if constrained:
+        assert receipt["decoding_policy"]==DECODING_POLICY
     assert receipt["raw_output"]==raw and receipt["evidence_aliases"]==dict(E1=refs[0],E2=refs[1])
     assert receipt["status"]==("accepted" if valid else "rejected")

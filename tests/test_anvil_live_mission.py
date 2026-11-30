@@ -27,8 +27,11 @@ from hephaestus.storage.verified import canonical_bytes, read_verified_json
 ROOT=Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("scientific,planner_bare_digests", [(False, False), (False, True), (True, False), (True, True)])
-def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch, scientific, planner_bare_digests):
+@pytest.mark.parametrize("scientific,planner_bare_digests,constrained", [
+    (False,False,False),(False,True,False),(True,False,False),(True,True,False),
+    (True,False,True),(True,True,True),
+])
+def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch, scientific, planner_bare_digests, constrained):
     pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
     monkeypatch.syspath_prepend(str(ROOT/"scripts"))
     spec=spec_from_file_location("anvil_mission_fixture",ROOT/"scripts/anvil_live_mission.py")
@@ -43,6 +46,17 @@ def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch
     bundle_path = ROOT/"configs/research/anvil_diagnosis_planner_scientific_v2.json" if scientific else mod.BUNDLE
     bundle=json.loads(bundle_path.read_bytes())
     plan=bundle["plan"]["document"]
+    if constrained:
+        from hephaestus.schemas.anvil_scientific import CONSTRAINED_INVESTIGATION, DECODING_POLICY
+        scope_fixture={"investigation":CONSTRAINED_INVESTIGATION,"run_id":"constrained-cpu-fixture","lineage_id":"constrained-cpu-fixture"}
+        bundle["schema"]="anvil.live-inputs.v3"
+        for row in bundle["materials"]:
+            row["document"].update(scope_fixture)
+            row["ref"]=digest(row["document"])
+        plan.update(scope_fixture,schema="anvil.dispatch.v3",decoding_policy=DECODING_POLICY,
+                    material_refs=[row["ref"] for row in bundle["materials"]])
+        bundle["plan"]["ref"]=digest(plan)
+        bundle["expected_initial_frontier"]=digest(["anvil.snapshot.v2",CONSTRAINED_INVESTIGATION])
     stack,contract=verified_original_roles(plan["registry_ref"])
     material=frozenset(plan["material_refs"])
     scope={k:plan[k] for k in ("investigation","run_id","lineage_id")}
@@ -171,9 +185,17 @@ def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch
                             "target":"P2" if task.role=="diagnosis" else "P1",
                             "stance":"challenge", "reason":"Fixture response to the actual other peer"}})
             rejected = planner_bare_digests and name == "slot-1"
-            if rejected:
+            if rejected and not constrained:
                 answer["evidence_refs"] = ["E3"] if scientific else [ref.removeprefix("sha256:") for ref in answer["evidence_refs"]]
             output=canonical_bytes(answer).decode()
+            if constrained:
+                from hephaestus.schemas.anvil_scientific import CONSTRAINED_STAGE
+                from hephaestus.llm.anvil_constrained_decoding import response_schema, policy_identity
+                assert task.stage_name == CONSTRAINED_STAGE
+                schema=response_schema(contract,task.role,[e.ref for e in task.evidence])
+                output=json.dumps({k:answer[k] for k in schema["properties"]},separators=(",",":"))
+                if rejected:
+                    output=output[:-1]
             prompt=contract.prompt(task)
             parsed_answer = answer if rejected else parse_for_stage(contract,task.stage_name,task.role,output,[e.ref for e in task.evidence]).to_dict()
             receipt=dict(**receipt_fields(task),status="accepted",role=task.role,run_id=task.run_id,
@@ -184,9 +206,17 @@ def test_complete_independent_handoff_without_real_compute(tmp_path, monkeypatch
                 tokenizer_id=model.model_id,tokenizer_revision=model.revision,evidence_refs=[e.ref for e in task.evidence],
                 generator="PinnedTransformersRoleGenerator",seed=271828,max_new_tokens=512,
                 execution={"device":"cuda:0","gpu_name":"NVIDIA RTX A6000","cuda_version":"12.8","generated_token_ids":[1,2]})
+            if constrained:
+                receipt["execution"].update(constraint={**policy_identity(schema),
+                    "vocab_sha256":"a"*64,"vocab_size":100,"eos_id":2,
+                    "grammar_complete":not rejected,"eos_seen":not rejected,"token_count":1 if rejected else 2})
+                receipt["execution"]["generated_token_ids"]=[1] if rejected else [1,2]
+                receipt["finish_reason"]="length" if rejected else "eos"
             if rejected:
-                with pytest.raises(ValueError, match="visible observation aliases" if scientific else "missing, duplicate or empty evidence") as parsed:
-                    parse_for_stage(contract,task.stage_name,task.role,output,[e.ref for e in task.evidence])
+                from hephaestus.llm.inference_receipts import parse_receipt_answer
+                expected_error=("complete JSON and EOS" if constrained else "visible observation aliases" if scientific else "missing, duplicate or empty evidence")
+                with pytest.raises(ValueError, match=expected_error) as parsed:
+                    parse_receipt_answer(contract,receipt)
                 receipt.pop("answer")
                 receipt.update(status="rejected", error=str(parsed.value))
             return {"receipt_ref":digest(receipt),"document":receipt}
