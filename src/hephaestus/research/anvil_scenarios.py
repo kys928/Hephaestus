@@ -12,7 +12,7 @@ PRIVATE_PROBES={
     "diagnosis":("optimizer_trace","context_probe"),
     "planner":("data_audit",),
     "controller":("tokenizer_audit","checkpoint_audit"),
-    "evaluator":("evaluation_audit",),
+    "evaluator":("evaluation_audit","validation_probe"),
     "judge":(),
 }
 

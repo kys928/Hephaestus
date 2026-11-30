@@ -44,6 +44,7 @@ class NeuralSandbox:
         self.clean_train=_rows(self.rng,N_TRAIN,spec.vocab,spec.family)
         self.gap_train=_rows(self.rng,N_TRAIN,spec.vocab,spec.family,True)
         self.validation=_rows(self.rng,N_EVAL,spec.vocab,spec.family)
+        self.critic_test=_rows(self.rng,N_EVAL,spec.vocab,spec.family)
         self.noise_mask=self.rng.random(N_TRAIN)<spec.noise_rate
         self.noise_shift=self.rng.integers(1,spec.vocab,N_TRAIN)
         v,h=spec.vocab,spec.width
@@ -125,7 +126,7 @@ class NeuralSandbox:
         # Independent outcome always uses untouched validation rows and latest
         # weights, but the currently deployed context representation.
         truncate="context_truncation" in self.faults
-        clean_loss,clean_acc=self._loss(self.validation,self.weights,truncate)
+        clean_loss,clean_acc=self._loss(self.critic_test,self.weights,truncate)
         displayed_rows=self.train_rows()[:N_EVAL] if "evaluation_leakage" in self.faults else self.validation
         displayed_weights=self.initial_weights if "checkpoint_stale" in self.faults else self.weights
         shown_loss,shown_acc=self._loss(displayed_rows,displayed_weights,truncate)
@@ -161,6 +162,10 @@ class NeuralSandbox:
             # Row identity overlap (not token-context overlap).
             result={"reported_nll":m["reported_nll"],"reported_accuracy":m["reported_accuracy"],
                     "evaluation_rows":N_EVAL,"row_identity_overlap":N_EVAL if "evaluation_leakage" in self.faults else 0}
+        elif probe=="validation_probe":
+            nll,acc=self._loss(self.validation,self.weights,"context_truncation" in self.faults)
+            result={"validation_nll":nll,"validation_accuracy":acc,"evaluation_rows":N_EVAL,
+                    "row_identity_overlap":0}
         else:
             result={"latest_weight_digest":digest([w.tolist() for w in self.weights]),
                     "evaluated_weight_digest":digest([w.tolist() for w in (self.initial_weights if "checkpoint_stale" in self.faults else self.weights)]),
@@ -172,9 +177,11 @@ class NeuralSandbox:
         # Every experiment performs exactly the same number of real updates;
         # increase_dose changes the continuation diagnosis, not the comparison dose.
         before=self.metrics(); before_ref=self.state_ref()
-        removed=[f for f,r in FAULT_REPAIR.items() if r==repair and f in self.faults]
+        removed=[f for f,r in FAULT_REPAIR.items() if r==repair and f in self.faults and f!="undertraining"]
         self.faults.difference_update(removed)
         self._train(INTERVENTION_STEPS)
+        if self.steps>=INITIAL_STEPS:
+            self.faults.discard("undertraining")
         self.experiments+=1
         return {"intervention":repair,"before":before,"after":self.metrics(),
                 "before_ref":before_ref,"after_ref":self.state_ref(),

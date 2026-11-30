@@ -12,7 +12,7 @@ MODES = ("controlled", "adversarial", "open_ended")
 SPLITS = ("train", "development")
 # Actor-visible probe names are actions, not hidden truth or case identifiers.
 PROBES = ("data_audit", "tokenizer_audit", "optimizer_trace", "context_probe",
-          "evaluation_audit", "checkpoint_audit")
+          "evaluation_audit", "checkpoint_audit", "validation_probe")
 REPAIRS = ("clean_labels", "align_tokenizer", "restore_coverage", "stabilize_lr",
            "increase_dose", "restore_context", "independent_eval", "load_latest")
 FAULT_REPAIR = dict(zip(FAULTS, REPAIRS, strict=True))
@@ -77,5 +77,5 @@ class PolicyIdentity:
     role: str
     checkpoint_ref: str
     def __post_init__(self):
-        if self.role not in ROLES or not isinstance(self.checkpoint_ref,str) or not self.checkpoint_ref.startswith("sha256:") or len(self.checkpoint_ref)!=71:
+        if self.role not in ROLES or not isinstance(self.checkpoint_ref,str) or not self.checkpoint_ref.startswith("sha256:") or len(self.checkpoint_ref)!=71 or any(c not in "0123456789abcdef" for c in self.checkpoint_ref[7:]):
             raise ValueError("invalid role checkpoint")
