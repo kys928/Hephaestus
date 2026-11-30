@@ -1,3 +1,4 @@
+# Inactive CPU-only qualification template; no provider credentials or allocation.
 name: Anvil constrained decoding CPU qualification
 on:
   push:
