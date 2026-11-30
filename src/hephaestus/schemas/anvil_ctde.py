@@ -62,15 +62,23 @@ class Action:
     """Finite action authority; prose is advisory, never an executable command."""
     option: str
     rationale: str
+    evidence_refs: tuple[str,...]
+    prediction: str
     @classmethod
-    def parse(cls, raw, allowed):
-        if not isinstance(raw,dict) or set(raw)!={"option","rationale"}:
+    def parse(cls, raw, allowed, visible):
+        if not isinstance(raw,dict) or set(raw)!={"option","rationale","evidence_refs","prediction"}:
             raise ValueError("expected exact cooperative action fields")
         option, rationale = raw["option"],raw["rationale"]
+        refs,prediction=raw["evidence_refs"],raw["prediction"]
         if (not isinstance(option,str) or option not in allowed
-                or not isinstance(rationale,str) or not rationale.strip() or len(rationale)>600):
-            raise ValueError("invalid action or rationale")
-        return cls(option,rationale)
+                or not isinstance(rationale,str) or not rationale.strip() or len(rationale)>600
+                or not isinstance(refs,list) or len(refs)>3
+                or any(not isinstance(ref,str) or ref not in visible for ref in refs)
+                or len(refs)!=len(set(refs))
+                or prediction not in ("lower","higher","unchanged","inconclusive")
+                or (not option.startswith("propose:") and prediction!="inconclusive")):
+            raise ValueError("invalid action, evidence citation, prediction or rationale")
+        return cls(option,rationale,tuple(refs),prediction)
 
 @dataclass(frozen=True, slots=True)
 class PolicyIdentity:

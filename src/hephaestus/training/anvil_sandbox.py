@@ -184,18 +184,20 @@ class NeuralSandbox:
                     "evaluated_weight_digest":digest([w.tolist() for w in (self.initial_weights if "checkpoint_stale" in self.faults else self.weights)]),
                     "updates_recorded":self.steps}
         return result
-    def intervene(self,repair):
-        if repair not in (*REPAIRS,"matched_continue"):
-            raise ValueError("unapproved sandbox intervention")
+    def intervene(self,repair,*,dose=INTERVENTION_STEPS):
+        if repair not in (*REPAIRS,"matched_continue") or dose not in (0,INTERVENTION_STEPS):
+            raise ValueError("unapproved sandbox intervention or dose")
+        if dose==0 and repair not in ("independent_eval","load_latest","matched_continue"):
+            raise ValueError("weight-changing interventions require an optimizer dose")
         # Every experiment performs exactly the same number of real updates;
         # increase_dose changes the continuation diagnosis, not the comparison dose.
         before=self.metrics(); before_ref=self.state_ref()
         removed=[f for f,r in FAULT_REPAIR.items() if r==repair and f in self.faults and f!="undertraining"]
         self.faults.difference_update(removed)
-        self._train(INTERVENTION_STEPS)
+        self._train(dose)
         if self.steps>=INITIAL_STEPS:
             self.faults.discard("undertraining")
         self.experiments+=1
         return {"intervention":repair,"before":before,"after":self.metrics(),
                 "before_ref":before_ref,"after_ref":self.state_ref(),
-                "optimizer_updates":INTERVENTION_STEPS}
+                "optimizer_updates":dose}

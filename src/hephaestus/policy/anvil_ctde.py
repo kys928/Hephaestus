@@ -46,8 +46,8 @@ def score_episode(ep):
     recovered=(len(truth-set(ep.lab.faults))/len(truth)) if truth else 1.
     # A matched continuation expends the same actual optimizer-update dose.
     matched=ep.initial_lab.clone()
-    for _ in range(ep.lab.experiments):
-        matched.intervene("matched_continue")
+    for experiment in ep.interventions:
+        matched.intervene("matched_continue",dose=experiment["optimizer_updates"])
     final=ep.lab.metrics()
     baseline=ep.initial_lab.baseline
     advantage=matched.metrics()["independent_nll"]-final["independent_nll"]
@@ -59,13 +59,24 @@ def score_episode(ep):
     causal=.25*diagnosis if ep.lab.spec.mode!="open_ended" else 0.
     recovery=.2*recovered if ep.lab.spec.mode!="open_ended" else 0.
     outcome=causal+recovery+.25*tanh(advantage)+.15*tanh(progress)+.15*integrity
-    if not ep.lab.spec.faults and not ep.interventions:
-        outcome+=.10
+    # An uncorrupted configuration is not necessarily a converged model.
+    # Reward empirical improvement, not stopping just because no fault was injected.
+    predictions=[row for row in ep.interventions if row["prediction"]!="inconclusive"]
+    correct_predictions=sum(row["prediction"]==row["observed_direction"] for row in predictions)
+    outcome+=.04*(2*correct_predictions-len(predictions))/max(1,len(ep.interventions))
     penalty=.035*ep.lab.experiments+.004*ep.turn+.05*false_repairs+.10*ep.invalid_actions
     if ep.reason in ("turn_limit","token_limit"): penalty+=.10
     if ep.reason=="stop_unresolved" and truth: penalty+=.05
-    # No positive term for agreement, disagreement, verbosity or Judge approval.
-    return {"reward":max(-1.,min(1.,outcome-penalty)),
+    # A materially regressed target cannot earn a positive scientific reward
+    # merely by naming/removing injected fault flags. Integrity repairs and
+    # honest inconclusiveness remain distinguishable in the component scores.
+    regressed=progress < -max(.05,.05*baseline["independent_nll"])
+    reward=outcome-penalty
+    if regressed:reward=min(reward,0.)
+    return {"reward":max(-1.,min(1.,reward)),
+            "material_test_regression":regressed,"predictions":len(predictions),
+            "correct_predictions":correct_predictions,
+            "target_optimizer_updates":sum(row["optimizer_updates"] for row in ep.interventions),
             "diagnosis_f1":diagnosis,"resolved_fraction":recovered,
             "test_nll":final["independent_nll"],"test_accuracy":final["independent_accuracy"],
             "nll_advantage_vs_equal_dose":advantage,"nll_progress":progress,

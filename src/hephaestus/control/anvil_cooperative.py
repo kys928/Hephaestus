@@ -28,6 +28,7 @@ class CooperativeEpisode:
         self.interventions=[]
         self.declared=set()
         self.pending=None
+        self.pending_prediction=None
         self.phase="entry"
         self.active_role="judge"
         self.turn=0
@@ -85,8 +86,16 @@ class CooperativeEpisode:
         applicable=any(FAULT_REPAIR[f]==self.pending for f in self.lab.faults)
         rows=self.lab.train_rows()
         if rows.shape[1]!=3 or not len(rows): raise ValueError("sandbox data audit failed")
-        result=self.lab.intervene(self.pending)
-        result["applicable"]=applicable
+        from hephaestus.training.anvil_sandbox import INTERVENTION_STEPS
+        validation_before=self.lab.observe("validation_probe")["validation_nll"]
+        dose=0 if self.pending in ("independent_eval","load_latest") else INTERVENTION_STEPS
+        result=self.lab.intervene(self.pending,dose=dose)
+        validation_after=self.lab.observe("validation_probe")["validation_nll"]
+        delta=validation_before-validation_after
+        tolerance=max(.01,.02*validation_before)
+        result.update(applicable=applicable,prediction=self.pending_prediction,
+                      observed_direction="lower" if delta>tolerance else "higher" if delta< -tolerance else "unchanged",
+                      validation_before=validation_before,validation_after=validation_after)
         self.interventions.append(result)
         self.stage_records.append({"experiment":self.lab.experiments,
             "phases":[p.value for p in SPINE_ORDER[:6]],"entry_turn":self.entry_turn,
@@ -98,6 +107,7 @@ class CooperativeEpisode:
             "rationale":"Bounded sandbox intervention completed.",
             "intervention":self.pending,"reported_metrics":public_metric(result["after"])})
         self.pending=None
+        self.pending_prediction=None
         # Old audits no longer describe the current state; all are requestable.
         self.public_evidence.clear()
         for role in ROLES:
@@ -112,13 +122,13 @@ class CooperativeEpisode:
         role=self.active_role
         self.tokens_used+=token_count; self.turn+=1;self.visits[role]+=1
         try:
-            action=Action.parse(raw,self.allowed())
+            action=Action.parse(raw,self.allowed(),self.visible(role))
         except ValueError:
             self.invalid_actions+=1
             self.messages.append({"role":role,"option":"invalid_action","rationale":"Rejected by finite action authority."})
             self._stop("invalid_action");return
         option=action.option
-        self.messages.append({"role":role,**asdict(action)})
+        self.messages.append({"role":role,**asdict(action),"evidence_refs":list(action.evidence_refs)})
         kind,_,arg=option.partition(":")
         if self.phase=="entry":
             if option=="begin":
@@ -151,11 +161,11 @@ class CooperativeEpisode:
             self.public_evidence[arg]=deepcopy(self.private[role][arg])
             self.messages[-1]["evidence"]=deepcopy(self.public_evidence[arg]);self._next()
         elif kind=="propose":
-            self.pending=arg;self.phase="approval";self._next("controller")
+            self.pending=arg;self.pending_prediction=action.prediction;self.phase="approval";self._next("controller")
         elif option=="execute":
             self._execute()
         elif option=="reject_plan":
-            self.pending=None;self.phase="discussion";self._next("diagnosis")
+            self.pending=None;self.pending_prediction=None;self.phase="discussion";self._next("diagnosis")
         elif option.startswith("report_"):
             self.stage_records[-1]["phases"].append(SPINE_ORDER[6].value)
             self.phase="review";self._next("judge")
@@ -176,7 +186,7 @@ class CooperativeEpisode:
                 "initial_lab":self.initial_lab.state(),"objective":self.objective,
                 "private":deepcopy(self.private),"public_evidence":deepcopy(self.public_evidence),
                 "messages":deepcopy(self.messages),"interventions":deepcopy(self.interventions),
-                "declared":sorted(self.declared),"pending":self.pending,"phase":self.phase,
+                "declared":sorted(self.declared),"pending":self.pending,"pending_prediction":self.pending_prediction,"phase":self.phase,
                 "active_role":self.active_role,"turn":self.turn,"token_budget":self.token_budget,
                 "turn_budget":self.turn_budget,"experiment_budget":self.experiment_budget,
                 "tokens_used":self.tokens_used,"invalid_actions":self.invalid_actions,
@@ -190,7 +200,7 @@ class CooperativeEpisode:
         obj=cls(NeuralSandbox.restore(doc["lab"]),token_budget=doc["token_budget"],
                 turn_budget=doc["turn_budget"],experiment_budget=doc["experiment_budget"])
         obj.initial_lab=NeuralSandbox.restore(doc["initial_lab"])
-        for k in ("objective","private","public_evidence","messages","interventions","pending","phase",
+        for k in ("objective","private","public_evidence","messages","interventions","pending","pending_prediction","phase",
                   "active_role","turn","tokens_used","invalid_actions","terminal","reason","visits",
                   "return_to","waiting_probe","stage_records","entry_turn"):
             setattr(obj,k,deepcopy(doc[k]))

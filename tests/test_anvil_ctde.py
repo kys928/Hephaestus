@@ -17,7 +17,8 @@ def spec(faults=("tokenizer_mismatch",),mode="controlled",split="train"):
 
 def act(ep,option):
     assert option in ep.allowed(), (ep.active_role,ep.phase,option,ep.allowed())
-    ep.step({"option":option,"rationale":"Bounded test contribution."},token_count=12)
+    ep.step({"option":option,"rationale":"Bounded test contribution.","evidence_refs":[],
+             "prediction":"lower" if option.startswith("propose:") else "inconclusive"},token_count=12)
 
 def test_corpus_families_modes_and_hidden_truth():
     specs=list(generate())
@@ -97,7 +98,7 @@ def test_real_intervention_and_independent_reward():
 def test_invalid_action_and_hard_budgets():
     ep=CooperativeEpisode(NeuralSandbox(spec()),turn_budget=2)
     act(ep,"begin")
-    ep.step({"option":"execute","rationale":"Not permitted."},token_count=1)
+    ep.step({"option":"execute","rationale":"Not permitted.","evidence_refs":[],"prediction":"inconclusive"},token_count=1)
     assert ep.terminal and ep.invalid_actions==1 and ep.lab.experiments==0
     ep=CooperativeEpisode(NeuralSandbox(spec()),token_budget=12)
     act(ep,"begin")
@@ -116,7 +117,8 @@ class ScriptedActor:
         elif "finish" in opts:option="finish"
         elif "propose:align_tokenizer" in opts:option="propose:align_tokenizer" if seed%2 else "pass"
         else:option=opts[0]
-        return PolicySample({"option":option,"rationale":"Scripted test only."},(1,),(2,),-1.,self.identity.checkpoint_ref,digest(schema_for(obs)),"eos")
+        return PolicySample({"option":option,"rationale":"Scripted test only.","evidence_refs":[],
+                             "prediction":"inconclusive"},(1,),(2,),-1.,self.identity.checkpoint_ref,digest(schema_for(obs)),"eos")
 
 def test_counterfactual_population_and_family_disjoint_eval(tmp_path):
     team={r:ScriptedActor(r) for r in ROLES}
@@ -233,3 +235,68 @@ def test_cold_trajectory_replay_detects_tampering():
     assert verify_rollout(trace)
     trace.score["reward"]+=.01
     with pytest.raises(ValueError,match="score differs"):verify_rollout(trace)
+
+def test_integrity_repair_has_zero_weight_updates_and_prediction_contract():
+    ep=CooperativeEpisode(NeuralSandbox(spec(("evaluation_leakage",))))
+    initial=ep.lab.steps
+    act(ep,"begin");act(ep,"pass");act(ep,"propose:independent_eval");act(ep,"execute")
+    assert ep.lab.steps==initial
+    assert ep.interventions[-1]["optimizer_updates"]==0
+    assert ep.interventions[-1]["observed_direction"]=="unchanged"
+    assert ep.lab.observe("evaluation_audit")["row_identity_overlap"]==0
+    # Actor cannot cite evidence it hasn't observed.
+    ep2=CooperativeEpisode(NeuralSandbox(spec()))
+    act(ep2,"begin")
+    ep2.step({"option":"pass","rationale":"Invalid citation.","evidence_refs":["tokenizer_audit"],
+              "prediction":"inconclusive"},token_count=10)
+    assert ep2.terminal and ep2.invalid_actions==1
+
+def test_full_five_role_cooperative_optimizer_campaign(tmp_path):
+    """Five genuine tiny differentiable policy parameters, no specialist weights."""
+    torch=pytest.importorskip("torch")
+    from hephaestus.training.anvil_ctde_campaign import CTDECampaign,CTDEPlan
+    from hephaestus.state.anvil_ctde import CooperativeJournal
+    from hephaestus.storage.filesystem import FileSystemArtifactStore
+    from hephaestus.storage.sqlite import SQLiteStateRepository
+    class TinyPolicy(ScriptedActor):
+        def __init__(self,role):
+            super().__init__(role)
+            self.model=torch.nn.Linear(1,1,bias=False)
+            with torch.no_grad():self.model.weight.fill_(-1.)
+        def sample(self,obs,seed,max_tokens):
+            sample=super().sample(obs,seed,max_tokens)
+            return replace(sample,old_logprob=float(self.model.weight.detach().item()))
+        def logprob(self,obs,sample):
+            return self.model.weight.squeeze()
+        def preservation_loss(self,rows):
+            w=self.model.weight.squeeze()
+            return (w+1)**2,(w+1)**2
+    class Replay:
+        manifest_ref="sha256:"+"d"*64
+        def sample(self,count,seed):return [{"input_ids":[1,2],"assistant_start":1}]*count
+        def admits(self,rows):return bool(rows)
+    team={r:TinyPolicy(r) for r in ROLES}
+    pop=PartnerPopulation(team,{r:[] for r in ROLES})
+    plan=CTDEPlan("fixture-five",episodes_per_role=1,alternatives=1,replay_batch=1,
+                  turn_budget=16,critic_mix=.25,token_budget=256)
+    critic=CentralCritic(len(CooperativeEpisode(NeuralSandbox(spec())).critic_features()))
+    opts={r:torch.optim.SGD(a.model.parameters(),lr=.01) for r,a in team.items()}
+    journal=CooperativeJournal(SQLiteStateRepository(tmp_path/"state.sqlite"),
+        FileSystemArtifactStore(tmp_path/"objects"))
+    def save(root,actor,optimizer,receipt):
+        # Explicit test double for checkpoint serialization, actual model and
+        # optimizer updates still take place and are independently checked.
+        ident=digest({"role":actor.identity.role,"weight":actor.model.weight.detach().item(),"parent":actor.identity.checkpoint_ref})
+        actor.identity=PolicyIdentity(actor.identity.role,ident)
+        return {"policy_ref":ident,"test_double":True}
+    campaign=CTDECampaign(plan,population=pop,optimizers=opts,critic=critic,
+        curriculum=AdaptiveCurriculum(),role_replay={r:Replay() for r in ROLES},journal=journal,
+        checkpoint_root=tmp_path/"weights",authorize=lambda ref,phase:ref==plan.ref,
+        checkpoint_writer=save)
+    result=campaign.run([spec()])[0]
+    assert result["actual_actor_optimizer_updates"]==5
+    assert set(result["roles"])==set(ROLES)
+    assert all(v["policy_ref"]!="sha256:"+"a"*64 for v in result["roles"].values())
+    assert len(result["trajectory_refs"])==5 and len(result["credit_refs"])==5
+    assert result["production_promotion_authorized"] is False
+    assert journal.read(result["result_ref"])["actual_actor_optimizer_updates"]==5

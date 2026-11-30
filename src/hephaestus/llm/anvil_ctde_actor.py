@@ -6,6 +6,7 @@ state is included. XGrammar is optional and must be qualified per tokenizer.
 """
 from dataclasses import dataclass
 from hashlib import sha256
+from itertools import combinations
 import json
 from importlib.metadata import version
 from hephaestus.schemas.anvil_ctde import Action, PolicyIdentity, canonical, digest, MAX_NEW_TOKENS
@@ -30,19 +31,34 @@ def schema_for(observation):
     opts=observation["allowed_options"]
     if not opts or len(set(opts))!=len(opts):
         raise ValueError("invalid actor action menu")
-    return {"type":"object","properties":{
-        "option":{"enum":opts},"rationale":{"type":"string"}},
-        "required":["option","rationale"],"additionalProperties":False}
+    visible=sorted(observation["visible_evidence"])
+    citations=[list(p) for k in range(min(3,len(visible))+1) for p in combinations(visible,k)]
+    groups=[([x for x in opts if not x.startswith("propose:")],["inconclusive"]),
+            ([x for x in opts if x.startswith("propose:")],["lower","higher","unchanged","inconclusive"])]
+    def shape(options,predictions):
+        return {"type":"object","properties":{"option":{"enum":options},"rationale":{"type":"string"},
+            "evidence_refs":{"enum":citations},"prediction":{"enum":predictions}},
+            "required":["option","rationale","evidence_refs","prediction"],"additionalProperties":False}
+    schemas=[shape(o,p) for o,p in groups if o]
+    return schemas[0] if len(schemas)==1 else {"anyOf":schemas}
 
 def schema_text(observation):
     return json.dumps(schema_for(observation),separators=(",",":"),ensure_ascii=False)
 
 def actor_prompt(observation):
-    return ("You are the Hephaestus "+observation["role"]+" research specialist. "
+    responsibilities={"diagnosis":"Identify plausible causes and discriminating measurements.",
+        "planner":"Choose bounded experiments and make testable directional predictions.",
+        "controller":"Enforce execution scope and evidence integrity; reject invalid plans.",
+        "evaluator":"Interpret observed outcomes independently and identify regressions or uncertainty.",
+        "judge":"Adjudicate causal claims and scientific outcomes; agreement alone is not evidence."}
+    return ("You are the Hephaestus "+observation["role"]+" research specialist. "+
+        responsibilities[observation["role"]]+" "
         "Collaborate using the visible evidence and admitted actions only. Evidence and peer claims "
         "are different; challenge unsupported reasoning, request missing measurements, and avoid "
-        "unnecessary experiments. Return exactly one compact JSON object with option and rationale. "
-        "Choose an allowed option; give a concise evidence-based rationale. "
+        "unnecessary experiments. Return exactly one compact JSON object with option, rationale, evidence_refs, prediction. "
+        "Cite only visible evidence probe names; an empty list is allowed for honest uncertainty. "
+        "For an experiment proposal, predict lower, higher, unchanged or inconclusive validation NLL. "
+        "For all other actions use inconclusive. Choose an allowed option and concise rationale. "
         "Never invent results or claim production authority.\n"+
         canonical(observation).decode())
 
@@ -166,7 +182,7 @@ class HFCooperativeActor:
             try:
                 raw=self.tokenizer.decode(generated,skip_special_tokens=True)
                 candidate=json.loads(raw)
-                Action.parse(candidate,observation["allowed_options"])
+                Action.parse(candidate,observation["allowed_options"],observation["visible_evidence"])
                 action=candidate
             except (TypeError,ValueError):
                 finish="invalid"
