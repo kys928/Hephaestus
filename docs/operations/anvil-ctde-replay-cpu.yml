@@ -1,3 +1,4 @@
+# Inactive one-shot credential-free CPU serialized replay regression template.
 name: Anvil cooperative serialized replay regression
 on:
   push:

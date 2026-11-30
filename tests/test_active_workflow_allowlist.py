@@ -13,7 +13,6 @@ ALLOWED = frozenset(
     {
         "autonomous-loop-integration.yml",
         "anvil-postgres-qualification.yml",
-        "anvil-ctde-cpu-qualification.yml",
         "certified-role-model-stack.yml",
         "integration-151-foundation-no-gpu.yml",
         "integration-151-r10-runtime-cpu.yml",
