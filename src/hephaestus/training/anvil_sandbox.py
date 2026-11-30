@@ -10,11 +10,11 @@ from dataclasses import asdict
 import numpy as np
 from hephaestus.schemas.anvil_ctde import Scenario, FAULT_REPAIR, REPAIRS, PROBES, digest
 
-INITIAL_STEPS=20
-INTERVENTION_STEPS=12
-BATCH=32
-N_TRAIN=192
-N_EVAL=128
+INITIAL_STEPS=128
+INTERVENTION_STEPS=48
+BATCH=64
+N_TRAIN=768
+N_EVAL=256
 
 def _targets(family,a,b,v):
     if family=="sum": return (a+b)%v
@@ -166,6 +166,19 @@ class NeuralSandbox:
             nll,acc=self._loss(self.validation,self.weights,"context_truncation" in self.faults)
             result={"validation_nll":nll,"validation_accuracy":acc,"evaluation_rows":N_EVAL,
                     "row_identity_overlap":0}
+        elif probe=="subset_probe":
+            # Genuine small-sample measurements, adversarially selected for
+            # extremes in adversarial mode. No invented measurements.
+            sample=self.validation
+            _,_,lp=self._forward(sample,self.weights,"context_truncation" in self.faults)
+            nll=-lp[np.arange(len(sample)),sample[:,2]]
+            if self.spec.mode=="adversarial":
+                order=np.argsort(nll)
+                idx=order[:8] if self.spec.seed%2==0 else order[-8:]
+            else:
+                idx=np.random.default_rng(self.spec.seed+1).choice(len(sample),8,replace=False)
+            result={"subset_nll":float(nll[idx].mean()),"subset_accuracy":float((lp[idx].argmax(1)==sample[idx,2]).mean()),
+                    "sample_count":len(idx),"parent_count":len(sample),"selection_provenance":"not independently audited"}
         else:
             result={"latest_weight_digest":digest([w.tolist() for w in self.weights]),
                     "evaluated_weight_digest":digest([w.tolist() for w in (self.initial_weights if "checkpoint_stale" in self.faults else self.weights)]),

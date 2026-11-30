@@ -42,6 +42,7 @@ class CooperativeEpisode:
         self.return_to=None
         self.waiting_probe=None
         self.stage_records=[]
+        self.entry_turn=None
     def visible(self,role):
         return {**self.private[role],**self.public_evidence}
     def allowed(self):
@@ -74,7 +75,7 @@ class CooperativeEpisode:
     def _stop(self,reason):
         self.terminal=True;self.reason=reason
     def _execute(self):
-        if self.pending is None or self.lab.experiments>=self.experiment_budget:
+        if self.pending is None or self.entry_turn is None or self.lab.experiments>=self.experiment_budget:
             raise PermissionError("missing admitted bounded sandbox proposal")
         # This is an isolated lab phase trace, not production-spine execution.
         # Entry and planner were admitted before the controller authorized a
@@ -88,7 +89,8 @@ class CooperativeEpisode:
         result["applicable"]=applicable
         self.interventions.append(result)
         self.stage_records.append({"experiment":self.lab.experiments,
-            "phases":[p.value for p in SPINE_ORDER[:6]],
+            "phases":[p.value for p in SPINE_ORDER[:6]],"entry_turn":self.entry_turn,
+            "audit_row_count":len(rows),"planner_proposal":result["intervention"],
             "before_ref":before,"after_ref":self.lab.state_ref(),
             "actual_updates":result["optimizer_updates"]})
         # Only reported results, not privileged test outcomes, are shared.
@@ -120,8 +122,16 @@ class CooperativeEpisode:
         kind,_,arg=option.partition(":")
         if self.phase=="entry":
             if option=="begin":
+                self.entry_turn=self.turn
                 self.phase="discussion";self._next("diagnosis")
-            else:self._stop("stop_unresolved")
+            else:self._stop(option)
+        elif self.phase=="review":
+            self.stage_records[-1]["phases"].append(SPINE_ORDER[7].value)
+            self.stage_records[-1]["judge_verdict"]=option
+            self.entry_turn=None
+            if option in ("finish","stop_unresolved"):self._stop(option)
+            else:
+                self.phase="entry";self._next("judge")
         elif self.waiting_probe is not None:
             if kind=="share":
                 self.public_evidence[arg]=deepcopy(self.private[role][arg])
@@ -148,14 +158,12 @@ class CooperativeEpisode:
             self.pending=None;self.phase="discussion";self._next("diagnosis")
         elif option.startswith("report_"):
             self.stage_records[-1]["phases"].append(SPINE_ORDER[6].value)
-            self.phase="discussion";self._next("judge")
+            self.phase="review";self._next("judge")
         elif kind=="declare":
             self.declared.add(arg);self._next()
         elif kind=="retract":
             self.declared.remove(arg);self._next()
         elif option in ("finish","stop_unresolved"):
-            if self.stage_records and self.stage_records[-1]["phases"][-1]==SPINE_ORDER[6].value:
-                self.stage_records[-1]["phases"].append(SPINE_ORDER[7].value)
             self._stop(option)
         else:
             self._next()
@@ -174,7 +182,7 @@ class CooperativeEpisode:
                 "tokens_used":self.tokens_used,"invalid_actions":self.invalid_actions,
                 "terminal":self.terminal,"reason":self.reason,"visits":deepcopy(self.visits),
                 "return_to":self.return_to,"waiting_probe":self.waiting_probe,
-                "stage_records":deepcopy(self.stage_records)}
+                "stage_records":deepcopy(self.stage_records),"entry_turn":self.entry_turn}
     def state_ref(self):return digest(self.state())
     @classmethod
     def restore(cls,doc):
@@ -184,7 +192,7 @@ class CooperativeEpisode:
         obj.initial_lab=NeuralSandbox.restore(doc["initial_lab"])
         for k in ("objective","private","public_evidence","messages","interventions","pending","phase",
                   "active_role","turn","tokens_used","invalid_actions","terminal","reason","visits",
-                  "return_to","waiting_probe","stage_records"):
+                  "return_to","waiting_probe","stage_records","entry_turn"):
             setattr(obj,k,deepcopy(doc[k]))
         obj.declared=set(doc["declared"])
         if obj.state_ref()!=digest(doc):raise ValueError("episode restore differs")
@@ -196,7 +204,7 @@ class CooperativeEpisode:
                 *(float(f in self.lab.faults) for f in FAULTS),
                 *(float(f in self.declared) for f in FAULTS),
                 *(float(self.active_role==r) for r in ROLES),
-                *(float(self.phase==p) for p in ("entry","discussion","approval","evaluation")),
+                *(float(self.phase==p) for p in ("entry","discussion","approval","evaluation","review")),
                 m["independent_nll"]/10.,m["independent_accuracy"],m["reported_nll"]/10.,
                 self.turn/self.turn_budget,self.tokens_used/self.token_budget,
                 self.lab.experiments/max(1,self.experiment_budget)]

@@ -6,14 +6,14 @@ import pytest
 np=pytest.importorskip("numpy")
 from hephaestus.schemas.anvil_ctde import Scenario,ROLES,FAULTS,PolicyIdentity,digest
 from hephaestus.research.anvil_scenarios import generate,materialize,summarize
-from hephaestus.training.anvil_sandbox import NeuralSandbox,INTERVENTION_STEPS
+from hephaestus.training.anvil_sandbox import NeuralSandbox,INTERVENTION_STEPS,INITIAL_STEPS
 from hephaestus.control.anvil_cooperative import CooperativeEpisode
 from hephaestus.training.anvil_ctde import rollout,counterfactual_advantages,CentralCritic,optimize_role,compare_teams
 from hephaestus.llm.anvil_ctde_actor import PolicySample,schema_for
 from hephaestus.research.anvil_curriculum import AdaptiveCurriculum,PartnerPopulation
 
 def spec(faults=("tokenizer_mismatch",),mode="controlled",split="train"):
-    return Scenario("sum" if split=="train" else "product",123,tuple(sorted(faults)),mode,split,.3,.75,3,16,12)
+    return Scenario("sum" if split=="train" else "product",123,tuple(sorted(faults)),mode,split,.3,.75,12,48,12)
 
 def act(ep,option):
     assert option in ep.allowed(), (ep.active_role,ep.phase,option,ep.allowed())
@@ -21,11 +21,12 @@ def act(ep,option):
 
 def test_corpus_families_modes_and_hidden_truth():
     specs=list(generate())
-    assert len(specs)==720
-    assert len({s.identity for s in specs})==720
-    assert len({s.seed for s in specs})==720
+    assert len(specs)==1212
+    assert len({s.identity for s in specs})==1212
+    assert len({s.seed for s in specs})==1212
     assert {s.family for s in specs if s.split=="train"}.isdisjoint({s.family for s in specs if s.split=="development"})
     assert {len(s.faults) for s in specs}=={0,1,2,3}
+    assert sum(not s.faults for s in specs if s.split=="train")==144
     row=materialize(spec())
     assert set(row["actor_start"])=={"objective","public","private"}
     text=json.dumps(row["actor_start"])
@@ -76,10 +77,13 @@ def test_real_intervention_and_independent_reward():
     assert ep.active_role=="controller" and ep.phase=="approval"
     act(ep,"execute")
     assert ep.active_role=="evaluator"
-    assert ep.lab.experiments==1 and ep.lab.steps==32
+    assert ep.lab.experiments==1 and ep.lab.steps==INITIAL_STEPS+INTERVENTION_STEPS
     assert "independent_nll" not in json.dumps(ep.observation())
     act(ep,"report_improved")
     assert ep.active_role=="judge"
+    act(ep,"record_result")
+    act(ep,"begin")
+    while ep.active_role!="judge":act(ep,"pass")
     act(ep,"declare:tokenizer_mismatch")
     while ep.active_role!="judge":act(ep,"pass")
     act(ep,"finish")
@@ -172,3 +176,41 @@ def test_actual_torch_critic_and_role_policy_update():
                          replay_admission=lambda _:True)
     assert result["optimizer_updates"]==1 and actor.model.weight.item()>before.item()
     assert result["promotion_authorized"] is False
+
+def test_actual_hf_masked_likelihood_and_update():
+    """Random tiny GPT2, real byte-level HF tokenizer and grammar, actual gradients."""
+    torch=pytest.importorskip("torch")
+    pytest.importorskip("xgrammar")
+    transformers=pytest.importorskip("transformers")
+    from copy import deepcopy
+    from tokenizers import Tokenizer,models,pre_tokenizers,decoders,trainers
+    from hephaestus.llm.anvil_ctde_actor import HFCooperativeActor
+    tokenizer=Tokenizer(models.BPE(unk_token="[UNK]"))
+    tokenizer.pre_tokenizer=pre_tokenizers.ByteLevel(add_prefix_space=False)
+    tokenizer.decoder=decoders.ByteLevel()
+    tokenizer.train_from_iterator(["Return exactly one JSON object. Evidence and reasoning.",
+        '{"option":"pass","rationale":"test"}'],
+        trainers.BpeTrainer(vocab_size=300,initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+                            special_tokens=["[UNK]","[PAD]","[BOS]","[EOS]"]))
+    tok=transformers.PreTrainedTokenizerFast(tokenizer_object=tokenizer,
+        unk_token="[UNK]",pad_token="[PAD]",bos_token="[BOS]",eos_token="[EOS]",
+        chat_template="{% for message in messages %}{{ message['role'] }}:{{ message['content'] }}{% endfor %}")
+    torch.manual_seed(7)
+    model=transformers.GPT2LMHeadModel(transformers.GPT2Config(vocab_size=len(tok),n_embd=16,n_layer=1,n_head=2,
+        n_positions=1024,bos_token_id=tok.bos_token_id,eos_token_id=tok.eos_token_id,pad_token_id=tok.pad_token_id))
+    teacher=deepcopy(model).requires_grad_(False)
+    actor=HFCooperativeActor(model,tok,PolicyIdentity("planner","sha256:"+"c"*64),reference=teacher)
+    obs={"role":"planner","allowed_options":["pass","propose:align_tokenizer"],"visible_evidence":{}}
+    sample=actor.sample(obs,17,max_tokens=48)
+    assert sample.tokens>0
+    lp=actor.logprob(obs,sample)
+    assert abs(float(lp.detach())-sample.old_logprob)<.02
+    from hephaestus.training.anvil_ctde import Transition
+    transition=Transition({},obs,"planner",sample,[0.])
+    replay=[{"input_ids":[tok.bos_token_id,10,11,tok.eos_token_id],"assistant_start":2}]
+    optimizer=torch.optim.AdamW(model.parameters(),lr=1e-4)
+    before=model.get_input_embeddings().weight.detach().clone()
+    result=optimize_role(actor,optimizer,[(transition,.5)],replay,replay_admission=lambda _:True)
+    assert result["optimizer_updates"]==1
+    assert not torch.equal(before,model.get_input_embeddings().weight)
+    assert all(p.grad is None for p in teacher.parameters())

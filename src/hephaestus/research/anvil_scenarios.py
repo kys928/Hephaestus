@@ -12,26 +12,29 @@ PRIVATE_PROBES={
     "diagnosis":("optimizer_trace","context_probe"),
     "planner":("data_audit",),
     "controller":("tokenizer_audit","checkpoint_audit"),
-    "evaluator":("evaluation_audit","validation_probe"),
+    "evaluator":("evaluation_audit","validation_probe","subset_probe"),
     "judge":(),
 }
 
 def generate(seed=271828):
     rng=random.Random(seed)
-    fault_sets=[(),*((x,) for x in FAULTS),*combinations(FAULTS,2)]
-    # Eight cyclic triples, not a fully enumerated third-order design.
-    fault_sets+= [tuple(FAULTS[(i+j)%len(FAULTS)] for j in (0,1,3)) for i in range(len(FAULTS))]
+    pairs=list(combinations(FAULTS,2))
+    triples=[tuple(FAULTS[(i+j)%len(FAULTS)] for j in (0,1,3)) for i in range(len(FAULTS))]
     used=set()
-    for split,families,repeats in (("train",TRAIN_FAMILIES,3),("development",DEV_FAMILIES,2)):
+    for split,families in (("train",TRAIN_FAMILIES),("development",DEV_FAMILIES)):
+        # Deliberately oversample healthy controls and isolated faults; all
+        # pairs and balanced triples remain represented in every task/mode.
+        healthy,single=(12,3) if split=="train" else (6,2)
+        fault_sets=[()]*healthy+[(f,) for f in FAULTS for _ in range(single)]+pairs+triples
         for family in families:
-            for faults in fault_sets:
-                for rep in range(repeats):
+            for mode in MODES:
+                for faults in fault_sets:
                     case_seed=rng.randrange(1,2**53)
                     if case_seed in used: raise RuntimeError("seed collision")
                     used.add(case_seed)
-                    yield Scenario(family,case_seed,tuple(sorted(faults)),MODES[rep],split,
+                    yield Scenario(family,case_seed,tuple(sorted(faults)),mode,split,
                         rng.choice((.2,.3,.4)),rng.choice((.45,.75,1.05)),
-                        rng.choice((2,3,4)),rng.choice((12,16,24)),rng.choice((8,12,16)))
+                        rng.choice((8,12,16)),rng.choice((32,48,64)),rng.choice((8,12,16)))
 
 def public_metric(m):
     return {k:m[k] for k in ("reported_nll","reported_accuracy","train_last_nll","steps")}
@@ -96,6 +99,10 @@ def summarize(rows):
             "actor_observation_characters":distribution(sizes),
             "baseline_independent_nll":distribution([r["critic"]["baseline"]["independent_nll"] for r in part]),
             "baseline_independent_accuracy":distribution([r["critic"]["baseline"]["independent_accuracy"] for r in part]),
+            "healthy_accuracy":distribution([r["critic"]["baseline"]["independent_accuracy"] for r in part if not r["critic"]["spec"]["faults"]]),
+            "healthy_nll":distribution([r["critic"]["baseline"]["independent_nll"] for r in part if not r["critic"]["spec"]["faults"]]),
+            "baseline_above_uniform_accuracy_count":sum(r["critic"]["baseline"]["independent_accuracy"]>1/r["critic"]["spec"]["vocab"] for r in part),
+            "adversarial_subset_gap":distribution([abs(next(probes["subset_probe"]["subset_nll"] for probes in r["actor_start"]["private"].values() if "subset_probe" in probes)-next(probes["validation_probe"]["validation_nll"] for probes in r["actor_start"]["private"].values() if "validation_probe" in probes)) for r in part if r["critic"]["spec"]["mode"]=="adversarial"]),
             "reported_minus_independent_nll":distribution([r["critic"]["baseline"]["reported_nll"]-r["critic"]["baseline"]["independent_nll"] for r in part]),
             "matched_repairs":len(ref),"repair_positive_nll_count":sum(x["nll_delta_vs_matched_continue"]>0 for x in ref),
             "repair_nll_delta":distribution([x["nll_delta_vs_matched_continue"] for x in ref]),

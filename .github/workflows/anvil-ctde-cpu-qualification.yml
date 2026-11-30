@@ -42,5 +42,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
-      - run: python -m pip install -q -e '.[test,independent-certification]' numpy==2.1.2
+      - run: python -m pip install -q -e '.[test,independent-certification]' numpy==2.1.2 transformers==5.6.2
+      - run: python -m pip install -q xgrammar==0.1.23 ninja==1.13.0
       - run: python -m pytest -q tests/test_anvil_ctde.py tests/test_anvil_constrained_protocol.py tests/test_anvil_scientific_protocol.py tests/test_active_workflow_allowlist.py

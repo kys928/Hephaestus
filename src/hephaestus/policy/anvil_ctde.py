@@ -10,7 +10,9 @@ def action_options(episode, role):
     if role != episode.active_role or episode.terminal:
         return ()
     if episode.phase=="entry":
-        return ("begin","stop_unresolved")
+        return ("begin","finish","stop_unresolved") if episode.stage_records else ("begin","stop_unresolved")
+    if episode.phase=="review":
+        return ("record_result","challenge_result","finish","stop_unresolved")
     options=["pass"]
     options += [f"request:{p}" for p in PROBES if p not in episode.visible(role)]
     options += [f"share:{p}" for p in episode.private[role] if p not in episode.public_evidence]
@@ -55,7 +57,7 @@ def score_episode(ep):
     # Open-ended research is judged by actual improvement, not reproducing
     # a hidden label; injected-fault tasks also reward causal diagnosis.
     causal=.25*diagnosis if ep.lab.spec.mode!="open_ended" else 0.
-    recovery=.2*recovered if ep.lab.spec.mode!="open_ended" else .15*recovered
+    recovery=.2*recovered if ep.lab.spec.mode!="open_ended" else 0.
     outcome=causal+recovery+.25*tanh(advantage)+.15*tanh(progress)+.15*integrity
     if not ep.lab.spec.faults and not ep.interventions:
         outcome+=.10

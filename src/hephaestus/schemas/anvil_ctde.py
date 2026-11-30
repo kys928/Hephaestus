@@ -12,7 +12,7 @@ MODES = ("controlled", "adversarial", "open_ended")
 SPLITS = ("train", "development")
 # Actor-visible probe names are actions, not hidden truth or case identifiers.
 PROBES = ("data_audit", "tokenizer_audit", "optimizer_trace", "context_probe",
-          "evaluation_audit", "checkpoint_audit", "validation_probe")
+          "evaluation_audit", "checkpoint_audit", "validation_probe", "subset_probe")
 REPAIRS = ("clean_labels", "align_tokenizer", "restore_coverage", "stabilize_lr",
            "increase_dose", "restore_context", "independent_eval", "load_latest")
 FAULT_REPAIR = dict(zip(FAULTS, REPAIRS, strict=True))
@@ -50,7 +50,7 @@ class Scenario:
                 or not set(self.faults) <= set(FAULTS) or len(self.faults)>3):
             raise ValueError("invalid scenario identity")
         if not (.15 <= self.noise_rate <= .45 and .3 <= self.bad_lr <= 1.2
-                and self.low_dose in (2,3,4) and self.width in (12,16,24)
+                and self.low_dose in (8,12,16) and self.width in (32,48,64)
                 and self.vocab in (8,12,16)):
             raise ValueError("scenario exceeds approved sandbox bounds")
     @property
