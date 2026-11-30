@@ -98,6 +98,7 @@ class ScientificJsonConstraint:
         compiled = xgr.GrammarCompiler(info).compile_json_schema(
             schema_bytes(schema).decode(), any_whitespace=False, separators=(",", ":"),
             strict_mode=True)
+        self.compiled = compiled
         self.matcher = xgr.GrammarMatcher(compiled, terminate_without_stop_token=True)
         self.mask = xgr.allocate_token_bitmask(1, vocab_size)
         self.positions = torch.arange(vocab_size, dtype=torch.int64)
