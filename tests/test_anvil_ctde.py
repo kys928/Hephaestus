@@ -214,3 +214,22 @@ def test_actual_hf_masked_likelihood_and_update():
     assert result["optimizer_updates"]==1
     assert not torch.equal(before,model.get_input_embeddings().weight)
     assert all(p.grad is None for p in teacher.parameters())
+
+def test_original_role_replay_source_and_counts():
+    from hephaestus.training.anvil_role_replay import original_train_cases
+    import subprocess
+    root=Path(__file__).resolve().parents[1]
+    result=subprocess.run(["git","cat-file","-e","c831bbfc0e2054d54fccd1ef374fd84722612c79^{commit}"],cwd=root,capture_output=True)
+    if result.returncode:pytest.skip("shallow checkout lacks frozen training source")
+    for role,count in zip(("controller","diagnosis","planner","evaluator","judge"),(1200,1800,1500,1500,1200)):
+        rows=original_train_cases(root,role)
+        assert len(rows)==count
+        assert all(c["split"]=="train" and c["role"]==role for c,_ in rows)
+
+def test_cold_trajectory_replay_detects_tampering():
+    from hephaestus.training.anvil_ctde import verify_rollout
+    team={r:ScriptedActor(r) for r in ROLES}
+    trace=rollout(CooperativeEpisode(NeuralSandbox(spec()),turn_budget=10),team,15)
+    assert verify_rollout(trace)
+    trace.score["reward"]+=.01
+    with pytest.raises(ValueError,match="score differs"):verify_rollout(trace)

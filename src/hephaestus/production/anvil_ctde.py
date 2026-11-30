@@ -4,7 +4,7 @@ from hephaestus.schemas.anvil_ctde import PolicyIdentity,ROLES,digest
 from hephaestus.production.original_cuda_identity import verified_original_roles
 
 def load_certified_actor(role,*,registry_ref,adapter_source,bucket,adapter_cache,hf_cache,
-                         device,update_mode):
+                         device,update_mode,reference_device=None):
     """Load exact certified base/LoRA locally. No network, no Pod, no training.
     
     Full parameter mode merges the selected LoRA into an in-memory copy, and
@@ -46,4 +46,9 @@ def load_certified_actor(role,*,registry_ref,adapter_source,bucket,adapter_cache
     model.to(device);model.eval()
     identity=PolicyIdentity(role,digest({"model_id":spec.model_id,"base_revision":spec.revision,
                                         "adapter_sha256":spec.adapter.sha256,"update_mode":update_mode}))
-    return HFCooperativeActor(model,tok,identity,load_kind=profile["load_kind"])
+    teacher=None
+    if update_mode!="frozen" and reference_device is not None:
+        original=load_certified_actor(role,registry_ref=registry_ref,adapter_source=adapter_source,
+            bucket=bucket,adapter_cache=adapter_cache,hf_cache=hf_cache,device=reference_device,update_mode="frozen")
+        teacher=original.model
+    return HFCooperativeActor(model,tok,identity,load_kind=profile["load_kind"],reference=teacher)

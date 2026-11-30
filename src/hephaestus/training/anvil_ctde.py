@@ -36,7 +36,7 @@ class Rollout:
                 "terminal_state":self.terminal_state,"score":self.score}
 
 def rollout(episode,team,seed,*,first_sample=None,retain_prefix=True):
-    if set(team)!=set(ROLES) or any(team[r].identity.role!=r for r in ROLES):
+    if set(team)!=set(ROLES) or any(team[r].identity.role!=r or getattr(team[r],"dirty",False) for r in ROLES):
         raise ValueError("five independent role policies required")
     transitions=[]
     while not episode.terminal:
@@ -53,10 +53,13 @@ def rollout(episode,team,seed,*,first_sample=None,retain_prefix=True):
             raise PermissionError("rollout policy/token provenance differs")
         transitions.append(Transition(prefix,obs,role,sample,features))
         episode.step(sample.action,token_count=sample.tokens)
-    return Rollout(transitions,episode.state(),episode.reward(),
+    score=episode.reward()
+    score["input_tokens"]=sum(len(t.sample.prompt_ids) for t in transitions)
+    score["output_tokens"]=sum(t.sample.tokens for t in transitions)
+    return Rollout(transitions,episode.state(),score,
                    {r:team[r].identity.checkpoint_ref for r in ROLES},seed)
 
-def counterfactual_advantages(trace,team,*,samples=3,max_branches=96,anchor=None):
+def counterfactual_advantages(trace,team,*,samples=3,max_branches=96,anchor=None,retain_branch=None):
     """Monte Carlo marginal advantage, with matched partner policies and RNG.
 
     Alternatives are independently sampled from the original acting policy,
@@ -79,7 +82,9 @@ def counterfactual_advantages(trace,team,*,samples=3,max_branches=96,anchor=None
         for branch in range(1,samples+1):
             alt=team[t.role].sample(t.observation,slot_seed(trace.seed,t.role,prefix.visits[t.role],branch),max_tokens=cap)
             result=rollout(prefix.clone(),team,trace.seed,first_sample=alt,retain_prefix=False)
-            alternatives.append({"action":alt.action,"return":result.score["reward"],
+            branch_ref=(retain_branch({"schema":"anvil.ctde-counterfactual-branch.v1",
+                "parent_prefix_ref":digest(t.prefix),"trajectory":result.document()}) if retain_branch else None)
+            alternatives.append({"action":alt.action,"return":result.score["reward"],"branch_ref":branch_ref,
                                  "policy_ref":alt.policy_ref,"sample_ref":digest(asdict(alt)),
                                  "terminal_ref":digest(result.terminal_state),
                                  "tokens":result.score["tokens_used"],"experiments":result.score["experiments"]})
@@ -141,17 +146,26 @@ def optimize_role(actor,optimizer,records,replay_rows,*,role_weight=.5,kl_weight
             raise ValueError("rollout and differentiable masked likelihood disagree")
         ratio=torch.exp(torch.clamp(lp-old,-20,20))
         a=lp.new_tensor(advantage)
-        losses.append(-torch.minimum(ratio*a,torch.clamp(ratio,1-clip,1+clip)*a))
-    cooperative=torch.stack(losses).mean()
-    role_nll,teacher_kl=actor.preservation_loss(replay_rows)
+        loss=-torch.minimum(ratio*a,torch.clamp(ratio,1-clip,1+clip)*a)
+        if not torch.isfinite(loss):raise FloatingPointError("nonfinite cooperative loss")
+        (loss/len(records)).backward()
+        losses.append(float(loss.detach()))
+    cooperative=mean(losses)
+    role_values=[];kl_values=[]
+    for row in replay_rows:
+        role_nll,teacher_kl=actor.preservation_loss([row])
+        preservation=role_weight*role_nll+kl_weight*teacher_kl
+        if not torch.isfinite(preservation):raise FloatingPointError("nonfinite role preservation loss")
+        (preservation/len(replay_rows)).backward()
+        role_values.append(float(role_nll.detach()));kl_values.append(float(teacher_kl.detach()))
+    role_nll,teacher_kl=mean(role_values),mean(kl_values)
     total=cooperative+role_weight*role_nll+kl_weight*teacher_kl
-    if not torch.isfinite(total):raise FloatingPointError("nonfinite cooperative loss")
-    total.backward()
     norm=torch.nn.utils.clip_grad_norm_(params,grad_clip,error_if_nonfinite=True)
     optimizer.step()
-    return {"role":actor.identity.role,"cooperative_loss":float(cooperative.detach()),
-            "role_nll":float(role_nll.detach()),"teacher_kl":float(teacher_kl.detach()),
-            "total_loss":float(total.detach()),"gradient_norm":float(norm),"optimizer_updates":1,
+    if hasattr(actor,"dirty"):actor.dirty=True
+    return {"role":actor.identity.role,"cooperative_loss":cooperative,
+            "role_nll":role_nll,"teacher_kl":teacher_kl,
+            "total_loss":total,"gradient_norm":float(norm),"optimizer_updates":1,
             "old_policy_ref":actor.identity.checkpoint_ref,"promotion_authorized":False}
 
 def compare_teams(specs,frozen,candidate,*,seed=271828,episode_budgets=None):
@@ -180,3 +194,20 @@ def compare_teams(specs,frozen,candidate,*,seed=271828,episode_budgets=None):
             "losses":sum(p["reward_delta"]<0 for p in pairs),
             "ties":sum(p["reward_delta"]==0 for p in pairs),
             "external_certification":False,"promotion_authorized":False}
+
+def verify_rollout(trace):
+    """Cold environment replay from retained initial prefix and exact actions."""
+    if not trace.transitions:raise ValueError("empty rollout")
+    ep=CooperativeEpisode.restore(trace.transitions[0].prefix)
+    for t in trace.transitions:
+        if t.prefix!=ep.state() or t.observation!=ep.observation() or t.role!=ep.active_role:
+            raise ValueError("trajectory state or actor view differs")
+        if trace.team[t.role]!=t.sample.policy_ref:raise ValueError("trajectory actor identity differs")
+        ep.step(t.sample.action,token_count=t.sample.tokens)
+    if not ep.terminal or ep.state()!=trace.terminal_state:
+        raise ValueError("trajectory terminal state differs")
+    score=ep.reward()
+    score["input_tokens"]=sum(len(t.sample.prompt_ids) for t in trace.transitions)
+    score["output_tokens"]=sum(t.sample.tokens for t in trace.transitions)
+    if score!=trace.score:raise ValueError("independent terminal score differs")
+    return True

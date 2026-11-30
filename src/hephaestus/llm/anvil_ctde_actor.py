@@ -103,6 +103,7 @@ class HFCooperativeActor:
     def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None):
         self.model=model;self.tokenizer=tokenizer;self.identity=identity;self.load_kind=load_kind
         self.reference=reference
+        self.dirty=False
         self.model.eval() # rollout and teacher-forced scores must have same dropout semantics
         if reference is not None:
             reference.eval()
@@ -131,6 +132,7 @@ class HFCooperativeActor:
         return model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0].float()
     def sample(self,observation,seed,max_tokens=MAX_NEW_TOKENS):
         import torch
+        if self.dirty:raise PermissionError("updated actor must be checkpointed before rollout")
         if not 1<=max_tokens<=MAX_NEW_TOKENS:raise ValueError("invalid rollout token cap")
         prompt=self.prompt_ids(observation)
         limit=min(max_tokens,MAX_CONTEXT_TOKENS-len(prompt))
@@ -173,6 +175,7 @@ class HFCooperativeActor:
     def logprob(self,observation,sample):
         """Differentiable exact sequence log-probability, including EOS."""
         import torch
+        if self.dirty:raise PermissionError("updated actor must be checkpointed before likelihood replay")
         if sample.policy_ref!=self.identity.checkpoint_ref or sample.grammar_ref!=digest(schema_for(observation)):
             raise PermissionError("off-policy or grammar identity mismatch")
         if tuple(sample.prompt_ids)!=self.prompt_ids(observation):
