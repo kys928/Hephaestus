@@ -66,6 +66,7 @@ class CTDECampaign:
             start={r:self.population.current[r].identity.checkpoint_ref for r in ROLES}
             start_ref=self._retain(epoch,{"schema":"anvil.ctde-epoch-intent.v1","plan_ref":self.plan.ref,
                     "epoch":epoch,"policies":start})
+            self.journal.begin_epoch(self.plan.campaign_id,epoch,self.plan.ref,start_ref)
             credit={r:[] for r in ROLES};traces=[];trace_refs=[];credit_refs=[]
             for anchor in ROLES:
                 for i in range(self.plan.episodes_per_role):

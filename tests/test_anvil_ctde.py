@@ -300,3 +300,26 @@ def test_full_five_role_cooperative_optimizer_campaign(tmp_path):
     assert len(result["trajectory_refs"])==5 and len(result["credit_refs"])==5
     assert result["production_promotion_authorized"] is False
     assert journal.read(result["result_ref"])["actual_actor_optimizer_updates"]==5
+
+def test_serialized_historical_replay_and_unseen_partners(tmp_path):
+    from hephaestus.training.anvil_ctde import replay_document,replay_archived_prefix,compare_unfamiliar_partners
+    from hephaestus.state.anvil_ctde import CooperativeJournal
+    from hephaestus.storage.filesystem import FileSystemArtifactStore
+    from hephaestus.storage.sqlite import SQLiteStateRepository
+    team={r:ScriptedActor(r) for r in ROLES}
+    trace=rollout(CooperativeEpisode(NeuralSandbox(spec()),turn_budget=10),team,15)
+    doc=json.loads(json.dumps(trace.document()))
+    assert replay_document(doc).score==trace.score
+    journal=CooperativeJournal(SQLiteStateRepository(tmp_path/"s.sqlite"),FileSystemArtifactStore(tmp_path/"objects"))
+    ref=journal.retain("historical-fixture",doc)
+    restored=replay_archived_prefix(journal,ref,1)
+    assert restored.state_ref()==digest(trace.transitions[1].prefix)
+    unfamiliar={r:ScriptedActor(r,"e") for r in ROLES}
+    report=compare_unfamiliar_partners([spec(split="development")],team,team,unfamiliar,
+        {r:[team[r].identity.checkpoint_ref] for r in ROLES},episode_budgets={"turn_budget":10})
+    assert all(v["ties"]==1 for v in report["reports"].values())
+    with pytest.raises(PermissionError):
+        compare_unfamiliar_partners([spec(split="development")],team,team,team,
+            {r:[team[r].identity.checkpoint_ref] for r in ROLES})
+    journal.begin_epoch("history",0,"sha256:"+"f"*64,ref)
+    with pytest.raises(PermissionError):journal.begin_epoch("history",0,"sha256:"+"f"*64,ref)

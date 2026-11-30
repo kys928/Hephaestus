@@ -17,3 +17,12 @@ class CooperativeJournal:
         return ref
     def read(self,ref):
         return read_verified_json(self.artifacts,ref,limit=64*1024*1024)
+
+    def begin_epoch(self,campaign_id,epoch,plan_ref,intent_ref):
+        key=digest(["anvil.ctde.epoch",campaign_id,epoch])
+        with execution_owner(self.repository,"anvil-ctde-campaign",campaign_id):
+            if any(row["key"]==key for row in self.repository.all("anvil.ctde.epochs")):
+                raise PermissionError("epoch already consumed; explicit recovery required")
+            self.repository.append("anvil.ctde.epochs",{"key":key,"campaign_id":campaign_id,
+                    "epoch":epoch,"plan_ref":plan_ref,"intent_ref":intent_ref},operation_id=key)
+        return key

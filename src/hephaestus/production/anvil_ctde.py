@@ -30,12 +30,12 @@ def load_certified_actor(role,*,registry_ref,adapter_source,bucket,adapter_cache
         from transformers import Mistral3ForConditionalGeneration,MistralCommonBackend
         tok=MistralCommonBackend.from_pretrained(snap)
         base=Mistral3ForConditionalGeneration.from_pretrained(snap,local_files_only=True,
-              trust_remote_code=False,torch_dtype=torch.bfloat16 if str(device).startswith("cuda") else torch.float32)
+              trust_remote_code=False,torch_dtype=torch.bfloat16 if str(device).startswith("cuda") and update_mode!="full" else torch.float32)
     else:
         from transformers import AutoModelForCausalLM,AutoTokenizer
         tok=AutoTokenizer.from_pretrained(snap,local_files_only=True,trust_remote_code=False)
         base=AutoModelForCausalLM.from_pretrained(snap,local_files_only=True,
-              trust_remote_code=False,torch_dtype=torch.bfloat16 if str(device).startswith("cuda") else torch.float32)
+              trust_remote_code=False,torch_dtype=torch.bfloat16 if str(device).startswith("cuda") and update_mode!="full" else torch.float32)
     model=PeftModel.from_pretrained(base,str(adapter),is_trainable=update_mode=="lora",local_files_only=True)
     if update_mode=="full":
         model=model.merge_and_unload()

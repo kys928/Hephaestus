@@ -9,7 +9,7 @@ from hashlib import sha256
 from math import isfinite
 from statistics import mean
 from hephaestus.schemas.anvil_ctde import ROLES,MAX_NEW_TOKENS,digest
-from hephaestus.llm.anvil_ctde_actor import PolicySample
+from hephaestus.llm.anvil_ctde_actor import PolicySample,schema_for
 from hephaestus.control.anvil_cooperative import CooperativeEpisode
 
 def slot_seed(seed,role,visit,branch=0):
@@ -49,7 +49,8 @@ def rollout(episode,team,seed,*,first_sample=None,retain_prefix=True):
             obs,slot_seed(seed,role,episode.visits[role]),max_tokens=cap)
         first_sample=None
         if (sample.policy_ref!=team[role].identity.checkpoint_ref or not isfinite(sample.old_logprob)
-                or not 1<=sample.tokens<=cap):
+                or sample.old_logprob>1e-5 or sample.grammar_ref!=digest(schema_for(obs))
+                or sample.finish not in ("eos","length","invalid") or not 1<=sample.tokens<=cap):
             raise PermissionError("rollout policy/token provenance differs")
         transitions.append(Transition(prefix,obs,role,sample,features))
         episode.step(sample.action,token_count=sample.tokens)
@@ -82,6 +83,7 @@ def counterfactual_advantages(trace,team,*,samples=3,max_branches=96,anchor=None
         for branch in range(1,samples+1):
             alt=team[t.role].sample(t.observation,slot_seed(trace.seed,t.role,prefix.visits[t.role],branch),max_tokens=cap)
             result=rollout(prefix.clone(),team,trace.seed,first_sample=alt,retain_prefix=False)
+            verify_rollout(result,initial_prefix=t.prefix)
             branch_ref=(retain_branch({"schema":"anvil.ctde-counterfactual-branch.v1",
                 "parent_prefix_ref":digest(t.prefix),"trajectory":result.document()}) if retain_branch else None)
             alternatives.append({"action":alt.action,"return":result.score["reward"],"branch_ref":branch_ref,
@@ -161,8 +163,8 @@ def optimize_role(actor,optimizer,records,replay_rows,*,role_weight=.5,kl_weight
     role_nll,teacher_kl=mean(role_values),mean(kl_values)
     total=cooperative+role_weight*role_nll+kl_weight*teacher_kl
     norm=torch.nn.utils.clip_grad_norm_(params,grad_clip,error_if_nonfinite=True)
-    optimizer.step()
     if hasattr(actor,"dirty"):actor.dirty=True
+    optimizer.step()
     return {"role":actor.identity.role,"cooperative_loss":cooperative,
             "role_nll":role_nll,"teacher_kl":teacher_kl,
             "total_loss":total,"gradient_norm":float(norm),"optimizer_updates":1,
@@ -195,19 +197,56 @@ def compare_teams(specs,frozen,candidate,*,seed=271828,episode_budgets=None):
             "ties":sum(p["reward_delta"]==0 for p in pairs),
             "external_certification":False,"promotion_authorized":False}
 
-def verify_rollout(trace):
+def verify_rollout(trace,*,initial_prefix=None):
     """Cold environment replay from retained initial prefix and exact actions."""
     if not trace.transitions:raise ValueError("empty rollout")
-    ep=CooperativeEpisode.restore(trace.transitions[0].prefix)
+    ep=CooperativeEpisode.restore(initial_prefix if initial_prefix is not None else trace.transitions[0].prefix)
     for t in trace.transitions:
-        if t.prefix!=ep.state() or t.observation!=ep.observation() or t.role!=ep.active_role:
+        if ((t.prefix and digest(t.prefix)!=ep.state_ref()) or digest(t.observation)!=digest(ep.observation()) or t.role!=ep.active_role):
             raise ValueError("trajectory state or actor view differs")
-        if trace.team[t.role]!=t.sample.policy_ref:raise ValueError("trajectory actor identity differs")
+        if (trace.team[t.role]!=t.sample.policy_ref or t.sample.grammar_ref!=digest(schema_for(t.observation))
+                or not isfinite(t.sample.old_logprob) or not 1<=t.sample.tokens<=min(MAX_NEW_TOKENS,ep.token_budget-ep.tokens_used)):
+            raise ValueError("trajectory actor identity or token budget differs")
         ep.step(t.sample.action,token_count=t.sample.tokens)
-    if not ep.terminal or ep.state()!=trace.terminal_state:
+    if not ep.terminal or ep.state_ref()!=digest(trace.terminal_state):
         raise ValueError("trajectory terminal state differs")
     score=ep.reward()
     score["input_tokens"]=sum(len(t.sample.prompt_ids) for t in trace.transitions)
     score["output_tokens"]=sum(t.sample.tokens for t in trace.transitions)
     if score!=trace.score:raise ValueError("independent terminal score differs")
     return True
+
+def replay_document(document,*,initial_prefix=None):
+    if document.get("schema")!="anvil.cooperative-trajectory.v1":
+        raise ValueError("invalid trajectory document")
+    rows=[]
+    for raw in document["transitions"]:
+        s=dict(raw["sample"])
+        s["prompt_ids"]=tuple(s["prompt_ids"]);s["generated_ids"]=tuple(s["generated_ids"])
+        rows.append(Transition(raw["prefix"],raw["observation"],raw["role"],PolicySample(**s),raw["global_features"]))
+    trace=Rollout(rows,document["terminal_state"],document["score"],document["team"],document["seed"])
+    verify_rollout(trace,initial_prefix=initial_prefix)
+    return trace
+
+def replay_archived_prefix(journal,trajectory_ref,transition):
+    """Actual historical replay of a retained sandbox investigation."""
+    doc=journal.read(trajectory_ref)
+    trace=replay_document(doc)
+    if type(transition) is not int or not 0<=transition<len(trace.transitions):
+        raise ValueError("unknown historical decision")
+    return CooperativeEpisode.restore(trace.transitions[transition].prefix)
+
+def compare_unfamiliar_partners(specs,frozen,candidate,unfamiliar,training_population_refs,**kwargs):
+    """Matched replacement of the same role in both teams, with no training use."""
+    if set(unfamiliar)!=set(ROLES) or set(training_population_refs)!=set(ROLES):
+        raise ValueError("five role-specific unseen partner policies required")
+    specs=list(specs)
+    reports={}
+    for role,partner in unfamiliar.items():
+        if (partner.identity.role!=role or partner.identity.checkpoint_ref in set(training_population_refs[role])
+                or partner.identity.checkpoint_ref in (frozen[role].identity.checkpoint_ref,candidate[role].identity.checkpoint_ref)):
+            raise PermissionError("partner was not held out from training")
+        a=dict(frozen);b=dict(candidate);a[role]=partner;b[role]=partner
+        reports[role]=compare_teams(specs,a,b,**kwargs)
+    return {"schema":"anvil.ctde-unfamiliar-partner-comparison.v1","reports":reports,
+            "external_certification":False}
