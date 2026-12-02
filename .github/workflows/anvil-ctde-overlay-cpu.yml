@@ -16,8 +16,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -q -e '.[test,s3,independent-certification]'
-      - run: python -m pytest -q tests/test_anvil_ctde_lease.py tests/test_anvil_live_mission.py tests/test_anvil_constrained_protocol.py
+      - run: python -m pip install -q 'pytest>=8,<9' 'boto3>=1.35,<2' 'cryptography>=44,<47'
+      - run: PYTHONPATH="$PWD/src" python -m pytest -q tests/test_anvil_ctde_lease.py tests/test_anvil_live_mission.py tests/test_anvil_constrained_protocol.py
+      - run: test -z "$(find src -maxdepth 1 -name '*.egg-info' -print)"
       - name: Fetch hash-locked dependencies only
         run: |
           mkdir -p /tmp/ctde-wheels /tmp/ctde-overlay
