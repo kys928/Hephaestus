@@ -1,0 +1,74 @@
+name: Gated checkpoint and encrypted staging capability
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/isolated-staging-capability.yml']
+permissions: {contents: read}
+jobs:
+  capability:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HUGGINGFACE_HUB_TOKEN }}
+      RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+      RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      RUNPOD_S3_ENDPOINT_URL: ${{ vars.RUNPOD_S3_ENDPOINT_URL }}
+      RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+      RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+    steps:
+      - name: Verify gated release and create encrypted, expiring single-object transfer capability
+        shell: bash
+        run: |
+          python -m pip install -q boto3==1.35.99 cryptography==44.0.3 huggingface-hub==0.24.7
+          python - <<'PY'
+          import os,json,hashlib,base64,re
+          from pathlib import Path
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          from huggingface_hub import hf_hub_download, hf_hub_url, get_hf_file_metadata
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          try:
+              token=os.environ["HF_TOKEN"]
+              repo="nvidia/personaplex-7b-v1"
+              rev="fdaf4090a61cb315c138a1faee287ffd6c716309"
+              meta=get_hf_file_metadata(hf_hub_url(repo,"model.safetensors",revision=rev),token=token)
+              if meta.commit_hash!=rev or meta.size!=16742874000 or not re.fullmatch(r"[a-f0-9]{64}",meta.etag or ""):
+                  raise ValueError("unexpected weight metadata")
+              path=hf_hub_download(repo,"tokenizer_spm_32k_3.model",revision=rev,token=token)
+              digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+              if digest!="78d4336533ddc26f9acf7250d7fb83492152196c6ea4212c841df76933f18d2d":
+                  raise ValueError("original tokenizer mismatch")
+              print("GATED_MODEL_HEAD_AUTHORIZED=true")
+              print("TOKENIZER_BYTES_AND_SHA256_VERIFIED=true")
+              bucket=os.environ["RUNPOD_NETWORK_VOLUME_ID"]
+              region=os.environ["RUNPOD_DATACENTER_ID"]
+              s3=boto3.client("s3",endpoint_url=os.environ["RUNPOD_S3_ENDPOINT_URL"],
+                  aws_access_key_id=os.environ["RUNPOD_S3_ACCESS_KEY_ID"],
+                  aws_secret_access_key=os.environ["RUNPOD_S3_SECRET_ACCESS_KEY"],
+                  region_name=region.lower(),config=Config(signature_version="s3v4",s3={"addressing_style":"path"}))
+              obj="isolated-validation/20261202-bd61af2f/payload.tar.gz"
+              try:
+                  s3.head_object(Bucket=bucket,Key=obj)
+              except ClientError as err:
+                  if str(err.response["Error"]["Code"]) not in ("404","NoSuchKey","NotFound"):
+                      raise
+              else:
+                  raise RuntimeError("staging object already exists")
+              url=s3.generate_presigned_url("put_object",Params={"Bucket":bucket,"Key":obj},ExpiresIn=600,HttpMethod="PUT")
+              pub=serialization.load_pem_public_key(("-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAyisYJ77q+xS/UjZmFU0r\n2fF0nSdy971CYSRgl0M6J7gIpEy4Y681I1Tm8TVLpptZcwtKHXHzFjKHQi/6/cBK\n4NrGDsh6q/O6tYBsmV4UqA7fAHH8yWwZAkmDBlQVX+wUoNpvDjPDRiHCE5TBgqpR\nq+X1LiD/58tRUVfSDsyFcRZ4rYP8VnvUhFA2ugUhMm86yBRk2/1mdYhCz4TV5pvw\naSuuERsvrvMFSswqVS8wWJR3nJql9HuoLxz9wvuGY1ZhGxO7O10kgQBfXMzDRYoc\nGPi0lr2sAVXfbhIPYqUeep1LKYo5ZLZEPzMJeToVyNWveZj7HkdWi5cdPY9LHaFO\nIUDJLM5mVCPoe9vab8Dsx8DkQxNnBCN1/Ai1F0YLhsXPGr5B4SdOK/zVTKlqir26\n4IIhIG7xyMEeB6yt6r9fNvyHmE+AuQ0zA1wUVRM+SYaXu0eD+7EtcPArFySrsk2n\nIBD1ubSnB4V/S7zUcfi2DYgJrccVVtiV5sBTJUBk1sI5AgMBAAE=\n-----END PUBLIC KEY-----\n").encode())
+              aes=AESGCM.generate_key(bit_length=256)
+              nonce=os.urandom(12)
+              msg=json.dumps({"url":url,"sha256":"2085dbb05ec70678ed546092eb28d90b2b611d24764842dec20c5d8f977470e9","size":15175}).encode()
+              enc=AESGCM(aes).encrypt(nonce,msg,None)
+              wrap=pub.encrypt(aes,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+              b64=lambda x:base64.b64encode(x).decode()
+              print("SEALED_ENVELOPE="+json.dumps({"wrapped_key":b64(wrap),"nonce":b64(nonce),"ciphertext":b64(enc)},separators=(",",":")))
+              print("PAID_PODS_CREATED=0")
+          except Exception as e:
+              print("STAGING_CAPABILITY_FAILED="+type(e).__name__)
+              raise SystemExit(1)
+          PY
