@@ -1,0 +1,112 @@
+name: Read-only GPU fallback inventory and natural speech timing
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/isolated-fallback-timing.yml']
+permissions: {contents: read}
+env:
+  RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+  RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+  RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+  RUNPOD_S3_ENDPOINT_URL: ${{ vars.RUNPOD_S3_ENDPOINT_URL }}
+  RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+  RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+  RUNPOD_API_BASE_URL: https://api.runpod.io/v2
+jobs:
+  inventory:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      RUNPOD_SSH_PRIVATE_KEY: ${{ secrets.RUNPOD_SSH_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python -m pip install -q -e '.[s3]'
+      - name: Read current inventory without touching running Pods
+        run: |
+          python - <<'PY'
+          import os,json
+          from pathlib import Path
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          from hephaestus.providers.runpod.execution import RunPodExecutionAdapter
+          from hephaestus.providers.runpod.config import RunPodConfig
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from urllib.parse import quote
+          cfg=RunPodConfig.from_env()
+          adapter=RunPodExecutionAdapter(cfg,EnvironmentSecretsProvider(),state_root=Path(os.environ["RUNNER_TEMP"])/"readonly")
+          status,dc=adapter._request("GET","catalog/datacenters/"+quote(cfg.datacenter_id,safe="")+"?include=GPU_AVAILABILITY")
+          print("CATALOG_HTTP_STATUS="+str(status))
+          print("CATALOG_DATACENTER_MATCH="+str(isinstance(dc,dict) and dc.get("id")==cfg.datacenter_id))
+          if isinstance(dc,dict):
+              available=[{"gpu":x.get("id"),"availability":x.get("availability")} for x in dc.get("gpuAvailability",[]) if x.get("availability") in ("LOW","MEDIUM","HIGH")]
+              print("AVAILABLE_GPU_CLASSES="+json.dumps(available))
+          pods=adapter.list_pods()
+          matches=[p for p in pods if "hephaestus" in str(p.get("name","")).lower() or "global" in str(p.get("name","")).lower()]
+          safe=[]
+          for p in matches:
+              gpu=p.get("gpu") or {}
+              safe.append({"status":p.get("status"),"gpu":gpu.get("id"),"count":gpu.get("count"),"same_datacenter":p.get("dataCenterId")==cfg.datacenter_id,
+                           "ssh_port_declared":"22" in str(p.get("ports",[])) or "22" in str(p.get("portMappings",{}))})
+          print("EXISTING_HEPHAESTUS_OR_GLOBAL_POD_SHAPES="+json.dumps(safe))
+          print("DEDICATED_SSH_SECRET_CONFIGURED="+str(bool(os.environ.get("RUNPOD_SSH_PRIVATE_KEY"))))
+          print("PAID_PODS_CREATED=0")
+          PY
+  timing:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - name: Install bounded CPU timing diagnostic dependencies
+        run: |
+          python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q boto3==1.35.99 cryptography==44.0.3 huggingface-hub==0.24.7 sentencepiece==0.2.0 safetensors==0.4.5 soundfile==0.12.1 scipy==1.14.1 openai-whisper==20250625 requests==2.32.3
+      - name: Exact private scheduler, original public tokenizer, estimated natural speech timing
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import os,json,hashlib,base64,io,tarfile,sys,zlib
+          from pathlib import Path
+          import boto3
+          from botocore.config import Config
+          from huggingface_hub import hf_hub_download
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          root=Path(os.environ["RUNNER_TEMP"])/"private-timing"
+          root.mkdir()
+          os.chmod(root,0o700)
+          receipt={"scope":"CPU natural speech timing; exact staged scheduler; no GPU or training","status":"failed"}
+          try:
+              s3=boto3.client("s3",endpoint_url=os.environ["RUNPOD_S3_ENDPOINT_URL"],
+                  aws_access_key_id=os.environ["RUNPOD_S3_ACCESS_KEY_ID"],aws_secret_access_key=os.environ["RUNPOD_S3_SECRET_ACCESS_KEY"],
+                  region_name=os.environ["RUNPOD_DATACENTER_ID"].lower(),config=Config(signature_version="s3v4",s3={"addressing_style":"path"}))
+              raw=s3.get_object(Bucket=os.environ["RUNPOD_NETWORK_VOLUME_ID"],Key="isolated-validation/20261202-4ed7a18c/payload.tar.gz")["Body"].read()
+              assert len(raw)==15532 and hashlib.sha256(raw).hexdigest()=="03b59f3e1d4204c8ab44258e8fa12b4b828dbd73d00169159bfdc60c7756549b"
+              with tarfile.open(fileobj=io.BytesIO(raw),mode="r:gz") as t:
+                  for member in t.getmembers():
+                      if member.isfile() and member.name in ("Development/duplex/scheduler.py","Development/duplex/trainer.py","Development/duplex/gpu_preflight.py"):
+                          dest=root/member.name
+                          dest.parent.mkdir(parents=True,exist_ok=True)
+                          dest.write_bytes(t.extractfile(member).read())
+              sys.path.insert(0,str(root/"Development"))
+              from duplex import gpu_preflight as d
+              import torch
+              torch.set_num_threads(2)
+              d.DEVICE="cpu"
+              tok=hf_hub_download("kyutai/moshiko-pytorch-bf16","tokenizer_spm_32k_3.model",revision="2bfc9ae6e89079a5cc7ed2a68436010d91a3d289",token=False,cache_dir=str(root/"cache"))
+              t=d.load_tokenizer(tok)
+              receipt["tokenizer_sha256"]=d.TOKENIZER_SHA
+              # Whisper automatically disables FP16 for CPU, no changes to timing or scheduler.
+              receipt["timing"]=d.natural_timing(t)
+              receipt["status"]="passed" if receipt["timing"]["qualified_cases"]>0 else "no_qualified_cases"
+          except Exception as e:
+              receipt["failure_type"]=type(e).__name__
+          finally:
+              pub=serialization.load_pem_public_key(("-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEApLP2+UanBHEwmJU/9M8f\nYaa/aBw+YeTOeizTLlSL0cJlc7ivaQtRwOOkTMscNI4UGR6dLtixb6uK5lgI8G91\n2tcyQp9KU3j5Rlbkb48qb5kcyR44pXadqIGoHKX7DnxZx19OrOsX2aqwRuWgx+Ah\nEHWRKm9sc36wuuUjPNYFb6qgcLuxZ1rG5VsjKqESDb24uf/ScLazX9mfmrlBPMOk\nhH+79LFmbYt2SQM2Z8vl96Z5vV+0/VJlnr63br281OJ20A3Y7gWh5YhXvAHJEA4a\nTOO8ZrwdlhZDDSSAm3F8wr1RD3BlH/tx5sXYHYkrgR21BHC30S8KuaeaqzZdGqi4\nBQ7loCuJGDAcUpg4PXbkuvNQoyD+vsyvMytRxqkragzMOlCyyz1wZnhJvMbQttAv\n/syzDDne/eY5dI4/Dib5DIfXucPiLDAzkUvvcHdK+1QLXhQkK1S5yed0VI45vBu9\nqdtjRvcDPWwDBK7vQD2si6CQpFnRtBb4CsDRU9Ygn+lpAgMBAAE=\n-----END PUBLIC KEY-----\n").encode())
+              aes=AESGCM.generate_key(bit_length=256);nonce=os.urandom(12)
+              wrap=pub.encrypt(aes,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+              enc=AESGCM(aes).encrypt(nonce,zlib.compress(json.dumps(receipt,separators=(",",":")).encode(),9),None)
+              b64=lambda a:base64.b64encode(a).decode()
+              print("SEALED_TIMING_RECEIPT="+json.dumps({"wrapped_key":b64(wrap),"nonce":b64(nonce),"ciphertext":b64(enc)},separators=(",",":")),flush=True)
+          sys.exit(0 if receipt["status"]=="passed" else 1)
+          PY
