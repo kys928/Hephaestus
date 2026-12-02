@@ -21,7 +21,8 @@ RUNNER_BLOB="f3659cf74dec87398c550569ab50eff28c317048"
 ORIGINAL_PACK_SHA256="6f4bb3b8c8312a4189136ea961e8fa32629c02fa5459e18fa960670badb203b3"
 
 def _source(repo,path,expected):
-    raw=subprocess.check_output(["git","show",SOURCE_COMMIT+":"+path],cwd=Path(repo),timeout=30)
+    retained=Path(repo)/"ctde-frozen-source"/path
+    raw=retained.read_bytes() if retained.is_file() else subprocess.check_output(["git","show",SOURCE_COMMIT+":"+path],cwd=Path(repo),timeout=30)
     blob=sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
     if blob!=expected:raise PermissionError("original training source identity differs")
     return raw

@@ -341,6 +341,7 @@ class Gateway:
 
 def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
     source = root / "source"
+    ctde=os.environ.get("ANVIL_CTDE_QUALIFICATION")=="distributed-runtime-v1"
 
     def run(args, raw=None, runtime_ref=None, maximum_seconds=600, *, step):
         remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
@@ -385,6 +386,9 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
                 raise WorkerStepFailure("source_extract", "archive_rejected",
                                         exception_type=type(error).__name__) from None
             # No package manager, network access, or global site mutation on GPU.
+            if ctde:
+                run([sys.executable,"-u","scripts/anvil_ctde_effective_environment.py",str(root/"overlay")],step="environment_imports")
+                return {"source_sha256":source_hash,"lock_sha256":lock_hash,"setup_payload_sha256":payload_hash}
             output=root/"effective.json"
             run([sys.executable,"-u","scripts/anvil_effective_environment.py",
                  str(source/"requirements-anvil-live.lock"),str(output),str(root/"overlay")],step="environment_imports")
@@ -393,6 +397,12 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
                 raise WorkerStepFailure("environment_imports","effective_environment_mismatch")
             return {"source_sha256":source_hash,"lock_sha256":lock_hash,"setup_payload_sha256":payload_hash}
         if name == "qualify":
+            if ctde:
+                out=run([sys.executable,"-u","-m","torch.distributed.run","--standalone","--nproc-per-node=2",
+                    "scripts/anvil_ctde_gpu_worker.py"],maximum_seconds=2700,step="cuda_qualification")
+                rows=[json.loads(line.removeprefix("CTDE_REAL_GPU_RESULT=")) for line in out.splitlines() if line.startswith("CTDE_REAL_GPU_RESULT=")]
+                if len(rows)!=1:raise RuntimeError("missing unique distributed real GPU result")
+                return rows[0]
             out = run([sys.executable, "-u", "scripts/anvil_qualify_cuda_offline.py"], maximum_seconds=900,step="cuda_qualification")
             rows = []
             for line in out.splitlines():
@@ -519,6 +529,8 @@ if __name__ == "__main__":
     try:
         root = Path("/tmp/anvil-private-gateway")
         deadline = datetime.fromisoformat(os.environ["ANVIL_DEADLINE_UTC"])
+        if os.environ.get("ANVIL_CTDE_QUALIFICATION")=="distributed-runtime-v1":
+            ACTIONS=("setup","qualify")
         gateway = Gateway(root, os.environ["ANVIL_LIVE_TOKEN"], deadline,
                           command_executor(root, deadline, os.environ["ANVIL_SOURCE_SHA256"],
                                            os.environ["ANVIL_PACKAGE_LOCK_SHA256"],

@@ -1,3 +1,4 @@
+# Inactive CPU-only protected evaluation/replay qualification template.
 name: Anvil protected evaluation environment CPU qualification
 on:
   push:
