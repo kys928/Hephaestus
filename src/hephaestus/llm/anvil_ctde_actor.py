@@ -116,7 +116,7 @@ class HFCooperativeActor:
     object never downloads weights, mutates frozen artifacts, provisions GPUs,
     or performs automatic promotion.
     """
-    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None):
+    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None):
         self.model=model;self.tokenizer=tokenizer;self.identity=identity;self.load_kind=load_kind
         self.reference=reference
         self.dirty=False
@@ -125,7 +125,10 @@ class HFCooperativeActor:
             reference.eval()
             if any(p.requires_grad for p in reference.parameters()):
                 raise ValueError("reference teacher must be frozen")
-        self.device=model.get_input_embeddings().weight.device
+        import torch
+        self.device=torch.device(execution_device) if execution_device is not None else model.get_input_embeddings().weight.device
+        self.reference_device=torch.device(reference_device) if reference_device is not None else None
+        self.token_selector=token_selector
         self.eos=tokenizer.eos_token_id
         configured=model.generation_config.eos_token_id
         if self.eos not in (configured if isinstance(configured,list) else [configured]):
@@ -143,7 +146,8 @@ class HFCooperativeActor:
     def _logits(self,ids,model=None):
         import torch
         model=self.model if model is None else model
-        device=model.get_input_embeddings().weight.device
+        device=(self.reference_device if model is self.reference and self.reference_device is not None else
+                self.device if model is self.model else model.get_input_embeddings().weight.device)
         x=torch.tensor([ids],device=device,dtype=torch.long)
         return model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0].float()
     def sample(self,observation,seed,max_tokens=MAX_NEW_TOKENS):
@@ -172,7 +176,8 @@ class HFCooperativeActor:
                 allowed=self.grammar.mask(matcher,logits.device)
                 lp=torch.log_softmax(logits.masked_fill(~allowed,float("-inf")),dim=-1)
                 if not torch.isfinite(lp[allowed]).all():raise FloatingPointError("invalid masked rollout logits")
-                tok=int(torch.multinomial(lp.exp(),1,generator=generator).item())
+                tok=(self.token_selector(lp,generator) if self.token_selector else
+                     int(torch.multinomial(lp.exp(),1,generator=generator).item()))
                 logprob+=float(lp[tok])
                 self.grammar.consume(matcher,tok);generated.append(tok)
                 if tok==self.eos:

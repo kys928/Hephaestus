@@ -163,6 +163,7 @@ def optimize_role(actor,optimizer,records,replay_rows,*,role_weight=.5,kl_weight
     role_nll,teacher_kl=mean(role_values),mean(kl_values)
     total=cooperative+role_weight*role_nll+kl_weight*teacher_kl
     norm=torch.nn.utils.clip_grad_norm_(params,grad_clip,error_if_nonfinite=True)
+    if hasattr(norm,"full_tensor"):norm=norm.full_tensor()
     if hasattr(actor,"dirty"):actor.dirty=True
     optimizer.step()
     return {"role":actor.identity.role,"cooperative_loss":cooperative,
