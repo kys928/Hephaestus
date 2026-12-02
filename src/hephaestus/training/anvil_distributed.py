@@ -26,7 +26,7 @@ def init_group(*,cpu_fixture=False):
         torch.cuda.set_device(local)
         device=torch.device("cuda",local);backend="nccl"
         if not torch.cuda.is_bf16_supported():raise RuntimeError("BF16 CUDA required")
-    dist.init_process_group(backend=backend,timeout=timedelta(seconds=180))
+    dist.init_process_group(backend=backend,timeout=timedelta(seconds=180 if cpu_fixture else 900))
     mesh=init_device_mesh(device.type,(world,),mesh_dim_names=("role_shard",))
     return device,mesh
 

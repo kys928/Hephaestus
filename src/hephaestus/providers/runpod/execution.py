@@ -258,7 +258,7 @@ class RunPodExecutionAdapter:
                 pod.get("cloud") != "SECURE" or pod.get("disk") != request["disk"] or
                 pod.get("image") != request["image"] or pod.get("cmd") != request["cmd"] or
                 pod.get("entrypoint") != request["entrypoint"] or
-                (gpu_type_ids and (gpu.get("count") != 1 or gpu.get("id") not in gpu_type_ids)) or
+                (gpu_type_ids and (gpu.get("count") != request.get("gpu",{}).get("count") or gpu.get("id") not in gpu_type_ids)) or
                 ("cpu" in request and (not isinstance(pod.get("cpu"), dict) or
                  pod["cpu"].get("id") != request["cpu"]["id"] or
                  pod["cpu"].get("vcpuCount") != request["cpu"]["vcpuCount"]))):

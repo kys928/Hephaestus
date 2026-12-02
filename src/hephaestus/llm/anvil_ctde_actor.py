@@ -78,6 +78,7 @@ class Grammar:
                    for i in range(native.n_words)]
             info=xgr.TokenizerInfo(vocab,vocab_size=vocab_size,stop_token_ids=[eos_id])
             self.native_size=native.n_words
+            self.special=sorted(set(self.special)|{i for i in range(native.n_words) if native.is_special(i)})
         else:
             info=xgr.TokenizerInfo.from_huggingface(tokenizer,vocab_size=vocab_size,stop_token_ids=[eos_id])
             self.native_size=len(tokenizer)

@@ -51,7 +51,7 @@ def sample_record(actor,role):
          "allowed_options":["pass","hypothesis:tokenizer_mismatch","request:data_audit"] if role=="diagnosis" else ["pass","propose:align_tokenizer","request:data_audit"]}
     sample=actor.sample(obs,271828,max_tokens=192)
     consensus(digest({"prompt":sample.prompt_ids,"generation":sample.generated_ids,"action":sample.action}))
-    lp=actor.logprob(obs,sample)
+    with torch.no_grad():lp=actor.logprob(obs,sample)
     error=abs(float(lp.detach())-sample.old_logprob)
     if error>max(.1,.002*sample.tokens):raise ValueError("masked likelihood replay differs")
     del lp
@@ -147,6 +147,9 @@ def main():
             receipt["rank_memory"]=memory
             if dist.get_rank()==0:
                 receipts.append(receipt)
+                progress=root/"progress.tmp"
+                progress.write_text(json.dumps({"roles":receipts,"pod_id":pod},sort_keys=True))
+                os.replace(progress,root/"progress.json")
                 print("CTDE_REAL_ROLE_RECEIPT="+json.dumps(receipt,sort_keys=True),flush=True)
             del actor,model,teacher,tok
             gc.collect();torch.cuda.empty_cache();dist.barrier()

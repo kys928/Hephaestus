@@ -172,6 +172,12 @@ def paired_scorecard(protocol,pairs,retention):
                 {(x["rollout_seed"],x["training_seed"]) for x in rs}!={(s,t) for s in {x["rollout_seed"] for x in rs} for t in seeds}
                 for rs in by_case.values()):
             return {"status":"inconclusive","reason":"missing fixed-denominator pairs","group":group,"role":role}
+        budgets=protocol["budget"]
+        if any(arm["input_tokens"]>budgets["max_input_tokens_per_episode"] or arm["output_tokens"]>budgets["output_tokens"]
+               or arm["turns"]>budgets["turns"] or arm["experiments"]>budgets["target_experiments"]
+               or arm["target_optimizer_updates"]>budgets["target_optimizer_updates"]
+               for x in rows for arm in (x["frozen"],x["candidate"])):
+            return {"status":"inconclusive","reason":"episode exceeded frozen budget"}
         def delta(row,metric):
             a,b=row["frozen"][metric],row["candidate"][metric]
             if not isinstance(a,(int,float)) or not isinstance(b,(int,float)) or not math.isfinite(a) or not math.isfinite(b):
