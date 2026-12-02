@@ -1,0 +1,50 @@
+name: Isolated GPU access preflight (read only)
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/isolated-gpu-access-preflight.yml']
+permissions: {contents: read}
+jobs:
+  authenticate:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+      RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HUGGINGFACE_HUB_TOKEN }}
+      PRIVATE_VALIDATION_TOKEN: ${{ secrets.PRIVATE_VALIDATION_TOKEN }}
+      PRIVATE_VALIDATION_REPOSITORY: ${{ vars.PRIVATE_VALIDATION_REPOSITORY }}
+    steps:
+      - name: Confirm provider access without provisioning or disclosing account metadata
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os,json,urllib.request,urllib.error
+          def request(url, token, body=None):
+              h={'Authorization':'Bearer '+token,'Content-Type':'application/json','User-Agent':'bounded-access-preflight'}
+              req=urllib.request.Request(url,headers=h,data=json.dumps(body).encode() if body is not None else None)
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as r:
+                      return r.status,json.load(r)
+              except urllib.error.HTTPError as e:
+                  return e.code,None
+              except Exception:
+                  return 0,None
+          key=os.environ.get('RUNPOD_API_KEY','')
+          if not key:
+              raise SystemExit('RUNPOD_SECRET_NOT_AVAILABLE')
+          status,pods=request('https://api.runpod.io/v2/pods',key)
+          print('RUNPOD_AUTHENTICATED_LIST_STATUS='+str(status))
+          if status!=200: raise SystemExit('RUNPOD_AUTH_NOT_VERIFIED')
+          print('DATACENTER_CONFIGURED='+str(bool(os.environ.get('RUNPOD_DATACENTER_ID'))))
+          print('NETWORK_VOLUME_CONFIGURED='+str(bool(os.environ.get('RUNPOD_NETWORK_VOLUME_ID'))))
+          status,account=request('https://api.runpod.io/graphql',key,{'query':'query ReadOnlyAccess { myself { clientBalance currentSpendPerHr isAutoPayEnabled } }'})
+          a=(account or {}).get('data',{}).get('myself') or {}
+          print('RUNPOD_BUDGET_READ_VERIFIED='+str(status==200 and 'clientBalance' in a))
+          print('RUNPOD_POSITIVE_BALANCE='+str(float(a.get('clientBalance',0))>0))
+          print('HF_TOKEN_CONFIGURED='+str(bool(os.environ.get('HF_TOKEN'))))
+          print('PRIVATE_VALIDATION_ACCESS_CONFIGURED='+str(bool(os.environ.get('PRIVATE_VALIDATION_TOKEN') and os.environ.get('PRIVATE_VALIDATION_REPOSITORY'))))
+          print('PAID_PODS_CREATED=0')
+          PY
