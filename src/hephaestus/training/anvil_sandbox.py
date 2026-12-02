@@ -23,6 +23,9 @@ def _targets(family,a,b,v):
     if family=="conditional": return np.where(a%2==0,(a+b)%v,(a-b)%v)
     if family=="product": return (a*b+a+1)%v
     if family=="xor": return (a^b)%v
+    if family=="quadratic": return (a*a+2*b+1)%v
+    if family=="gated_product": return np.where(b%2==0,(a*b+a)%v,(2*a-b*b)%v)
+    if family=="bit_mix": return ((a^b)+3*(a&b)+b)%v
     raise ValueError("unknown synthetic task")
 
 def _hash_array(x):
@@ -48,8 +51,7 @@ class NeuralSandbox:
         self.noise_mask=self.rng.random(N_TRAIN)<spec.noise_rate
         self.noise_shift=self.rng.integers(1,spec.vocab,N_TRAIN)
         v,h=spec.vocab,spec.width
-        self.weights=[self.rng.normal(0,.15,(2*v,h)),np.zeros(h),
-                      self.rng.normal(0,.15,(h,v)),np.zeros(v)]
+        self.weights=self._initial_parameters(v,h)
         self.initial_weights=deepcopy(self.weights)
         self.m=[np.zeros_like(w) for w in self.weights]
         self.u=[np.zeros_like(w) for w in self.weights]
@@ -59,6 +61,10 @@ class NeuralSandbox:
         self.train_loss=0.
         self._train(spec.low_dose if "undertraining" in self.faults else INITIAL_STEPS)
         self.baseline=self.metrics()
+    def _initial_parameters(self,v,h):
+        return [self.rng.normal(0,.15,(2*v,h)),np.zeros(h),self.rng.normal(0,.15,(h,v)),np.zeros(v)]
+    def _token_mapping(self,targets):
+        return (targets+1)%self.spec.vocab
     def clone(self):
         return deepcopy(self)
     def state(self):
@@ -74,7 +80,7 @@ class NeuralSandbox:
     @classmethod
     def restore(cls,state):
         spec=dict(state["spec"]);spec["faults"]=tuple(spec["faults"])
-        obj=cls(Scenario(**spec))
+        obj=make_lab(Scenario(**spec)) if cls is NeuralSandbox else cls(Scenario(**spec))
         obj.faults=set(state["faults"])
         for name in ("weights","initial_weights","m","u"):
             setattr(obj,name,[np.asarray(w,dtype=np.float64) for w in state[name]])
@@ -89,7 +95,7 @@ class NeuralSandbox:
         if "label_noise" in self.faults:
             rows[self.noise_mask,2]=(rows[self.noise_mask,2]+self.noise_shift[self.noise_mask])%self.spec.vocab
         if "tokenizer_mismatch" in self.faults:
-            rows[:,2]=(rows[:,2]+1)%self.spec.vocab
+            rows[:,2]=self._token_mapping(rows[:,2])
         return rows
     def _forward(self,rows,weights,truncate=False):
         v=self.spec.vocab
@@ -144,7 +150,7 @@ class NeuralSandbox:
                     "row_count":len(rows),"unique_context_fraction":len(set(map(tuple,rows[:,:2])))/len(rows)}
         elif probe=="tokenizer_audit":
             expected=np.arange(self.spec.vocab,dtype=np.int64)
-            actual=(expected+1)%self.spec.vocab if "tokenizer_mismatch" in self.faults else expected
+            actual=self._token_mapping(expected) if "tokenizer_mismatch" in self.faults else expected
             result={"training_target_mapping_sha256":_hash_array(actual),
                     "evaluation_target_mapping_sha256":_hash_array(expected),
                     "roundtrip_sample_agreement":float((expected==actual).mean())}
@@ -201,3 +207,56 @@ class NeuralSandbox:
         return {"intervention":repair,"before":before,"after":self.metrics(),
                 "before_ref":before_ref,"after_ref":self.state_ref(),
                 "optimizer_updates":dose}
+
+class CausalAttentionSandbox(NeuralSandbox):
+    """Held-back target architecture: actual two-token causal attention + FFN.
+
+    Independent seed, held-out rule families and a different bijective tokenizer
+    corruption. Uses PyTorch autograd with the same bounded Adam dose. This is
+    an architecture/rule/manifestation transfer test, NOT arbitrary real LLM research.
+    """
+    def _initial_parameters(self,v,h):
+        return [self.rng.normal(0,.15,(2*v,h)),np.zeros(h),
+                self.rng.normal(0,.15,(h,v)),np.zeros(v),
+                *[self.rng.normal(0,1/np.sqrt(h),(h,h)) for _ in range(5)]]
+    def _token_mapping(self,targets):
+        return (targets+3)%self.spec.vocab
+    def _torch_forward(self,rows,w,truncate):
+        import torch
+        a=torch.as_tensor(rows[:,0],dtype=torch.long)
+        b=torch.as_tensor(rows[:,1],dtype=torch.long)+self.spec.vocab
+        if truncate:a=torch.zeros_like(a)
+        x=w[0][torch.stack((a,b),dim=1)]+w[1]
+        q=x@w[4];k=x@w[5];value=x@w[6]
+        att=q@k.transpose(-1,-2)/np.sqrt(q.shape[-1])
+        causal=torch.triu(torch.ones((2,2),dtype=torch.bool),diagonal=1)
+        x=x+torch.softmax(att.masked_fill(causal,float("-inf")),dim=-1)@value@w[7]
+        z=x+torch.tanh(x@w[8])
+        return torch.log_softmax(z[:,-1]@w[2]+w[3],dim=-1)
+    def _forward(self,rows,weights,truncate=False):
+        import torch
+        with torch.no_grad():
+            lp=self._torch_forward(rows,[torch.from_numpy(w) for w in weights],truncate)
+        return None,None,lp.numpy()
+    def _train(self,steps):
+        import torch
+        rows=self.train_rows()
+        lr=self.spec.bad_lr if "learning_rate" in self.faults else .035
+        for _ in range(steps):
+            batch=rows[self.rng.integers(0,len(rows),BATCH)]
+            w=[torch.tensor(x,requires_grad=True) for x in self.weights]
+            lp=self._torch_forward(batch,w,"context_truncation" in self.faults)
+            loss=-lp[torch.arange(BATCH),torch.as_tensor(batch[:,2])].mean()
+            loss.backward()
+            grads=[x.grad.numpy() for x in w]
+            self.train_loss=float(loss.detach())
+            self.last_grad=float(np.sqrt(sum(float((g*g).sum()) for g in grads)))
+            self.steps+=1
+            for i,g in enumerate(grads):
+                self.m[i]=.9*self.m[i]+.1*g
+                self.u[i]=.999*self.u[i]+.001*g*g
+                self.weights[i]-=lr*(self.m[i]/(1-.9**self.steps))/(np.sqrt(self.u[i]/(1-.999**self.steps))+1e-8)
+            if not all(np.isfinite(w).all() for w in self.weights):raise FloatingPointError("nonfinite transfer target")
+
+def make_lab(spec):
+    return CausalAttentionSandbox(spec) if spec.split=="protected_transfer" else NeuralSandbox(spec)

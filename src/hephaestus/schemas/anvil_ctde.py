@@ -9,7 +9,9 @@ FAULTS = ("label_noise", "tokenizer_mismatch", "coverage_gap", "learning_rate",
 TRAIN_FAMILIES = ("sum", "difference", "affine", "conditional")
 DEV_FAMILIES = ("product", "xor")
 MODES = ("controlled", "adversarial", "open_ended")
-SPLITS = ("train", "development")
+TRANSFER_FAMILIES = ("quadratic", "gated_product", "bit_mix")
+PROTECTED_SPLITS = ("protected_in_domain", "protected_transfer")
+SPLITS = ("train", "development", *PROTECTED_SPLITS)
 # Actor-visible probe names are actions, not hidden truth or case identifiers.
 PROBES = ("data_audit", "tokenizer_audit", "optimizer_trace", "context_probe",
           "evaluation_audit", "checkpoint_audit", "validation_probe", "subset_probe")
@@ -43,7 +45,9 @@ class Scenario:
     width: int
     vocab: int
     def __post_init__(self):
-        if self.family not in (TRAIN_FAMILIES if self.split=="train" else DEV_FAMILIES) or self.split not in SPLITS:
+        families={"train":TRAIN_FAMILIES,"development":DEV_FAMILIES,
+                  "protected_in_domain":TRAIN_FAMILIES,"protected_transfer":TRANSFER_FAMILIES}
+        if self.split not in families or self.family not in families[self.split]:
             raise ValueError("invalid family-disjoint scenario partition")
         if (type(self.seed) is not int or self.seed < 0 or self.mode not in MODES
                 or tuple(sorted(set(self.faults))) != self.faults

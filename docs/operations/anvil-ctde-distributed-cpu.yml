@@ -1,3 +1,4 @@
+# Inactive scoped qualification template.
 name: Anvil FSDP2 distributed CPU qualification
 on:
   push:

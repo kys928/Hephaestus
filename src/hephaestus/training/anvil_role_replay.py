@@ -9,21 +9,31 @@ from pathlib import Path
 from random import Random
 import json
 import subprocess
+import ast
 from hephaestus.schemas.anvil_ctde import ROLES,digest
 from hephaestus.llm.role_contract import RoleTask,RoleEvidence
 
 SOURCE_COMMIT="c831bbfc0e2054d54fccd1ef374fd84722612c79"
 BUILDER_PATH="scripts/build_role_mastery_v1.py"
 BUILDER_BLOB="1bd972e187fa9d73573e5560c61eabb7fb426f8d"
+RUNNER_PATH="scripts/run_role_mastery_v1.py"
+RUNNER_BLOB="f3659cf74dec87398c550569ab50eff28c317048"
 ORIGINAL_PACK_SHA256="6f4bb3b8c8312a4189136ea961e8fa32629c02fa5459e18fa960670badb203b3"
+
+def _source(repo,path,expected):
+    raw=subprocess.check_output(["git","show",SOURCE_COMMIT+":"+path],cwd=Path(repo),timeout=30)
+    blob=sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
+    if blob!=expected:raise PermissionError("original training source identity differs")
+    return raw
+
+def _builder(repo):
+    namespace={"__name__":"anvil_frozen_training_builder"}
+    exec(compile(_source(repo,BUILDER_PATH,BUILDER_BLOB),BUILDER_PATH,"exec"),namespace)
+    return namespace
 
 def original_train_cases(repo,role):
     if role not in ROLES:raise ValueError("unknown original role")
-    raw=subprocess.check_output(["git","show",SOURCE_COMMIT+":"+BUILDER_PATH],cwd=Path(repo),timeout=30)
-    blob=sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
-    if blob!=BUILDER_BLOB:raise PermissionError("original training builder identity differs")
-    namespace={"__name__":"anvil_frozen_training_builder"}
-    exec(compile(raw,BUILDER_PATH,"exec"),namespace)
+    namespace=_builder(repo)
     fam=namespace["FAMILIES"][role]
     n=namespace["SPLIT_COUNTS"][role]["train"]
     rows=[]
@@ -53,12 +63,19 @@ class OriginalRoleReplay:
         self.rows=[]
         profile=contract.profile(role)
         case_ids=[]
+        builder=_builder(repo)
+        # Execute only the exact pinned original role_prompt function, not the
+        # historical runner entry point or its evaluation/training routines.
+        tree=ast.parse(_source(repo,RUNNER_PATH,RUNNER_BLOB),filename=RUNNER_PATH)
+        selected=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=="role_prompt"]
+        if len(selected)!=1:raise ValueError("original prompt source differs")
+        from typing import Any
+        namespace={"Any":Any}
+        exec(compile(ast.Module(body=selected,type_ignores=[]),RUNNER_PATH,"exec"),namespace)
+        pack={"role_rules":builder["ROLE_RULES"],"contract_vocabulary":builder["VOCAB"],
+              "response_schema":{"required_exact_keys":["decision","action","primary_variable","confidence","evidence_refs","uncertainties","rationale"]}}
         for case,target in original_train_cases(repo,role):
-            # The frozen RoleMasteryContract reproduces the original role
-            # prompt and vocabulary; original assistant boundary below.
-            task=RoleTask(role,case["situation"],tuple(RoleEvidence(x["ref"],x["fact"]) for x in case["evidence"]),
-                          "replay","replay","role_mastery_replay")
-            user=contract.prompt(task)
+            user=namespace["role_prompt"](pack,case)
             answer=json.dumps(target,ensure_ascii=False,separators=(",",":"))
             p=_template_ids(tokenizer,profile,[{"role":"user","content":user}],True)
             f=_template_ids(tokenizer,profile,[{"role":"user","content":user},{"role":"assistant","content":answer}],False)
@@ -71,7 +88,8 @@ class OriginalRoleReplay:
             case_ids.append(case["case_id"])
         self.members={digest(row) for row in self.rows}
         self.manifest={"schema":"anvil.original-role-replay.v1","role":role,
-                       "source_commit":SOURCE_COMMIT,"builder_blob":BUILDER_BLOB,
+                       "source_commit":SOURCE_COMMIT,"builder_blob":BUILDER_BLOB,"runner_blob":RUNNER_BLOB,
+                       "prompt_recipe":"original-role-prompt-and-assistant-boundary",
                        "original_full_pack_sha256":ORIGINAL_PACK_SHA256,
                        "original_full_pack_recomputed":False,"split":"train","case_ids":case_ids,
                        "row_refs":[digest(row) for row in self.rows]}

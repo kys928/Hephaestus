@@ -1,3 +1,4 @@
+# Inactive scoped qualification template.
 name: CTDE read-only authenticated provider preflight
 on:
   push:
