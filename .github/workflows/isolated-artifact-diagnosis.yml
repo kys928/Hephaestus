@@ -1,0 +1,72 @@
+name: Read-only artifact failure diagnosis
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/isolated-artifact-diagnosis.yml']
+permissions: {contents: read}
+jobs:
+  diagnostic:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HUGGINGFACE_HUB_TOKEN }}
+      RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+      RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      RUNPOD_S3_ENDPOINT_URL: ${{ vars.RUNPOD_S3_ENDPOINT_URL }}
+      RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+      RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+    steps:
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: python -m pip install -q boto3==1.35.99 huggingface-hub==0.24.7 sentencepiece==0.2.0
+      - name: Exercise exact metadata and original tokenizer path without GPU
+        run: |
+          python -u - <<'PY'
+          import os,sys,json,hashlib,tarfile,io,traceback,tempfile
+          from pathlib import Path
+          import boto3
+          from botocore.config import Config
+          from huggingface_hub import HfApi,hf_hub_download,hf_hub_url,get_hf_file_metadata
+          phase="initialize"
+          try:
+              root=Path(tempfile.mkdtemp(prefix="isolated-probe-",dir="/tmp"))
+              token=os.environ["HF_TOKEN"]
+              repo="nvidia/personaplex-7b-v1"
+              rev="fdaf4090a61cb315c138a1faee287ffd6c716309"
+              print("PYTHON_VERSION="+sys.version.split()[0])
+              phase="model_info"
+              info=HfApi(token=token).model_info(repo,revision=rev,files_metadata=True)
+              print("MODEL_INFO_REVISION_VERIFIED="+str(info.sha==rev))
+              phase="lfs_metadata"
+              expected={x.rfilename:x.lfs.sha256 for x in info.siblings if x.lfs is not None}
+              print("LFS_METADATA_PRESENT="+str(all(x in expected for x in ("model.safetensors","tokenizer_spm_32k_3.model","tokenizer-e351c8d8-checkpoint125.safetensors"))))
+              phase="download_tokenizer"
+              path=hf_hub_download(repo,"tokenizer_spm_32k_3.model",revision=rev,token=token,cache_dir=str(root/"hf"))
+              with open(path,"rb") as f: sha=hashlib.file_digest(f,"sha256").hexdigest()
+              print("TOKENIZER_DIGEST_MATCH="+str(expected.get("tokenizer_spm_32k_3.model")==sha))
+              phase="private_scheduler"
+              s3=boto3.client("s3",endpoint_url=os.environ["RUNPOD_S3_ENDPOINT_URL"],aws_access_key_id=os.environ["RUNPOD_S3_ACCESS_KEY_ID"],aws_secret_access_key=os.environ["RUNPOD_S3_SECRET_ACCESS_KEY"],region_name=os.environ["RUNPOD_DATACENTER_ID"].lower(),config=Config(signature_version="s3v4",s3={"addressing_style":"path"}))
+              with s3.get_object(Bucket=os.environ["RUNPOD_NETWORK_VOLUME_ID"],Key="isolated-validation/20261202-4ed7a18c/payload.tar.gz")["Body"] as f: raw=f.read(20001)
+              assert len(raw)==15532 and hashlib.sha256(raw).hexdigest()=="03b59f3e1d4204c8ab44258e8fa12b4b828dbd73d00169159bfdc60c7756549b"
+              with tarfile.open(fileobj=io.BytesIO(raw),mode="r:gz") as t:
+                  p=root/"scheduler.py";p.write_bytes(t.extractfile("Development/duplex/scheduler.py").read())
+              sys.path.insert(0,str(root))
+              from scheduler import load_tokenizer
+              phase="load_tokenizer"
+              tok=load_tokenizer(path)
+              print("ORIGINAL_TOKENIZER_LOADED="+str(tok.get_piece_size()==32000))
+              print("CPU_ARTIFACT_PROBE=passed")
+          except Exception as e:
+              print("CPU_ARTIFACT_PROBE=failed")
+              print("FAILED_PHASE="+phase)
+              print("FAILURE_TYPE="+type(e).__name__)
+              # Only module basenames and line numbers. No source lines, paths, URLs,
+              # credentials or private model-data content in public logs.
+              print("SAFE_TRACE="+json.dumps([{"file":Path(f.filename).name,"line":f.lineno,"function":f.name} for f in traceback.extract_tb(e.__traceback__)]))
+              if type(e) is ValueError:
+                  m=str(e)
+                  if all(x not in m for x in (token,"http","/","hf_","eyJ")) and len(m)<200:
+                      print("VALUE_ERROR_SAFE_MESSAGE="+m)
+              raise SystemExit(1)
+          PY
