@@ -1,0 +1,54 @@
+name: Read-only private review evidence handoff
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/isolated-private-review-readback.yml']
+permissions: {contents: read}
+jobs:
+  readback:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+      RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      RUNPOD_S3_ENDPOINT_URL: ${{ vars.RUNPOD_S3_ENDPOINT_URL }}
+      RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+      RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+    steps:
+      - name: Read exact completed-run evidence and encrypt for authorized reviewer
+        run: |
+          python -m pip install -q boto3==1.35.99 cryptography==44.0.3
+          python - <<'PY'
+          import os,json,base64,hashlib,zlib
+          import boto3
+          from botocore.config import Config
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          try:
+              s3=boto3.client("s3",endpoint_url=os.environ["RUNPOD_S3_ENDPOINT_URL"],
+                  aws_access_key_id=os.environ["RUNPOD_S3_ACCESS_KEY_ID"],
+                  aws_secret_access_key=os.environ["RUNPOD_S3_SECRET_ACCESS_KEY"],
+                  region_name=os.environ["RUNPOD_DATACENTER_ID"].lower(),
+                  config=Config(signature_version="s3v4",s3={"addressing_style":"path"},connect_timeout=15,read_timeout=30))
+              prefix="isolated-validation/20261202-4ed7a18c/run-47067594105-1/"
+              records={}
+              for name in ("controller-receipt.json","receipt.json","phase-trace.json","done.json","controller-finished.json"):
+                  r=s3.get_object(Bucket=os.environ["RUNPOD_NETWORK_VOLUME_ID"],Key=prefix+name)
+                  if r["ContentLength"]>1_000_000:raise ValueError("receipt exceeds bound")
+                  with r["Body"] as f:raw=f.read()
+                  json.loads(raw)
+                  records[name]={"sha256":hashlib.sha256(raw).hexdigest(),"raw_b64":base64.b64encode(raw).decode()}
+              pub=serialization.load_pem_public_key(("-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA6DUB8KFOKMWpOPuATHm3\nkola3+bbKrv0oINpqNjP33xPqqw2CU9yF4q9JL3tclQb2rj13cG136AmO9RKexgz\ny8Ir/bEom/9757Ho4hUMQ01XBsR3MEus9To0c6GYK5QfQxe8C0FWcrDeCLn/TtGU\n66nCny8kGrTuqo2kZLxH1vXZ9E0vN++Zl+coyhlwp00PmWSy5LGNCA2HT8lu/ySN\n6t5FBroEe4No/4J7ubFsp6jRWu2k3l8WTD7P6qbB5858klU9A9TT/kzwBm7Cau9N\nd72S/JvmQMcg8/CPl0V2CeiRjeVTyFduXnI8VLc1xZo+9hqPLGWEsi+cLoS6wCoU\nyJBKPcoErUOjQZGkGPclJ7czJ787vnO7XrL0Tbv/fq8i+hp5p/wJMmYOBIuDhIPq\nMSwNMkiOSh6xjgN/+35QMeQAI9tK01aXAFwsOZHbpyskWNPhbwsQNn5ffOJuMFdm\nCudiyJgg7ck9sQx+AYg5EU9/ZKqM+/WpyDp+U0GzvB6vAgMBAAE=\n-----END PUBLIC KEY-----\n").encode())
+              aes=AESGCM.generate_key(bit_length=256)
+              nonce=os.urandom(12)
+              wrap=pub.encrypt(aes,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+              enc=AESGCM(aes).encrypt(nonce,zlib.compress(json.dumps(records,separators=(",",":")).encode(),9),None)
+              b64=lambda a:base64.b64encode(a).decode()
+              print("SEALED_GPU_EVIDENCE="+json.dumps({"wrapped_key":b64(wrap),"nonce":b64(nonce),"ciphertext":b64(enc)},separators=(",",":")))
+              print("READ_ONLY_RECEIPTS_RETRIEVED="+str(len(records)))
+          except Exception as e:
+              print("RECEIPT_READ_FAILURE="+type(e).__name__)
+              raise SystemExit(1)
+          PY
