@@ -1,0 +1,230 @@
+name: EXP-006/007 pretrained GPU scaling — prepaid adaptive limit
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/exp006007-prepaid-native.yml']
+permissions: {contents: read}
+concurrency:
+  group: exp006007-native-20261204
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [controller, watchdog]
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+      RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      RUNPOD_S3_ENDPOINT_URL: ${{ vars.RUNPOD_S3_ENDPOINT_URL }}
+      RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+      RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+      RUNPOD_API_BASE_URL: https://api.runpod.io/v2
+      HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HUGGINGFACE_HUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install existing provider client
+        run: python -m pip install -q -e '.[s3]' huggingface-hub==0.24.7
+      - name: Isolated prepaid execution and independent watchdog
+        shell: bash
+        env:
+          VALIDATION_ROLE: ${{ matrix.role }}
+        run: |
+          cat > "$RUNNER_TEMP/isolated-controller.py" <<'PY'
+          import os,sys,json,time,hashlib,base64,shlex,tempfile
+          from urllib.parse import quote
+          from pathlib import Path
+          from decimal import Decimal
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          from hephaestus.providers.runpod.execution import RunPodExecutionAdapter
+          from hephaestus.providers.runpod.config import RunPodConfig
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from hephaestus.policy.storage_admission import admit_storage
+          from huggingface_hub import hf_hub_url, get_hf_file_metadata
+          
+          cfg=RunPodConfig.from_env()
+          tag=os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
+          prefix="isolated-validation/20261204-exp006007-1ef2401a"
+          result=prefix+"/run-"+tag
+          name="exp006007-native-"+tag
+          state=Path(tempfile.mkdtemp(prefix="isolated-provider-"+sys.argv[1]+"-",dir="/tmp"))
+          admit_storage(state/"runpod-operations.sqlite3")
+          print("LOCAL_CONTROLLER_STORAGE_ADMITTED=true",flush=True)
+          adapter=RunPodExecutionAdapter(cfg,EnvironmentSecretsProvider(),state_root=state)
+          s3=boto3.client("s3",endpoint_url=os.environ["RUNPOD_S3_ENDPOINT_URL"],
+              aws_access_key_id=os.environ["RUNPOD_S3_ACCESS_KEY_ID"],aws_secret_access_key=os.environ["RUNPOD_S3_SECRET_ACCESS_KEY"],
+              region_name=cfg.datacenter_id.lower(),config=Config(signature_version="s3v4",s3={"addressing_style":"path"}))
+          bucket=cfg.network_volume_id
+          def read(key,limit=1_000_000):
+              try:
+                  r=s3.get_object(Bucket=bucket,Key=key)
+              except ClientError as e:
+                  if str(e.response["Error"]["Code"]) in ("404","NoSuchKey","NotFound"):return None
+                  raise
+              if r["ContentLength"]>limit: raise ValueError("unexpected evidence size")
+              with r["Body"] as f:return f.read()
+          def write(key,x):
+              s3.put_object(Bucket=bucket,Key=key,Body=json.dumps(x,separators=(",",":")).encode())
+          def exact_pods():
+              return [p for p in adapter.list_pods() if str(p.get("name","")).startswith(name+"-")]
+          def cleanup():
+              for retry in range(4):
+                  try:
+                      matches=exact_pods()
+                      for pod in matches:
+                          adapter.delete_pod(pod["id"])
+                      if not exact_pods():return True
+                  except Exception:
+                      pass
+                  time.sleep(10)
+              return False
+          def report_status(r):
+              # Private numerical evidence stays on the network volume. Only publish
+              # non-sensitive execution statuses in the public Actions log.
+              w=r.get("worker_receipt") or {}
+              print("ACTUAL_CHECKPOINT_STRICT_LOADED="+str(bool(w.get("full_checkpoint_strict_loaded"))).lower(),flush=True)
+              print("WORKER_STATUS="+str(w.get("status","no_worker_receipt")),flush=True)
+              print("SCALING_CELLS_PASSED="+str(sum(c.get("status")=="passed" for c in w.get("stages",[]))),flush=True)
+              print("SCALING_UPDATES_COMPLETED="+str(sum(len(c.get("updates",[])) for c in w.get("stages",[]))),flush=True)
+              print("SCALING_FINAL_BASE_INVARIANCE="+str(bool(w.get("final_base_unchanged"))).lower(),flush=True)
+              if w.get("failure_type"):
+                  print("WORKER_FAILURE_TYPE="+str(w["failure_type"]),flush=True)
+              if r.get("worker_exit"):
+                  print("WORKER_EXIT_CODE="+str(r["worker_exit"].get("exit_code")),flush=True)
+              print("PRIVATE_RECEIPT_PERSISTED=true",flush=True)
+          
+          if sys.argv[1]=="watchdog":
+              deadline=time.monotonic()+96*60
+              while time.monotonic()<deadline:
+                  try:
+                      if read(result+"/controller-finished.json") is not None and not exact_pods():
+                          print("WATCHDOG_CONFIRMED_ABSENT=true",flush=True);sys.exit(0)
+                      plan=read(result+"/prepaid-plan.json")
+                      if plan is not None:
+                          p=json.loads(plan)
+                          if p["run_tag"]!=tag or not 15<=p["runtime_minutes"]<=90:
+                              raise ValueError("invalid bounded allocation plan")
+                          if time.time()>=p["watchdog_deadline_epoch"]:break
+                  except Exception:
+                      pass
+                  time.sleep(10)
+              ok=cleanup()
+              print("WATCHDOG_CONFIRMED_ABSENT="+str(ok).lower(),flush=True)
+              sys.exit(0 if ok else 1)
+          
+          receipt={"run_tag":tag,"pretrained_checkpoint":True,"allocation_attempted":False,"gpu_created":False,"max_runtime_minutes":90,"max_hourly_quote_usd":5.0}
+          start=time.monotonic()
+          failed=True
+          try:
+              raw=read(prefix+"/payload.tar.gz",limit=100000)
+              if raw is None or len(raw)!=37631 or hashlib.sha256(raw).hexdigest()!="b03cb1fc2eb65e9d388aaaf43f68a775930d6e6e7e914ab9d15482dddbcfa1e7":
+                  raise RuntimeError("private payload missing or hash mismatch")
+              if read(result+"/controller-finished.json") is not None or exact_pods():
+                  raise RuntimeError("duplicate or already completed operation")
+              print("PRIVATE_PAYLOAD_REVERIFIED=true",flush=True)
+              token=os.environ.get("HF_TOKEN","")
+              if not token:
+                  raise RuntimeError("model access credential unavailable")
+              meta=get_hf_file_metadata(hf_hub_url("nvidia/personaplex-7b-v1","model.safetensors",revision="fdaf4090a61cb315c138a1faee287ffd6c716309"),token=token)
+              if meta.commit_hash!="fdaf4090a61cb315c138a1faee287ffd6c716309" or meta.size!=16742874000:
+                  raise RuntimeError("checkpoint metadata mismatch")
+              print("GATED_CHECKPOINT_ACCESS_REVERIFIED=true",flush=True)
+              pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+              account=pricing.account()
+              allowed=["NVIDIA RTX PRO 6000 Blackwell Server Edition","NVIDIA RTX PRO 6000 Blackwell Workstation Edition","NVIDIA H100 80GB HBM3","NVIDIA H100 PCIe","NVIDIA H100 NVL","NVIDIA A100-SXM4-80GB","NVIDIA A100 80GB PCIe","NVIDIA H200","NVIDIA H200 NVL"]
+              quotes={}
+              for gpu in allowed:
+                  try:
+                      q=pricing.quote_gpu(gpu_id=gpu,datacenter_id=cfg.datacenter_id)
+                      if q.gpu_memory_gb>=80 and q.price_usd_per_hour<=Decimal("5.00"):quotes[gpu]=q
+                  except Exception:continue
+              if not quotes:raise RuntimeError("no eligible priced GPU")
+              status,dc=adapter._request("GET","catalog/datacenters/"+quote(cfg.datacenter_id,safe="")+"?include=GPU_AVAILABILITY")
+              if status!=200 or not isinstance(dc,dict) or dc.get("id")!=cfg.datacenter_id:
+                  raise RuntimeError("placement catalog unavailable")
+              availability={x.get("id"):x.get("availability") for x in dc.get("gpuAvailability",[]) if x.get("availability") in ("LOW","MEDIUM","HIGH")}
+              eligible=[g for g in allowed if g in quotes and g in availability]
+              print("ELIGIBLE_LOCAL_GPU_COUNT="+str(len(eligible)),flush=True)
+              if not eligible:
+                  raise RuntimeError("no eligible GPU in volume datacenter")
+              candidates=[]
+              for g in eligible:
+                  q=quotes[g]
+                  rate=account.already_spending_usd_per_hour+q.price_usd_per_hour+Decimal(".25")
+                  for minutes in (90,60,45,30,20,15):
+                      required=rate*Decimal(minutes+9)/Decimal(60)+Decimal(".5")
+                      if account.credit_balance_usd>=required:
+                          candidates.append((minutes,-eligible.index(g),g))
+                          break
+              if not candidates:
+                  raise RuntimeError("insufficient bounded prepaid balance")
+              runtime,_,gpu=max(candidates)
+              quote=quotes[gpu]
+              # A common absolute deadline, persisted before allocating, governs both jobs.
+              started_epoch=time.time()
+              plan={"run_tag":tag,"runtime_minutes":runtime,"controller_deadline_epoch":started_epoch+runtime*60,"watchdog_deadline_epoch":started_epoch+(runtime+6)*60}
+              write(result+"/prepaid-plan.json",plan)
+              receipt.update(quoted_gpu=gpu,quoted_usd_per_hour=float(quote.price_usd_per_hour),quoted_vram_gb=quote.gpu_memory_gb,max_runtime_minutes=runtime)
+              print("ELIGIBLE_GPU="+gpu+" HOURLY_QUOTE="+str(quote.price_usd_per_hour),flush=True)
+              print("PREPAID_RUNTIME_MINUTES="+str(runtime),flush=True)
+              receipt["allocation_attempted"]=True
+              cmd=["bash","-lc","timeout --signal=TERM --kill-after=20s "+str(runtime-5)+"m bash -lc "+shlex.quote("set -euo pipefail\numask 077\nroot=\"/workspace/isolated-validation/20261204-exp006007-1ef2401a/run-$VALIDATION_RUN\"\nmkdir -p \"$root\"\nscratch=\"$(mktemp -d /tmp/pretrained-validation.XXXXXX)\"\nfinish() {\n  rc=$?\n  printf '{\"exit_code\":%d}\\n' \"$rc\" > \"$root/done.tmp\"\n  mv \"$root/done.tmp\" \"$root/done.json\"\n  rm -rf \"$scratch\"\n}\ntrap finish EXIT\nexport HF_HOME=\"$scratch/hf-home\" XDG_CACHE_HOME=\"$scratch/cache\" PYTHONDONTWRITEBYTECODE=1 HF_HUB_DISABLE_TELEMETRY=1 HF_HUB_ENABLE_HF_TRANSFER=0 HF_HUB_DISABLE_XET=1\ncd \"$scratch\"\necho \"b03cb1fc2eb65e9d388aaaf43f68a775930d6e6e7e914ab9d15482dddbcfa1e7  /workspace/isolated-validation/20261204-exp006007-1ef2401a/payload.tar.gz\" | sha256sum -c\ntar -xzf /workspace/isolated-validation/20261204-exp006007-1ef2401a/payload.tar.gz\ngit clone --filter=blob:none https://github.com/NVIDIA/personaplex.git source\ngit -C source checkout --detach 5eaf65760b25b076478166b62a7b84c44bb81124\npython -m pip install --disable-pip-version-check --quiet 'numpy==1.26.4' 'safetensors==0.4.5' 'huggingface-hub==0.24.7' 'sentencepiece==0.2.0' 'einops==0.7.0' 'sphn>=0.1.4,<0.2' 'sounddevice==0.5.0' 'aiohttp>=3.10.5,<3.11' 'soundfile==0.12.1' 'scipy==1.14.1' 'requests==2.32.3' 'openai-whisper==20250625'\ncat > \"$scratch/Development/trace_driver.py\" <<'PY'\nimport os,sys,json,runpy,re\nfrom pathlib import Path\ntrace_path=Path(sys.argv.pop(1))\nevents=[]\ntargets={\"exp006007.py\",\"gpu_preflight.py\",\"scheduler.py\",\"trainer.py\"}\ndef local(frame,event,arg):\n    if event==\"exception\":\n        cls,exc,tb=arg\n        if cls not in (StopIteration,GeneratorExit,SystemExit):\n            msg=str(exc)\n            for k,v in os.environ.items():\n                if len(v)>5 and any(w in k.upper() for w in (\"TOKEN\",\"SECRET\",\"KEY\",\"PASSWORD\")):msg=msg.replace(v,\"[redacted]\")\n            msg=re.sub(r\"https?://\\S+\",\"[url]\",msg)\n            msg=re.sub(r\"hf_[A-Za-z0-9]+\",\"[redacted]\",msg)\n            events.append({\"file\":Path(frame.f_code.co_filename).name,\"function\":frame.f_code.co_name,\"line\":frame.f_lineno,\"type\":cls.__name__,\"message\":msg[:500]})\n            if len(events)>100:events.pop(0)\n            tmp=trace_path.with_suffix(\".tmp\")\n            tmp.write_text(json.dumps(events[-20:],indent=2))\n            tmp.replace(trace_path)\n    return local\ndef global_trace(frame,event,arg):\n    if event==\"call\" and Path(frame.f_code.co_filename).name in targets:return local\n    return None\nsys.settrace(global_trace)\ntry:\n    runpy.run_module(\"duplex.exp006007\",run_name=\"__main__\")\nfinally:\n    sys.settrace(None)\nPY\ncd \"$scratch/Development\"\npython -u trace_driver.py \"$root/phase-trace.json\" --source \"$scratch/source\" --scratch \"$scratch/work\" --receipt \"$root/receipt.json\"\n")]
+              pod=adapter.create_bounded_gpu_pod(name=name,image_name="runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",
+                  gpu_type_ids=[gpu],docker_start_cmd=cmd,env={"VALIDATION_RUN":tag,"HF_TOKEN":token},
+                  container_disk_in_gb=120,operation_id=name)
+              receipt["gpu_created"]=True
+              print("NEW_ISOLATED_GPU_ALLOCATED=true",flush=True)
+              deadline=time.monotonic()+max(0,plan["controller_deadline_epoch"]-time.time())
+              last_progress=None
+              while time.monotonic()<deadline:
+                  try:
+                      progress=read(result+"/receipt.json")
+                      if progress is not None:
+                          p=json.loads(progress)
+                          milestone=(bool(p.get("gpu")),bool(p.get("tokenizer_sha256")),bool(p.get("artifact_sha256")),bool(p.get("full_checkpoint_strict_loaded")),sum(len(c.get("updates",[])) for c in p.get("stages",[])),p.get("status"))
+                          if milestone!=last_progress:
+                              print("GPU_WORKER_PROGRESS="+json.dumps({"cuda_detected":milestone[0],"tokenizer_verified":milestone[1],"artifacts_verified":milestone[2],"checkpoint_loaded":milestone[3],"completed_updates":milestone[4],"status":milestone[5]}),flush=True)
+                              last_progress=milestone
+                  except Exception:
+                      pass
+                  raw_done=read(result+"/done.json")
+                  if raw_done is not None:
+                      receipt["worker_exit"]=json.loads(raw_done)
+                      failed=receipt["worker_exit"].get("exit_code")!=0
+                      break
+                  time.sleep(10)
+              else:
+                  receipt["worker_timeout"]=True
+          except Exception as e:
+              receipt["controller_failure_type"]=type(e).__name__
+              # Only controlled error reasons, never provider response or credentials.
+              if type(e) is RuntimeError and str(e) in ("private payload missing or hash mismatch","duplicate or already completed operation","no eligible priced GPU","insufficient bounded prepaid balance","model access credential unavailable","checkpoint metadata mismatch","placement catalog unavailable","no eligible GPU in volume datacenter"):
+                  receipt["controller_failure_reason"]=str(e)
+                  print("CONTROLLED_FAILURE_REASON="+str(e),flush=True)
+              print("CONTROLLER_FAILURE="+type(e).__name__,flush=True)
+          finally:
+              receipt["cleanup_verified"]=cleanup()
+              receipt["controller_elapsed_seconds"]=time.monotonic()-start
+              try:
+                  val=read(result+"/receipt.json")
+                  if val is not None:receipt["worker_receipt"]=json.loads(val)
+                  trace=read(result+"/phase-trace.json")
+                  if trace is not None:
+                      receipt["worker_phase_trace"]=json.loads(trace)
+                      for e in receipt["worker_phase_trace"][-4:]:
+                          print("WORKER_PHASE_TRACE="+json.dumps({k:e[k] for k in ("file","function","line","type")}),flush=True)
+              except Exception as e:receipt["evidence_read_error"]=type(e).__name__
+              print("NEW_GPU_TERMINATED_AND_ABSENT="+str(receipt["cleanup_verified"]).lower(),flush=True)
+              write(result+"/controller-receipt.json",receipt)
+              write(result+"/controller-finished.json",{"cleanup_verified":receipt["cleanup_verified"]})
+              report_status(receipt)
+          sys.exit(1 if failed or not receipt["cleanup_verified"] else 0)
+          PY
+          python -u "$RUNNER_TEMP/isolated-controller.py" "$VALIDATION_ROLE"
