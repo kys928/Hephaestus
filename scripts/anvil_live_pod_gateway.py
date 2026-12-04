@@ -399,7 +399,8 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
         if name == "qualify":
             if ctde:
                 try:
-                    out=run([sys.executable,"-u","-m","torch.distributed.run","--standalone","--nproc-per-node=2",
+                    out=run([sys.executable,"-u","-m","torch.distributed.run","--nnodes=1","--node-rank=0","--rdzv-backend=static",
+                        "--master-addr=127.0.0.1","--master-port=29500","--nproc-per-node=2","--max-restarts=0",
                         "scripts/anvil_ctde_gpu_worker.py"],maximum_seconds=2700,step="cuda_qualification")
                 except WorkerStepFailure as exc:
                     progress=Path("/tmp/ctde-gpu-qualification/progress.json")

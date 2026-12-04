@@ -2,7 +2,10 @@ name: Anvil CTDE pinned image and grammar overlay qualification
 on:
   push:
     branches: [feature/anvil-integration]
-    paths: [.github/workflows/anvil-ctde-overlay-cpu.yml]
+    paths:
+      - .github/workflows/anvil-ctde-overlay-cpu.yml
+      - scripts/anvil_ctde_build_overlay.py
+      - scripts/anvil_live_pod_gateway.py
 permissions:
   contents: read
 jobs:
