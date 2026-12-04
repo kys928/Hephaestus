@@ -42,6 +42,12 @@ def run(plan,expected_ref,root):
     if (torch.__version__!="2.8.0+cu128" or torch.version.cuda!="12.8"
             or torch.cuda.device_count()!=1 or not torch.cuda.is_bf16_supported()):
         raise RuntimeError("pinned single CUDA environment differs")
+    # Host RAM is required for FP32 CPU AdamW moments and model loading.
+    meminfo=Path("/proc/meminfo").read_text().splitlines()
+    host_bytes=int(next(x.split()[1] for x in meminfo if x.startswith("MemTotal:")))*1024
+    cgroup=Path("/sys/fs/cgroup/memory.max")
+    if cgroup.is_file() and cgroup.read_text().strip()!="max":host_bytes=min(host_bytes,int(cgroup.read_text().strip()))
+    if host_bytes<128*1024**3:raise RuntimeError("insufficient host RAM for offloaded optimizer")
     prop=torch.cuda.get_device_properties(0)
     if (plan["sku"]!=SKU or prop.name not in (SKU,"NVIDIA RTX PRO 6000 Blackwell Server Edition")
             or prop.total_memory<90*1024**3 or (prop.major,prop.minor)!=(12,0)):
@@ -76,7 +82,7 @@ def run(plan,expected_ref,root):
         raise RuntimeError("local scratch insufficient for staging plus checkpoint")
     export_scope=plan["export"]
     maximum_bytes=export_scope["maximum_bytes"]
-    if (type(maximum_bytes) is not int or maximum_bytes<checkpoint_budget(manifest,1)-20_000_000_000
+    if (type(maximum_bytes) is not int or not 347_000_000_000<=maximum_bytes<=400_000_000_000
             or export_scope.get("storage_cost_approved") is not True):
         raise PermissionError("durable byte and storage-cost approval required")
     if not re.fullmatch(r"[a-f0-9]{64}",export_scope["run_id"]):
