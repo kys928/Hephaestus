@@ -14,7 +14,31 @@ from anvil_ctde_sequential_evidence import RETENTION
 assert RETENTION["retain_weights"] is False and RETENTION["retain_optimizer"] is False
 
 ROOT=Path(__file__).resolve().parents[1]
+def check_placement():
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from anvil_ctde_sequential_control import placement
+    from hephaestus.providers.runpod.anvil_ctde_sequential_lease import GPU_SKU
+    from hephaestus.providers.runpod.anvil_live_lease import GLOBAL
+    class Pricing:
+        def _request(self,url,method,body):
+            if "/global-volumes/" in url:return {"id":GLOBAL}
+            if url.endswith("/datacenters"):
+                return [{"id":x} for x in ("US-NC-2","US-NC-3","EU-SE-1","US-PA-1")]
+            region=url.split("/datacenters/")[1].split("?")[0]
+            stock={"US-NC-2":"NONE","US-NC-3":"LOW","EU-SE-1":"HIGH","US-PA-1":"MEDIUM"}[region]
+            return {"id":region,"gpuAvailability":[{"id":GPU_SKU,"availability":stock}]}
+        def quote_gpu(self,*,gpu_id,datacenter_id,cloud):
+            assert gpu_id==GPU_SKU and cloud=="SECURE"
+            return SimpleNamespace(gpu_memory_gb=96,price_usd_per_hour=Decimal("3.00" if datacenter_id=="EU-SE-1" else "2.69"))
+        def account(self):
+            return SimpleNamespace(autopay_enabled=False,credit_balance_usd=Decimal("6.0"),
+                                   already_spending_usd_per_hour=Decimal(".07"))
+    assert placement(Pricing())["region"]=="US-PA-1"
+    print("CTDE_REGION_POLICY_TEST=passed",flush=True)
+
 def main():
+    check_placement()
     report=inspect(Path(sys.argv[1]))
     assert torch.__version__=="2.8.0+cu128" and torch.version.cuda=="12.8"
     assert not torch.cuda.is_available()
