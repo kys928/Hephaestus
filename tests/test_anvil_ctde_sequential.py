@@ -4,6 +4,11 @@ The actions are scripted to isolate the execution change; no real specialist or
 CUDA qualification is claimed by this fixture.
 """
 import pytest
+
+# Research dependencies are optional in core CI; check before importing Anvil.
+pytest.importorskip("numpy")
+torch=pytest.importorskip("torch")
+
 from dataclasses import replace
 from hephaestus.schemas.anvil_ctde import ROLES,PolicyIdentity
 from hephaestus.research.anvil_curriculum import AdaptiveCurriculum,PartnerPopulation
@@ -18,7 +23,6 @@ from hephaestus.storage.sqlite import SQLiteStateRepository
 from hephaestus.control.anvil_cooperative import CooperativeEpisode
 from hephaestus.training.anvil_sandbox import NeuralSandbox
 from test_anvil_ctde import ScriptedActor,spec
-torch=pytest.importorskip("torch")
 
 class TinyModel(torch.nn.Linear):
     def save_pretrained(self,path,safe_serialization=True):
