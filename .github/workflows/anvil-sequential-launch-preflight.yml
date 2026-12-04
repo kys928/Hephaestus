@@ -1,5 +1,5 @@
 # Scoped, read-only preflight; no provider allocations.
-name: Anvil sequential launch storage preflight
+name: Anvil sequential regional inventory
 on:
   push:
     branches: [feature/anvil-integration]
@@ -20,4 +20,6 @@ jobs:
       - name: Authenticated storage and GPU catalog readback
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
-        run: python scripts/anvil_ctde_sequential_launch_preflight.py
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: python scripts/anvil_ctde_sequential_regional_inventory.py
