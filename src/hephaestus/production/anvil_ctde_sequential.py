@@ -4,6 +4,7 @@ from hephaestus.schemas.anvil_ctde import ROLES,PolicyIdentity,digest
 from hephaestus.production.anvil_ctde import load_certified_actor
 from hephaestus.production.original_cuda_identity import verified_original_roles
 from hephaestus.training.anvil_ctde_checkpoint import verify_checkpoint
+from hephaestus.llm.anvil_ctde_prompt_date import freeze_sequential_template
 
 class SequentialSpecialists:
     """Caller must provide an independently verified canonical offline cache
@@ -69,6 +70,7 @@ class SequentialSpecialists:
             actor=HFCooperativeActor(model,tokenizer,identity,load_kind=profile["load_kind"])
         for name,param in actor.model.named_parameters():
             param.requires_grad_(training and "vision_tower" not in name and "multi_modal_projector" not in name)
+        freeze_sequential_template(role,actor.tokenizer)
         actor.autocast_bf16=True
         if training:
             teacher=load_certified_actor(role,**self.source,hf_cache=self.cache[role],device=self.reference_device,update_mode="frozen")

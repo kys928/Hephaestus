@@ -26,6 +26,7 @@ from hephaestus.storage.sqlite import SQLiteStateRepository
 from anvil_ctde_sequential_models import require_scratch,verify_snapshot
 from anvil_ctde_sequential_stage import stage_missing,MISSING,PRIORITY_DIR
 from anvil_ctde_sequential_evidence import evidence
+from hephaestus.llm.anvil_ctde_prompt_date import freeze_sequential_template,EVALUATOR_REPLAY_DATE
 
 ROOT=Path(__file__).resolve().parents[1]
 GLOBAL="cmw51pjsk000007l9a0mv1jga"
@@ -39,6 +40,7 @@ def admit_replay(role,snapshot,contract,expected):
     report_stage("replay_"+role+"_tokenizer")
     tok=(MistralCommonBackend.from_pretrained(snapshot) if contract.profile(role)["load_kind"]=="mistral3"
          else AutoTokenizer.from_pretrained(snapshot,local_files_only=True,trust_remote_code=False))
+    tok=freeze_sequential_template(role,tok)
     report_stage("replay_"+role+"_rows")
     replay=OriginalRoleReplay(ROOT,role,contract,tok)
     report_stage("replay_"+role+"_manifest")
@@ -121,7 +123,8 @@ def run(plan,expected_ref,root):
     replay={r:admit_replay(r,specialists.snapshots[r],contract,plan["replay_refs"][r]) for r in ROLES}
     torch.manual_seed(campaign.seed)
     torch.set_num_threads(2)
-    execution_ref=digest({k:plan[k] for k in ("schema","sku","campaign","protocol_ref","registry_ref","model_manifest_ref","train_scenarios_ref","replay_refs")})
+    execution_ref=digest({**{k:plan[k] for k in ("schema","sku","campaign","protocol_ref","registry_ref","model_manifest_ref","train_scenarios_ref","replay_refs")},
+                          "evaluator_prompt_date":EVALUATOR_REPLAY_DATE})
     runtime=SequentialRuntime(root/"weights",load_actor=specialists,execution_ref=execution_ref,
                              activation_checkpointing=True,verify_reload=True)
     journal=CooperativeJournal(SQLiteStateRepository(root/"state.sqlite"),FileSystemArtifactStore(root/"objects"))
