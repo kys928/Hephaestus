@@ -181,3 +181,25 @@ def test_interrupted_round_recovers_from_whole_population(tmp_path):
     assert_same_tree(clean.critic.optimizer.state_dict(),resumed.critic.optimizer.state_dict())
     # Completed resume is read-only with respect to the population frontier.
     assert fixture(b,sequential=True).run([spec()])==actual
+
+def test_one_round_export_and_cold_restore(tmp_path,monkeypatch):
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"))
+    from anvil_ctde_sequential_export import export_population,restore_population
+    source=tmp_path/"source";source.mkdir()
+    study=fixture(source,sequential=True,epochs=1)
+    original=study.run([spec()])
+    frontier_ref=study.frontiers.frontiers()[-1]["frontier_ref"]
+    remote=tmp_path/"remote"
+    result=export_population(root=source,journal=study.journal,frontier_ref=frontier_ref,
+                              destination=remote,maximum_bytes=64*1024**2)
+    assert result["readback_verified"]
+    restored=tmp_path/"restored"
+    receipt=restore_population(remote,result["population_export_ref"],restored)
+    assert receipt["all_five_roles_verified"]
+    resumed=fixture(restored,sequential=True,epochs=1)
+    assert resumed.run([spec()])==original
+    assert_same_tree(study.critic.model.state_dict(),resumed.critic.model.state_dict())
+    for role in ROLES:
+        ref=original[0]["roles"][role]["policy_ref"]
+        assert_same_tree(weight(source,ref),weight(restored,ref))

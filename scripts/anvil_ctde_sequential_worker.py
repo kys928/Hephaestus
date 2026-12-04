@@ -24,6 +24,8 @@ from hephaestus.state.anvil_ctde import CooperativeJournal
 from hephaestus.storage.filesystem import FileSystemArtifactStore
 from hephaestus.storage.sqlite import SQLiteStateRepository
 from anvil_ctde_sequential_models import require_scratch,verify_snapshot
+from anvil_ctde_sequential_stage import stage_missing,MISSING,PRIORITY_DIR
+from anvil_ctde_sequential_export import export_population
 
 ROOT=Path(__file__).resolve().parents[1]
 GLOBAL="cmw51pjsk000007l9a0mv1jga"
@@ -64,11 +66,39 @@ def run(plan,expected_ref,root):
     volume=GlobalVolumeConfig(GLOBAL)
     if not os.path.ismount(volume.mount_path) or root.is_relative_to(volume.mount_path):
         raise PermissionError("source mount absent or scratch overlaps source")
+    # The qualification uses the already-staged original pair on Global and
+    # downloads the three missing pinned public bases only to local scratch.
+    # No new ongoing base-cache storage cost.
+    if campaign.epochs!=1:raise PermissionError("only one round admitted by this worker export contract")
+    from shutil import disk_usage
+    from anvil_ctde_sequential_models import checkpoint_budget
+    if disk_usage(root).free<checkpoint_budget(manifest,1)+32_101_346_632:
+        raise RuntimeError("local scratch insufficient for staging plus checkpoint")
+    export_scope=plan["export"]
+    maximum_bytes=export_scope["maximum_bytes"]
+    if (type(maximum_bytes) is not int or maximum_bytes<checkpoint_budget(manifest,1)-20_000_000_000
+            or export_scope.get("storage_cost_approved") is not True):
+        raise PermissionError("durable byte and storage-cost approval required")
+    if not re.fullmatch(r"[a-f0-9]{64}",export_scope["run_id"]):
+        raise PermissionError("exact export identity required")
+    destination=volume.mount_path/"hephaestus"/"anvil"/"sequential-runs"/export_scope["run_id"]
+    if destination.exists() or destination.resolve()!=destination:
+        raise PermissionError("persistent destination is not fresh and canonical")
+    probe=destination.parent/("probe-"+export_scope["run_id"])
+    probe.parent.mkdir(parents=True,exist_ok=True)
+    with probe.open("xb") as stream:stream.write(b"anvil-ctde-storage-probe-v1")
+    if probe.read_bytes()!=b"anvil-ctde-storage-probe-v1":
+        raise RuntimeError("persistent storage write/read probe differs")
+    probe.unlink()
+    if probe.exists():raise RuntimeError("probe cleanup unverified")
+    local_cache=root/"base-cache"
+    stage=stage_missing(manifest,local_cache)
+    print("CTDE_SEQUENTIAL_STAGE="+json.dumps(stage),flush=True)
     storage=require_scratch(root,manifest,campaign.epochs)
     print("CTDE_SEQUENTIAL_STORAGE="+json.dumps(storage),flush=True)
-    roots={r:Path(p) for r,p in plan["cache_roots"].items()}
-    if set(roots)!=set(ROLES) or any(p.resolve(strict=True)!=p or not p.is_relative_to(volume.mount_path) for p in roots.values()):
-        raise PermissionError("canonical mounted cache roots required")
+    roots={r:(local_cache if r in MISSING else volume.mount_path/PRIORITY_DIR) for r in ROLES}
+    if any(p.resolve(strict=True)!=p for p in roots.values()):
+        raise PermissionError("canonical cache roots required")
     specs=[s for s in generate() if s.split=="train"]
     if digest([s.identity for s in specs])!=plan["train_scenarios_ref"]:
         raise PermissionError("training corpus differs")
@@ -87,7 +117,8 @@ def run(plan,expected_ref,root):
         print("CTDE_SEQUENTIAL_ADMITTED="+role,flush=True)
     torch.manual_seed(campaign.seed)
     torch.set_num_threads(2)
-    runtime=SequentialRuntime(root/"weights",load_actor=specialists,execution_ref=expected_ref,
+    execution_ref=digest({k:plan[k] for k in ("schema","sku","campaign","protocol_ref","registry_ref","model_manifest_ref","train_scenarios_ref","replay_refs")})
+    runtime=SequentialRuntime(root/"weights",load_actor=specialists,execution_ref=execution_ref,
                              activation_checkpointing=True,verify_reload=True)
     journal=CooperativeJournal(SQLiteStateRepository(root/"state.sqlite"),FileSystemArtifactStore(root/"objects"))
     critic=CentralCritic(len(CooperativeEpisode(NeuralSandbox(specs[0])).critic_features()))
@@ -95,6 +126,11 @@ def run(plan,expected_ref,root):
         curriculum=AdaptiveCurriculum(seed=campaign.seed),role_replay=replay,journal=journal,authorize=authorize)
     start=time.monotonic()
     results=study.run(specs)
+    # The final local frontier is not a durable result until every exact file
+    # has been written and read back and the export commitment is published.
+    export=export_population(root=root,journal=journal,
+        frontier_ref=study.frontiers.frontiers()[-1]["frontier_ref"],
+        destination=destination,maximum_bytes=maximum_bytes)
     roles={}
     for role in ROLES:
         row=results[-1]["roles"][role]
@@ -106,7 +142,7 @@ def run(plan,expected_ref,root):
     return {"schema":"anvil.ctde-sequential-real-result.v1","plan_ref":expected_ref,
             "seed":campaign.seed,"gpu":prop.name,"vram_bytes":prop.total_memory,"pod_id":plan["pod_id"],
             "rounds":len(results),"roles":roles,"result_refs":[r["result_ref"] for r in results],
-            "elapsed_seconds":time.monotonic()-start,"production_promotion_authorized":False}
+            "elapsed_seconds":time.monotonic()-start,"population_export":export,"production_promotion_authorized":False}
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()

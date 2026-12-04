@@ -100,3 +100,32 @@ def export_population(*,root,journal,frontier_ref,destination,maximum_bytes):
         if verify_export(destination,ref)!=doc:raise ValueError("export verification failed")
         return {"population_export_ref":ref,"total_bytes":total,"readback_verified":True,
                 "destination":str(destination),"frontier_ref":frontier_ref}
+
+def restore_population(source,expected_ref,destination):
+    """Cold copy from immutable export into a new private POSIX work directory."""
+    source=Path(source).resolve(strict=True)
+    destination=Path(destination)
+    if destination.resolve()!=destination or destination.exists() or destination.is_relative_to(source) or source.is_relative_to(destination):
+        raise PermissionError("fresh isolated restore destination required")
+    doc=verify_export(source,expected_ref)
+    destination.mkdir(parents=True,mode=0o700,exist_ok=False)
+    for name,item in sorted(doc["files"].items()):
+        path=safe_relative(name)
+        target=destination/("state.sqlite" if name=="export-state.sqlite" else path)
+        copy_verified(source/path,target,item)
+    from hephaestus.storage.sqlite import SQLiteStateRepository
+    from hephaestus.storage.filesystem import FileSystemArtifactStore
+    from hephaestus.state.anvil_ctde import CooperativeJournal
+    from hephaestus.state.anvil_ctde_sequential import SequentialJournal
+    journal=CooperativeJournal(SQLiteStateRepository(destination/"state.sqlite",initialize=False),
+                                FileSystemArtifactStore(destination/"objects"))
+    journal.repository.assert_integrity()
+    rows=SequentialJournal(journal,doc["campaign_id"]).frontiers()
+    if not rows or rows[-1]["frontier_ref"]!=doc["frontier_ref"]:
+        raise PermissionError("restored journal frontier differs")
+    frontier=journal.read(doc["frontier_ref"])
+    if frontier["current"]!=doc["current"]:raise PermissionError("restored policy roster differs")
+    for role,ref in frontier["current"].items():
+        manifest=verify_checkpoint(destination/"weights"/("policy-"+ref[7:]))
+        if manifest["role"]!=role or digest(manifest)!=ref:raise PermissionError("restored model differs")
+    return {"frontier_ref":doc["frontier_ref"],"all_five_roles_verified":True}
