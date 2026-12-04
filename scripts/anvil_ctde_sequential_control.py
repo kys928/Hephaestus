@@ -13,7 +13,9 @@ import anvil_global_audit_control as audit
 from anvil_live_pod_gateway import make_prebuilt_payload
 from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
 from hephaestus.providers.runpod.anvil_ctde_sequential_lease import (
-    SequentialPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,MAX_RATE,GPU_SKU,REGION,fundable)
+    SequentialPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,MAX_RATE,GPU_SKU,REGION_POLICY,fundable)
+from hephaestus.providers.runpod.anvil_hardware import valid_region
+from concurrent.futures import ThreadPoolExecutor
 from hephaestus.providers.runpod.anvil_live_lease import GLOBAL,REGIONAL,IMAGE,CLEANUP_RESERVE_SECONDS
 from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedWriter
 from hephaestus.providers.runpod.anvil_live_startup import gateway_launch,health_probe
@@ -45,7 +47,7 @@ def load_launch():
     x=json.loads(LAUNCH.read_bytes())
     if (x.get("schema")!="anvil.ctde-sequential-launch.v1"
         or x.get("scope")!="disposable_one_real_cooperative_round_all_five"
-        or x.get("region")!=REGION or Decimal(x["maximum_rate_usd"])!=MAX_RATE
+        or x.get("region_policy")!=REGION_POLICY or Decimal(x["maximum_rate_usd"])!=MAX_RATE
         or x.get("vram_gb")!=96
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
         or x.get("sku")!=GPU_SKU or x.get("lease_seconds")!=LEASE_SECONDS
@@ -102,27 +104,47 @@ def no_previous_pod(provider):
         if e.status_code!=404:raise
     else:raise PermissionError("previous Anvil Pod remains active")
 
-def placement():
-    pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+def placement(pricing=None):
+    pricing=pricing or ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
     base="https://api.runpod.io/v2"
     if pricing._request(base+"/global-volumes/"+GLOBAL,"GET",None).get("id")!=GLOBAL:
         raise PermissionError("Global Volume identity differs")
-    row=pricing._request(base+"/catalog/datacenters/"+REGION+"?include=GPU_AVAILABILITY","GET",None)
-    if row.get("id")!=REGION:raise PermissionError("approved region differs")
-    hits=[q for q in row.get("gpuAvailability",[]) if q.get("id")==GPU_SKU and q.get("availability") in ("HIGH","MEDIUM","LOW")]
-    if len(hits)!=1:raise RuntimeError("approved exact GPU has no catalog stock")
-    quote=pricing.quote_gpu(gpu_id=GPU_SKU,datacenter_id=REGION)
-    hourly=quote.price_usd_per_hour+DISK_ALLOWANCE
-    if quote.gpu_memory_gb!=96 or not fundable(pricing.account(),hourly):
-        raise PermissionError("fresh funding or exact quote failed")
-    return dict(region=REGION,stock=hits[0]["availability"],sku=GPU_SKU,
-                maximum_rate=str(hourly),vram_per_gpu_gb=96)
+    rows=pricing._request(base+"/catalog/datacenters","GET",None)
+    rows=rows.get("dataCenters",rows.get("datacenters",[])) if isinstance(rows,dict) else rows
+    regions=sorted({r["id"] for r in rows if valid_region(r.get("id"))})
+    if not regions:raise RuntimeError("no valid provider datacenters")
+    def observe(region):
+        try:
+            row=pricing._request(base+"/catalog/datacenters/"+region+"?include=GPU_AVAILABILITY","GET",None)
+            if row.get("id")!=region:return {"region":region,"error":"identity_mismatch"}
+            hits=[q for q in row.get("gpuAvailability",[]) if q.get("id")==GPU_SKU and q.get("availability") in ("HIGH","MEDIUM","LOW")]
+            if len(hits)!=1:return {"region":region,"stock":"UNAVAILABLE"}
+            quote=pricing.quote_gpu(gpu_id=GPU_SKU,datacenter_id=region,cloud="SECURE")
+            hourly=quote.price_usd_per_hour+DISK_ALLOWANCE
+            if quote.gpu_memory_gb!=96 or not 0<hourly<=MAX_RATE:
+                return {"region":region,"stock":hits[0]["availability"],"error":"quote_outside_scope"}
+            return dict(region=region,stock=hits[0]["availability"],sku=GPU_SKU,
+                        maximum_rate=str(hourly),vram_per_gpu_gb=96)
+        except Exception as e:
+            return {"region":region,"error":type(e).__name__}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        observed=list(pool.map(observe,regions))
+    print("CTDE_REGION_CATALOG="+json.dumps(observed,sort_keys=True),flush=True)
+    candidates=[r for r in observed if "maximum_rate" in r]
+    candidates.sort(key=lambda r:({"HIGH":0,"MEDIUM":1,"LOW":2}[r["stock"]],
+                                 Decimal(r["maximum_rate"]),r["region"]))
+    if not candidates:raise RuntimeError("no in-scope 96 GB GPU catalog quote in any region")
+    account=pricing.account()
+    for candidate in candidates:
+        if fundable(account,Decimal(candidate["maximum_rate"])):return candidate
+    raise PermissionError("no in-scope 96 GB GPU quote is fundable")
+
 
 def validate_intent(intent,identity,plan):
     if (not intent or intent.get("activation")!=identity.marker or intent.get("operation_id")!=identity.operation_id
         or intent.get("plan_ref")!=plan or intent.get("gpu_count")!=GPU_COUNT or intent.get("sku")!=GPU_SKU
         or intent.get("maximum_usd")!=str(MAX_COST) or intent.get("lease_seconds")!=LEASE_SECONDS
-        or intent.get("disk_gb")!=DISK_GB or intent.get("region")!=REGION or not 0<Decimal(intent["maximum_rate"])<=MAX_RATE):
+        or intent.get("disk_gb")!=DISK_GB or not valid_region(intent.get("region")) or not 0<Decimal(intent["maximum_rate"])<=MAX_RATE):
         raise PermissionError("watchdog intent scope differs")
     return {"region":intent["region"],"sku":intent["sku"],"maximum_rate":Decimal(intent["maximum_rate"])}
 
@@ -134,20 +156,24 @@ def retain(box,artifacts,doc):
 def controller(x,identity,box,root):
     plan=digest(x);provider=provider_for("EU-CZ-1",root/"provider")
     artifacts=FileSystemArtifactStore(root/"objects")
-    known=set();receipt_ref=None;failure=None;start=now();selected=None
+    known=set();receipt_ref=None;failure=None;start=now();selected=None;stage="source_verification"
     try:
         require_source(x)
+        stage="overlay_verification"
         overlay=Path(os.environ["CTDE_OVERLAY"]).read_bytes()
         if sha256(overlay).hexdigest()!=x["overlay_sha256"]:raise PermissionError("overlay artifact differs")
         source=source_archive();payload=make_prebuilt_payload(source,overlay)
         lock_hash=sha256((ROOT/"requirements-anvil-live.lock").read_bytes()).hexdigest()
+        stage="watchdog_verification"
         audit.WATCHDOG_FILE=WATCHDOG
         hard=audit.active_watchdog(identity.marker,lease_seconds=LEASE_SECONDS)
         deadline=hard-timedelta(seconds=CLEANUP_RESERVE_SECONDS+60)
         if now()+timedelta(minutes=90)>=deadline:raise PermissionError("insufficient qualification lease")
+        stage="allocation_fence"
         no_previous_pod(provider)
         if box.allocation_intent(plan) is not None or identity.discover(provider):
             raise PermissionError("one-use allocation already consumed")
+        stage="region_selection"
         selected=placement()
         provider=provider_for(selected["region"],root/"provider")
         if now()+timedelta(minutes=90)>=deadline:raise PermissionError("insufficient lease after quote")
@@ -160,6 +186,7 @@ def controller(x,identity,box,root):
                 "maximum_rate":selected["maximum_rate"],"maximum_usd":str(MAX_COST),
                 "lease_seconds":LEASE_SECONDS,"disk_gb":DISK_GB,"deadline":deadline.isoformat(),
                 "source_sha256":sha256(source).hexdigest(),"setup_payload_sha256":sha256(payload).hexdigest()}
+        stage="consume_intent"
         box.consume_allocation(plan,intent)
         worker=canonical_bytes(x["worker"])
         worker_hash=sha256(worker).hexdigest()
@@ -172,6 +199,7 @@ def controller(x,identity,box,root):
                   "ANVIL_SOURCE_SHA256":intent["source_sha256"],"ANVIL_PACKAGE_LOCK_SHA256":lock_hash,
                   "ANVIL_SETUP_PAYLOAD_SHA256":intent["setup_payload_sha256"]}}
         # Never retry this call, even on an HTTP/provider acknowledgement failure.
+        stage="provider_create"
         pod=provider._create_pod(body,operation_id=identity.marker,gpu_type_ids=[GPU_SKU])
         pod_id=pod["id"]
         if not re.fullmatch(r"[A-Za-z0-9]{4,40}",pod_id):raise PermissionError("invalid created Pod ID")
@@ -180,9 +208,11 @@ def controller(x,identity,box,root):
             observed=provider.get_pod(pod_id)
             if not identity.qualified(observed,**validate_intent(intent,identity,plan)):raise PermissionError("provider resource differs")
             return observed
+        stage="provider_identity_readback"
         check()
         box.publish_message("runtime",{"pod_id":pod_id,"activation":identity.marker,"plan_ref":plan})
         client=DirectAnvilGatewayClient(pod_id,token,deadline,certificate,check)
+        stage="gateway_health"
         health_deadline=min(deadline,now()+timedelta(minutes=8))
         previous=None
         while now()<health_deadline:
@@ -191,10 +221,12 @@ def controller(x,identity,box,root):
             if h["reason"]=="ready":break
             time.sleep(3)
         else:raise TimeoutError("GPU gateway health unavailable")
+        stage="gateway_setup"
         setup=client.execute("setup",payload)
         if setup!={"source_sha256":intent["source_sha256"],"lock_sha256":lock_hash,"setup_payload_sha256":intent["setup_payload_sha256"]}:
             raise PermissionError("worker setup differs")
         print("CTDE_WORKER_SETUP_VERIFIED=true",flush=True)
+        stage="real_cooperative_round"
         result=client.execute("qualify",b"{}")
         if result.get("pod_id")!=pod_id:raise PermissionError("worker result Pod identity differs")
         receipt_ref=retain(box,artifacts,result)
@@ -220,7 +252,7 @@ def controller(x,identity,box,root):
             chain.append({"type":type(cause).__name__,
                           "http_status":status if type(status) is int and 100<=status<=599 else None})
             cause=cause.__cause__
-        failure={"type":type(e).__name__,"detail":getattr(e,"diagnostic",{}),"cause_chain":chain}
+        failure={"stage":stage,"type":type(e).__name__,"detail":getattr(e,"diagnostic",{}),"cause_chain":chain}
         print("CTDE_CONTROLLER_FAILURE="+json.dumps(failure,sort_keys=True),flush=True)
     finally:
         cleanup=identity.cleanup(provider,known_ids=known)
