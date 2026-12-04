@@ -54,6 +54,40 @@ class CTDECampaign:
             raise PermissionError("CTDE campaign is not authorized")
     def _retain(self,epoch,document):
         return self.journal.retain(f"{self.plan.campaign_id}-{epoch}",document)
+    def collect_epoch(self,epoch,specs,start):
+        credit={r:[] for r in ROLES};traces=[];trace_refs=[];credit_refs=[]
+        for anchor in ROLES:
+            for i in range(self.plan.episodes_per_role):
+                self._check("rollout")
+                spec=self.curriculum.choose(specs)
+                team=self.population.team(anchor=anchor,archive_probability=self.plan.archive_probability)
+                seed=int(sha256(f"{self.plan.seed}:{epoch}:{anchor}:{i}".encode()).hexdigest()[:15],16)
+                ep=CooperativeEpisode(NeuralSandbox(spec),token_budget=self.plan.token_budget,
+                    turn_budget=self.plan.turn_budget,experiment_budget=self.plan.experiment_budget)
+                trace=rollout(ep,team,seed)
+                verify_rollout(trace)
+                ref=self._retain(epoch,trace.document())
+                alternatives=counterfactual_advantages(trace,team,samples=self.plan.alternatives,
+                   max_branches=self.plan.turn_budget*self.plan.alternatives,anchor=anchor,
+                   retain_branch=lambda doc:self._retain(epoch,doc))
+                for c in alternatives:
+                    t=trace.transitions[c["transition"]]
+                    # Previously fitted V(h) is independent of this action.
+                    v=self.critic.predict(t.global_features)
+                    advantage=(1-self.plan.critic_mix)*c["advantage"]+self.plan.critic_mix*(trace.score["reward"]-v)
+                    credit[anchor].append((t,advantage))
+                credit_refs.append(self._retain(epoch,{"schema":"anvil.ctde-credit.v1","trajectory_ref":ref,
+                    "anchor":anchor,"alternatives":alternatives}))
+                traces.append(trace);trace_refs.append(ref)
+                self.curriculum.record(spec,trace.score["reward"])
+        # Collect all roles before changing any actor. Missing exposure
+        # means no honest update can be claimed for that role.
+        if any(not credit[r] for r in ROLES):
+            raise RuntimeError("population rollout lacked one or more specialist roles; no actor updates")
+        if start!={r:self.population.current[r].identity.checkpoint_ref for r in ROLES}:
+            raise PermissionError("actors changed during synchronous collection")
+        return credit,traces,trace_refs,credit_refs
+
     def run(self,specs):
         specs=list(specs)
         if not specs or any(s.split!="train" for s in specs):
@@ -67,37 +101,7 @@ class CTDECampaign:
             start_ref=self._retain(epoch,{"schema":"anvil.ctde-epoch-intent.v1","plan_ref":self.plan.ref,
                     "epoch":epoch,"policies":start})
             self.journal.begin_epoch(self.plan.campaign_id,epoch,self.plan.ref,start_ref)
-            credit={r:[] for r in ROLES};traces=[];trace_refs=[];credit_refs=[]
-            for anchor in ROLES:
-                for i in range(self.plan.episodes_per_role):
-                    self._check("rollout")
-                    spec=self.curriculum.choose(specs)
-                    team=self.population.team(anchor=anchor,archive_probability=self.plan.archive_probability)
-                    seed=int(sha256(f"{self.plan.seed}:{epoch}:{anchor}:{i}".encode()).hexdigest()[:15],16)
-                    ep=CooperativeEpisode(NeuralSandbox(spec),token_budget=self.plan.token_budget,
-                        turn_budget=self.plan.turn_budget,experiment_budget=self.plan.experiment_budget)
-                    trace=rollout(ep,team,seed)
-                    verify_rollout(trace)
-                    ref=self._retain(epoch,trace.document())
-                    alternatives=counterfactual_advantages(trace,team,samples=self.plan.alternatives,
-                       max_branches=self.plan.turn_budget*self.plan.alternatives,anchor=anchor,
-                       retain_branch=lambda doc:self._retain(epoch,doc))
-                    for c in alternatives:
-                        t=trace.transitions[c["transition"]]
-                        # Previously fitted V(h) is independent of this action.
-                        v=self.critic.predict(t.global_features)
-                        advantage=(1-self.plan.critic_mix)*c["advantage"]+self.plan.critic_mix*(trace.score["reward"]-v)
-                        credit[anchor].append((t,advantage))
-                    credit_refs.append(self._retain(epoch,{"schema":"anvil.ctde-credit.v1","trajectory_ref":ref,
-                        "anchor":anchor,"alternatives":alternatives}))
-                    traces.append(trace);trace_refs.append(ref)
-                    self.curriculum.record(spec,trace.score["reward"])
-            # Collect all roles before changing any actor. Missing exposure
-            # means no honest update can be claimed for that role.
-            if any(not credit[r] for r in ROLES):
-                raise RuntimeError("population rollout lacked one or more specialist roles; no actor updates")
-            if start!={r:self.population.current[r].identity.checkpoint_ref for r in ROLES}:
-                raise PermissionError("actors changed during synchronous collection")
+            credit,traces,trace_refs,credit_refs=self.collect_epoch(epoch,specs,start)
             self._check("critic_update")
             value_loss=self.critic.fit(traces)
             updated={}

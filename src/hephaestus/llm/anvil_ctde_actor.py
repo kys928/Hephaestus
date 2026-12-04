@@ -117,7 +117,7 @@ class HFCooperativeActor:
     object never downloads weights, mutates frozen artifacts, provisions GPUs,
     or performs automatic promotion.
     """
-    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None):
+    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None,autocast_bf16=False):
         self.model=model;self.tokenizer=tokenizer;self.identity=identity;self.load_kind=load_kind
         self.reference=reference
         self.dirty=False
@@ -130,6 +130,7 @@ class HFCooperativeActor:
         self.device=torch.device(execution_device) if execution_device is not None else model.get_input_embeddings().weight.device
         self.reference_device=torch.device(reference_device) if reference_device is not None else None
         self.token_selector=token_selector
+        self.autocast_bf16=autocast_bf16
         self.eos=tokenizer.eos_token_id
         configured=model.generation_config.eos_token_id
         if self.eos not in (configured if isinstance(configured,list) else [configured]):
@@ -150,7 +151,9 @@ class HFCooperativeActor:
         device=(self.reference_device if model is self.reference and self.reference_device is not None else
                 self.device if model is self.model else model.get_input_embeddings().weight.device)
         x=torch.tensor([ids],device=device,dtype=torch.long)
-        return model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0].float()
+        with torch.autocast(device_type=device.type,dtype=torch.bfloat16,
+                            enabled=self.autocast_bf16 and device.type=="cuda",cache_enabled=False):
+            return model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0].float()
     def sample(self,observation,seed,max_tokens=MAX_NEW_TOKENS):
         import torch
         if self.dirty:raise PermissionError("updated actor must be checkpointed before rollout")
@@ -170,8 +173,10 @@ class HFCooperativeActor:
                 ids=prompt if past is None and not generated else ((generated[-1],) if past is not None else prompt+tuple(generated))
                 x=torch.tensor([ids],device=self.device,dtype=torch.long)
                 total=len(prompt)+len(generated)
-                out=self.model(input_ids=x,attention_mask=torch.ones((1,total),device=self.device,dtype=torch.long),
-                               past_key_values=past,use_cache=True)
+                with torch.autocast(device_type=self.device.type,dtype=torch.bfloat16,
+                                    enabled=self.autocast_bf16 and self.device.type=="cuda",cache_enabled=False):
+                    out=self.model(input_ids=x,attention_mask=torch.ones((1,total),device=self.device,dtype=torch.long),
+                                   past_key_values=past,use_cache=True)
                 past=out.past_key_values
                 logits=out.logits[0,-1].float()
                 allowed=self.grammar.mask(matcher,logits.device)

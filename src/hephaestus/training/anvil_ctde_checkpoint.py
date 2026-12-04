@@ -23,7 +23,7 @@ def verify_checkpoint(path):
     if actual!=manifest["files"]:raise ValueError("checkpoint file bytes differ")
     return manifest
 
-def save_role_checkpoint(root,actor,optimizer,update_receipt):
+def save_role_checkpoint(root,actor,optimizer,update_receipt,*,reuse_identical=False):
     import torch
     root=Path(root).resolve()
     root.mkdir(parents=True,exist_ok=True)
@@ -52,8 +52,18 @@ def save_role_checkpoint(root,actor,optimizer,update_receipt):
         with (tmp/"manifest.json").open("xb") as f:
             f.write(canonical(manifest));f.flush();os.fsync(f.fileno())
         target=root/("policy-"+ref[7:])
-        if target.exists():raise FileExistsError("immutable checkpoint already exists")
-        tmp.rename(target)
+        if target.exists():
+            if not reuse_identical or verify_checkpoint(target)!=manifest:
+                raise FileExistsError("immutable checkpoint already exists")
+        else:
+            for directory in sorted([tmp,*[p for p in tmp.rglob("*") if p.is_dir()]],key=lambda p:-len(p.parts)):
+                fd=os.open(directory,os.O_RDONLY|os.O_DIRECTORY)
+                try:os.fsync(fd)
+                finally:os.close(fd)
+            tmp.rename(target)
+            fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
         verify_checkpoint(target)
         actor.identity=PolicyIdentity(old.role,ref)
         actor.dirty=False
