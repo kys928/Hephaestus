@@ -209,7 +209,13 @@ def controller(x,identity,box,root):
             or result["roles"][0].get("checkpoint_restore_verified") is not True):
             raise RuntimeError("real qualification incomplete")
     except Exception as e:
-        failure={"type":type(e).__name__,"detail":getattr(e,"diagnostic",{})}
+        chain=[];cause=e
+        while cause is not None and len(chain)<8:
+            status=getattr(cause,"status_code",getattr(cause,"code",None))
+            chain.append({"type":type(cause).__name__,
+                          "http_status":status if type(status) is int and 100<=status<=599 else None})
+            cause=cause.__cause__
+        failure={"type":type(e).__name__,"detail":getattr(e,"diagnostic",{}),"cause_chain":chain}
         print("CTDE_CONTROLLER_FAILURE="+json.dumps(failure,sort_keys=True),flush=True)
     finally:
         cleanup=identity.cleanup(provider,known_ids=known)

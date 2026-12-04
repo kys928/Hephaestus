@@ -1,5 +1,5 @@
 # Inactive scoped template. Activate once, remove after dispatch.
-name: Anvil sequential CTDE CPU qualification
+name: Anvil sequential CTDE CPU qualification and read-only preflight
 on:
   push:
     branches: [feature/anvil-integration]
@@ -23,4 +23,28 @@ jobs:
       - run: python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install -q -e '.[test,independent-certification]' numpy==2.1.2 transformers==5.6.2 xgrammar==0.1.23 ninja==1.13.0
       - run: python -m compileall -q src/hephaestus tests scripts
-      - run: python -m pytest -q tests/test_anvil_ctde_sequential.py tests/test_anvil_ctde.py tests/test_anvil_ctde_protected.py
+      - run: python -m pytest -q -rs tests/test_anvil_ctde_sequential.py tests/test_anvil_ctde.py tests/test_anvil_ctde_protected.py
+  provider-preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -q -e '.[s3]'
+      - name: Read exact 96 GB GPU stock and funding only
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+        run: python scripts/anvil_ctde_sequential_preflight.py
+  pinned-model-metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python scripts/anvil_ctde_sequential_model_manifest.py

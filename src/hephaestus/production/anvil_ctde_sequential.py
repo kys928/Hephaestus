@@ -8,10 +8,10 @@ from hephaestus.training.anvil_ctde_checkpoint import verify_checkpoint
 class SequentialSpecialists:
     """Caller must provide an independently verified canonical offline cache
     and a manifest verifier; checkpoint root is private host-local storage.
-    The original teacher is loaded only during a role update, on CPU by default.
+    The original BF16 teacher is loaded only for admitted replay logits and released before gradient computation.
     """
     def __init__(self,*,registry_ref,adapter_source,bucket,adapter_cache,hf_cache,
-                 checkpoint_root,verify_snapshot,device="cuda:0",reference_device="cpu"):
+                 checkpoint_root,verify_snapshot,device="cuda:0",reference_device="cuda:0"):
         import torch
         if not str(device).startswith("cuda") or not torch.cuda.is_available():
             raise PermissionError("production sequential composition requires CUDA")

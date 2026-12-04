@@ -10,9 +10,9 @@ from hephaestus.training.anvil_ctde import optimize_role
 from hephaestus.training.anvil_ctde_checkpoint import save_role_checkpoint,verify_checkpoint
 
 class CPUAdamW:
-    """FP32 master parameters and AdamW moments on CPU; GPU gradients clipped
-    by the existing CTDE objective before transfer. Explicit, unsharded,
-    synchronous reference implementation (not a throughput-optimized kernel).
+    """FP32 model masters remain on the execution device. Only AdamW moments
+    persist on CPU; one parameter and gradient are staged at a time after the
+    existing global gradient clipping. No second resident copy of the model.
     """
     def __init__(self,model,*,lr=1e-6,betas=(.9,.999),eps=1e-8,weight_decay=.01):
         import torch
@@ -21,7 +21,7 @@ class CPUAdamW:
             raise ValueError("CPU AdamW requires FP32 trainable parameters")
         self.names=[n for n,_ in named]
         self.params=[p for _,p in named]
-        self.masters=[torch.nn.Parameter(p.detach().to("cpu",copy=True)) for p in self.params]
+        self.masters=[torch.nn.Parameter(torch.empty(0,dtype=torch.float32)) for _ in self.params]
         self.cpu=torch.optim.AdamW(self.masters,lr=lr,betas=betas,eps=eps,
                                    weight_decay=weight_decay,foreach=False,fused=False)
         self.param_groups=[{"params":self.params}]
@@ -47,16 +47,19 @@ class CPUAdamW:
         self.changed_parameters=0
         with torch.no_grad():
             for p,m in zip(self.params,self.masters,strict=True):
-                m.grad=None if p.grad is None else p.grad.detach().to("cpu",copy=True)
+                if p.grad is None:continue
+                m.data=p.detach().to("cpu",copy=True)
+                m.grad=p.grad.detach().to("cpu",copy=True)
                 p.grad=None
-            self.cpu.step()
-            for p,m in zip(self.params,self.masters,strict=True):
+                # AdamW has no cross-parameter dependency after global clipping.
+                # Other placeholders have no gradient and are not updated.
+                self.cpu.step()
                 if not bool(torch.isfinite(m).all()):
                     raise FloatingPointError("nonfinite CPU master weights")
-                if not torch.equal(p.detach().cpu(),m.detach()):
-                    self.changed_parameters+=p.numel()
+                self.changed_parameters+=int(torch.count_nonzero(p.detach().cpu()!=m.detach()))
                 p.copy_(m,non_blocking=False)
                 m.grad=None
+                m.data=torch.empty(0,dtype=torch.float32)
         if not self.changed_parameters:
             raise RuntimeError("no actual specialist parameter changed")
 
@@ -78,6 +81,29 @@ def checkpoint_layers(model):
         layer.forward=forward
     return len(layers)
 
+def tensor_fingerprint(value):
+    """Streaming exact tensor/metadata commitment; independent of torch.save encoding."""
+    import torch
+    from hashlib import sha256
+    h=sha256()
+    def visit(x):
+        if isinstance(x,torch.Tensor):
+            t=x.detach().contiguous().reshape(-1).cpu()
+            h.update(str((tuple(x.shape),str(x.dtype))).encode())
+            h.update(memoryview(t.view(torch.uint8).numpy()))
+        elif isinstance(x,dict):
+            h.update(b"{")
+            for key in sorted(x,key=lambda k:(type(k).__name__,repr(k))):
+                visit(key);visit(x[key])
+            h.update(b"}")
+        elif isinstance(x,(tuple,list)):
+            h.update(b"[")
+            for item in x:visit(item)
+            h.update(b"]")
+        else:h.update(repr((type(x).__name__,x)).encode())
+    visit(value)
+    return "sha256:"+h.hexdigest()
+
 class LazyPolicy:
     def __init__(self,runtime,identity):
         self.runtime=runtime
@@ -87,14 +113,16 @@ class LazyPolicy:
         return self.runtime.sample(self.identity,observation,seed,max_tokens)
 
 class SequentialRuntime:
-    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True):
+    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True,verify_reload=False):
         self.root=Path(root).resolve()
         self.root.mkdir(parents=True,exist_ok=True)
         self.load_actor=load_actor
         self.adamw=dict(adamw or {"lr":1e-6})
         self.activation_checkpointing=bool(activation_checkpointing)
+        self.verify_reload=bool(verify_reload)
         self.ref=digest({"schema":"anvil.ctde-sequential-runtime.v1","execution_ref":execution_ref,
-                         "adamw":self.adamw,"activation_checkpointing":self.activation_checkpointing})
+                         "adamw":self.adamw,"activation_checkpointing":self.activation_checkpointing,
+                         "verify_reload":self.verify_reload})
         self._active=None
 
     def policy(self,role,ref):
@@ -131,27 +159,47 @@ class SequentialRuntime:
         import torch
         self.release()
         actor=None;optimizer=None;state=None
+        if torch.cuda.is_available():torch.cuda.reset_peak_memory_stats()
         try:
             if restore_optimizer:self.verify(identity)
             actor=self._load(identity,True)
             if self.activation_checkpointing:
                 layers=checkpoint_layers(actor.model)
             else:layers=0
+            teacher_cache_bytes=actor.cache_reference_rows(rows) if hasattr(actor,"cache_reference_rows") else 0
+            gc.collect()
+            if torch.cuda.is_available():torch.cuda.empty_cache()
             optimizer=CPUAdamW(actor.model,**self.adamw)
             if restore_optimizer:
                 state=torch.load(self.path(identity)/"optimizer.pt",map_location="cpu",weights_only=True)
                 optimizer.load_state_dict(state)
                 state=None
-            if torch.cuda.is_available():torch.cuda.reset_peak_memory_stats()
             receipt=optimize_role(actor,optimizer,records,rows,replay_admission=replay.admits)
             receipt.update(role_replay_manifest_ref=replay.manifest_ref,
                            changed_parameters=optimizer.changed_parameters,
                            activation_checkpoint_layers=layers,
-                           optimizer_device="cpu",
+                           optimizer_device="cpu",teacher_cache_bytes=teacher_cache_bytes,
                            peak_cuda_allocated_bytes=(torch.cuda.max_memory_allocated() if torch.cuda.is_available() else 0))
+            expected=(tensor_fingerprint(actor.model.state_dict()),tensor_fingerprint(optimizer.state_dict())) if self.verify_reload else None
             checkpoint=save_role_checkpoint(self.root,actor,optimizer,receipt,reuse_identical=True)
             if checkpoint["policy_ref"]==identity.checkpoint_ref:
                 raise RuntimeError("update did not publish a new checkpoint")
+            if expected is not None:
+                del actor,optimizer
+                actor=None;optimizer=None
+                self.release()
+                updated=PolicyIdentity(identity.role,checkpoint["policy_ref"])
+                self.verify(updated)
+                actor=self._load(updated,True)
+                actor.reference=None
+                optimizer=CPUAdamW(actor.model,**self.adamw)
+                state=torch.load(self.path(updated)/"optimizer.pt",map_location="cpu",weights_only=True)
+                optimizer.load_state_dict(state)
+                state=None
+                observed=(tensor_fingerprint(actor.model.state_dict()),tensor_fingerprint(optimizer.state_dict()))
+                if observed!=expected:raise RuntimeError("cold checkpoint state differs from updated tensors")
+                checkpoint["cold_reload_verified"]=True
+                checkpoint["tensor_fingerprints"]={"model":expected[0],"optimizer":expected[1]}
             return receipt,checkpoint
         finally:
             del actor,optimizer,state

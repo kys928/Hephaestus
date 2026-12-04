@@ -69,7 +69,7 @@ def fixture(root,*,sequential,authorize=None,epochs=2):
         return actor
     if sequential:
         runtime=SequentialRuntime(root/"weights",load_actor=loader,execution_ref="tiny-cpu",
-                                  adamw={"lr":.01},activation_checkpointing=False)
+                                  adamw={"lr":.01},activation_checkpointing=False,verify_reload=True)
         return SequentialCTDECampaign(plan,initial={r:TinyPolicy(r).identity.checkpoint_ref for r in ROLES},
                          runtime=runtime,**common)
     team={r:TinyPolicy(r) for r in ROLES}
@@ -107,6 +107,7 @@ def test_cpu_adamw_matches_native_and_next_update_after_restore():
             opt.step()
         assert_same_tree(native.state_dict(),off.state_dict())
         assert_same_tree(a.state_dict(),b.state_dict()["optimizer"])
+        assert all(m.numel()==0 for m in b.masters)
         if i==1:
             resumed=torch.nn.Linear(7,3)
             resumed.load_state_dict(off.state_dict())
@@ -144,6 +145,9 @@ def test_two_rounds_sequential_match_resident(tmp_path):
         assert old["mean_train_reward"]==new["mean_train_reward"]
         assert old["critic_loss"]==new["critic_loss"]
         assert new["actual_actor_optimizer_updates"]==5
+        for role in ROLES:
+            record=sequential.journal.read(new["roles"][role]["receipt_ref"])
+            assert record["checkpoint"]["cold_reload_verified"] is True
         for role in ROLES:
             torch.testing.assert_close(weight(a,old["roles"][role]["policy_ref"]),
                 weight(b,new["roles"][role]["policy_ref"]),rtol=0,atol=0)

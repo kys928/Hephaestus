@@ -120,6 +120,7 @@ class HFCooperativeActor:
     def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None,autocast_bf16=False):
         self.model=model;self.tokenizer=tokenizer;self.identity=identity;self.load_kind=load_kind
         self.reference=reference
+        self.reference_logits={}
         self.dirty=False
         self.model.eval() # rollout and teacher-forced scores must have same dropout semantics
         if reference is not None:
@@ -219,6 +220,29 @@ class HFCooperativeActor:
             self.grammar.consume(matcher,tok)
         if not terms:raise ValueError("empty sampled trajectory")
         return torch.stack(terms).sum()
+    def cache_reference_rows(self,replay_rows):
+        """Cache the exact frozen teacher logits for this admitted microbatch.
+        The teacher can then be released before backpropagation/optimizer state
+        loading. No approximation, training of the reference, or target change.
+        """
+        import torch
+        if self.reference is None or self.reference_logits:
+            raise PermissionError("fresh frozen teacher required")
+        if any(p.requires_grad for p in self.reference.parameters()):
+            raise PermissionError("teacher must be frozen")
+        for row in replay_rows:
+            if set(row)!={"input_ids","assistant_start"}:raise ValueError("invalid role replay record")
+            ids=tuple(row["input_ids"]);start=row["assistant_start"]
+            if not 0<start<len(ids)<=MAX_CONTEXT_TOKENS:raise ValueError("invalid replay boundary")
+            key=digest(row)
+            if key not in self.reference_logits:
+                with torch.no_grad():
+                    logits=self._logits(ids,self.reference)[start-1:-1]
+                    self.reference_logits[key]=logits.detach().to("cpu",copy=True).contiguous()
+        self.reference=None
+        self.reference_device=None
+        return sum(t.numel()*t.element_size() for t in self.reference_logits.values())
+
     def preservation_loss(self,replay_rows):
         """Original authorized role train targets only; exact teacher KL + NLL.
 
@@ -226,14 +250,18 @@ class HFCooperativeActor:
         from protected certification sets or chosen by the current policy.
         """
         import torch
-        if not replay_rows or self.reference is None:raise PermissionError("role replay and frozen teacher required")
+        if not replay_rows or (self.reference is None and not self.reference_logits):raise PermissionError("role replay and frozen teacher required")
         nlls=[];kls=[]
         for row in replay_rows:
             if set(row)!={"input_ids","assistant_start"}:raise ValueError("invalid role replay record")
             ids=tuple(row["input_ids"]); start=row["assistant_start"]
             if not 0<start<len(ids)<=MAX_CONTEXT_TOKENS:raise ValueError("invalid replay boundary")
             logits=self._logits(ids)[start-1:-1]
-            with torch.no_grad():teacher=self._logits(ids,self.reference)[start-1:-1].to(logits.device)
+            with torch.no_grad():
+                if self.reference is not None:teacher=self._logits(ids,self.reference)[start-1:-1].to(logits.device)
+                else:
+                    if digest(row) not in self.reference_logits:raise PermissionError("uncached teacher replay row")
+                    teacher=self.reference_logits[digest(row)].to(logits.device)
             if logits.shape!=teacher.shape:raise ValueError("teacher/student vocabulary mismatch")
             targets=torch.tensor(ids[start:],device=logits.device)
             student=torch.log_softmax(logits,dim=-1)
