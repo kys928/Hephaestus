@@ -2,7 +2,7 @@
 
 This entry point never allocates hardware, reads protected evaluation material,
 or promotes weights. A separate controller must authorize and enforce lease,
-retain the evidence/checkpoints, and clean up the exact owned Pod.
+retain compact evidence, and clean up the exact owned Pod.
 """
 import argparse,json,os,re,time
 from pathlib import Path
@@ -25,7 +25,7 @@ from hephaestus.storage.filesystem import FileSystemArtifactStore
 from hephaestus.storage.sqlite import SQLiteStateRepository
 from anvil_ctde_sequential_models import require_scratch,verify_snapshot
 from anvil_ctde_sequential_stage import stage_missing,MISSING,PRIORITY_DIR
-from anvil_ctde_sequential_export import export_population
+from anvil_ctde_sequential_evidence import evidence
 
 ROOT=Path(__file__).resolve().parents[1]
 GLOBAL="cmw51pjsk000007l9a0mv1jga"
@@ -80,23 +80,9 @@ def run(plan,expected_ref,root):
     from anvil_ctde_sequential_models import checkpoint_budget
     if disk_usage(root).free<checkpoint_budget(manifest,1)+32_101_346_632:
         raise RuntimeError("local scratch insufficient for staging plus checkpoint")
-    export_scope=plan["export"]
-    maximum_bytes=export_scope["maximum_bytes"]
-    if (type(maximum_bytes) is not int or not 347_000_000_000<=maximum_bytes<=400_000_000_000
-            or export_scope.get("storage_cost_approved") is not True):
-        raise PermissionError("durable byte and storage-cost approval required")
-    if not re.fullmatch(r"[a-f0-9]{64}",export_scope["run_id"]):
-        raise PermissionError("exact export identity required")
-    destination=volume.mount_path/"hephaestus"/"anvil"/"sequential-runs"/export_scope["run_id"]
-    if destination.exists() or destination.resolve()!=destination:
-        raise PermissionError("persistent destination is not fresh and canonical")
-    probe=destination.parent/("probe-"+export_scope["run_id"])
-    probe.parent.mkdir(parents=True,exist_ok=True)
-    with probe.open("xb") as stream:stream.write(b"anvil-ctde-storage-probe-v1")
-    if probe.read_bytes()!=b"anvil-ctde-storage-probe-v1":
-        raise RuntimeError("persistent storage write/read probe differs")
-    probe.unlink()
-    if probe.exists():raise RuntimeError("probe cleanup unverified")
+    if plan.get("retention")!={"mode":"disposable","retain_weights":False,"retain_optimizer":False,
+                               "maximum_evidence_bytes":1500000} or "export" in plan:
+        raise PermissionError("disposable evidence-only qualification required")
     local_cache=root/"base-cache"
     stage=stage_missing(manifest,local_cache)
     print("CTDE_SEQUENTIAL_STAGE="+json.dumps(stage),flush=True)
@@ -132,11 +118,6 @@ def run(plan,expected_ref,root):
         curriculum=AdaptiveCurriculum(seed=campaign.seed),role_replay=replay,journal=journal,authorize=authorize)
     start=time.monotonic()
     results=study.run(specs)
-    # The final local frontier is not a durable result until every exact file
-    # has been written and read back and the export commitment is published.
-    export=export_population(root=root,journal=journal,
-        frontier_ref=study.frontiers.frontiers()[-1]["frontier_ref"],
-        destination=destination,maximum_bytes=maximum_bytes)
     roles={}
     for role in ROLES:
         row=results[-1]["roles"][role]
@@ -145,10 +126,11 @@ def run(plan,expected_ref,root):
             "cold_reload_verified":receipt["checkpoint"]["cold_reload_verified"],
             "changed_parameters":receipt["receipt"]["changed_parameters"],
             "peak_cuda_allocated_bytes":receipt["receipt"]["peak_cuda_allocated_bytes"]}
+    retained=evidence(study,results,maximum_bytes=plan["retention"]["maximum_evidence_bytes"])
     return {"schema":"anvil.ctde-sequential-real-result.v1","plan_ref":expected_ref,
             "seed":campaign.seed,"gpu":prop.name,"vram_bytes":prop.total_memory,"pod_id":plan["pod_id"],
             "rounds":len(results),"roles":roles,"result_refs":[r["result_ref"] for r in results],
-            "elapsed_seconds":time.monotonic()-start,"population_export":export,"production_promotion_authorized":False}
+            "elapsed_seconds":time.monotonic()-start,"evidence":retained,"disposable":True,"weights_retained":False,"optimizer_retained":False,"production_promotion_authorized":False}
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()

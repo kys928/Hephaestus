@@ -44,7 +44,7 @@ def load_launch():
         raise PermissionError("fresh operator activation required")
     x=json.loads(LAUNCH.read_bytes())
     if (x.get("schema")!="anvil.ctde-sequential-launch.v1"
-        or x.get("scope")!="one_real_cooperative_round_all_five"
+        or x.get("scope")!="disposable_one_real_cooperative_round_all_five"
         or x.get("region")!=REGION or Decimal(x["maximum_rate_usd"])!=MAX_RATE
         or x.get("vram_gb")!=96
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
@@ -55,15 +55,9 @@ def load_launch():
         or not re.fullmatch(r"[a-f0-9]{40}",x["qualified_source"])
         or type(x["cpu_run_id"]) is not int):
         raise PermissionError("qualification authorization changed")
-    # No automatic approval of recurring durable storage. The exact approved
-    # bytes and maximum incremental monthly cost are part of the one-use plan.
-    export=x["worker"]["export"]
-    if (export.get("storage_cost_approved") is not True
-            or type(export.get("maximum_bytes")) is not int
-            or not 347_000_000_000<=export["maximum_bytes"]<=400_000_000_000
-            or Decimal(export["maximum_incremental_monthly_usd"]) < Decimal(export["maximum_bytes"])*Decimal(".09")/10**9
-            or not re.fullmatch(r"[a-f0-9]{64}",export.get("run_id",""))):
-        raise PermissionError("durable storage cost and byte ceiling not approved")
+    from anvil_ctde_sequential_evidence import RETENTION
+    if x["worker"].get("retention")!=RETENTION or "export" in x["worker"]:
+        raise PermissionError("only disposable evidence retention approved")
     if x["worker"]["campaign"].get("epochs")!=1:
         raise PermissionError("exact one-round scope required")
     return x
@@ -212,8 +206,12 @@ def controller(x,identity,box,root):
                 or result.get("plan_ref")!=digest(expected_plan)
                 or result.get("rounds")!=1 or set(result.get("roles",{}))!=set(ROLES)
                 or any(r.get("cold_reload_verified") is not True or r.get("changed_parameters",0)<=0 for r in result["roles"].values())
-                or result.get("population_export",{}).get("readback_verified") is not True):
-            raise RuntimeError("real qualification or durable export incomplete")
+                or result.get("disposable") is not True or result.get("weights_retained") is not False
+                or result.get("optimizer_retained") is not False):
+            raise RuntimeError("real disposable qualification incomplete")
+        evidence=result["evidence"]
+        if (digest(evidence["document"])!=evidence["sha256"] or len(canonical_bytes(evidence["document"]))!=evidence["bytes"]
+                or evidence["bytes"]>1500000):raise PermissionError("compact receipt differs")
 
     except Exception as e:
         chain=[];cause=e

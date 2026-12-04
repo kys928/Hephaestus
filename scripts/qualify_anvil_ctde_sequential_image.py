@@ -10,6 +10,8 @@ from anvil_ctde_effective_environment import inspect
 # Import the actual production entry and allocation controller, not an alias.
 import anvil_ctde_sequential_worker
 import anvil_ctde_sequential_control
+from anvil_ctde_sequential_evidence import RETENTION
+assert RETENTION["retain_weights"] is False and RETENTION["retain_optimizer"] is False
 
 ROOT=Path(__file__).resolve().parents[1]
 def main():

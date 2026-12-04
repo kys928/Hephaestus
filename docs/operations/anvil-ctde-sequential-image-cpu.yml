@@ -1,5 +1,5 @@
 # Scoped CPU-only pinned-image validation. No RunPod credentials or allocations.
-name: Anvil sequential exact image CPU readiness
+name: Anvil disposable sequential exact image CPU readiness
 on:
   push:
     branches: [feature/anvil-integration]
