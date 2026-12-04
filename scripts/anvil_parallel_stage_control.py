@@ -11,7 +11,7 @@ from anvil_ctde_sequential_control import provider_for,mailbox
 from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity,GLOBAL
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
 from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing,usd
-from hephaestus.providers.runpod.anvil_live_transport import new_session_tls,DirectAnvilGatewayClient
+from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient
 from hephaestus.providers.runpod.anvil_live_startup import gateway_launch
 from hephaestus.schemas.anvil_ctde import digest
 from hephaestus.storage.verified import canonical_bytes
@@ -93,7 +93,7 @@ def main():
                 box.publish_message("terminal-review",report)
                 print("CPU_STAGE_WATCHDOG_TERMINAL="+json.dumps(report),flush=True)
             return
-        failure=None;result=None;selected=None
+        failure=None;result=None;selected=None;stage="preflight"
         try:
             audit.WATCHDOG_FILE="anvil-parallel-stage-watchdog.yml"
             hard=audit.active_watchdog(marker,lease_seconds=LEASE);deadline=hard-timedelta(seconds=180)
@@ -103,18 +103,29 @@ def main():
             assert digest(manifest)=="sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885"
             data={r:manifest[r] for r in ("controller","evaluator","judge")}
             token=token_hex(32);print("::add-mask::"+token,flush=True)
-            certificate,tls=new_session_tls(deadline);print("::add-mask::"+tls["ANVIL_TLS_KEY_B64"],flush=True)
-            entry,cmd=gateway_launch((ROOT/"scripts/anvil_parallel_base_stage.py").read_bytes())
+            # Compact manifest inside compressed source, not a large provider env field.
+            source=(ROOT/"scripts/anvil_parallel_base_stage.py").read_text()
+            source=source.replace('M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])', "M="+repr(data),1)
+            if 'M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])' in source:raise RuntimeError("manifest embedding failed")
+            compile(source,"stage-worker","exec")
+            entry,cmd=gateway_launch(source.encode())
+            # Known working CPU command form; no direct TCP mapping prerequisite.
+            cmd=entry+cmd;entry=[]
             box.consume_allocation(PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":PLAN,"activation":marker,"placement":selected,"deadline":deadline.isoformat()})
-            body={"name":BASE,"cpu":{"id":selected["sku"],"vcpuCount":selected["vcpus"]},"cloud":"SECURE","dataCenterIds":[selected["region"]],"image":"python:3.12-slim","disk":DISK,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/tcp"],"entrypoint":entry,"cmd":cmd,"env":{**tls,"ANVIL_LIVE_ACTIVATION":marker,"ANVIL_STAGE_TOKEN":token,"ANVIL_STAGE_MANIFEST":json.dumps(data,separators=(",",":"))}}
+            body={"name":BASE,"cpu":{"id":selected["sku"],"vcpuCount":selected["vcpus"]},"cloud":"SECURE","dataCenterIds":[selected["region"]],"image":"python:3.12-slim","disk":DISK,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/http"],"entrypoint":entry,"cmd":cmd,"env":{"ANVIL_LIVE_ACTIVATION":marker,"ANVIL_STAGE_TOKEN":token}}
+            stage="provider_create"
+            print("CPU_STAGE_REQUEST_SHAPE="+json.dumps({"cmd_bytes":sum(len(x.encode()) for x in cmd),"env_keys":sorted(body["env"]),"mounts":body["mounts"],"disk":DISK,"cpu":body["cpu"],"ports":body["ports"]}),flush=True)
+            provider=provider_for(selected["region"],Path(tmp)/"provider")
             pod=provider._create_pod(body,operation_id=marker);pid=identity.owned(pod);known.add(pid)
             print("CPU_STAGE_POD="+pid,flush=True)
             def read():return check(identity,provider.get_pod(pid),selected)
+            stage="provider_readback"
             read()
-            client=DirectAnvilGatewayClient(pid,token,deadline,certificate,read)
+            stage="worker_report"
+            client=AnvilGatewayClient(pid,token,deadline)
             while now()<deadline:
                 try:
-                    if client.base is None:client.request("/health")
+                    read()
                     result=client.request("/report")
                 except (OSError,TimeoutError,ValueError):time.sleep(5);continue
                 print("CPU_STAGE_PROGRESS="+json.dumps(result,sort_keys=True),flush=True)
@@ -125,7 +136,18 @@ def main():
                 time.sleep(5)
             else:raise TimeoutError("staging lease expired")
         except Exception as e:
-            failure={"type":type(e).__name__,"detail":str(e) if str(e) in ("no fundable CPU configuration","parallel staging worker failed","staging lease expired") else None}
+            chain=[];cause=e
+            while cause is not None and len(chain)<8:
+                code=getattr(cause,"status_code",getattr(cause,"code",None))
+                row={"type":type(cause).__name__,"http_status":code if type(code) is int and 100<=code<=599 else None}
+                # Never print provider raw response: it may echo request credentials.
+                if hasattr(cause,"read") and row["http_status"]:
+                    try:
+                        message=cause.read(8192).decode("utf-8","replace").lower()
+                        row["signals"]=[x for x in ("vcpu","capacity","stock","datacenter","mount","volume","disk","image","entrypoint","command","env","port","validation","rate limit","quota","insufficient","permission","invalid") if x in message]
+                    except Exception:pass
+                chain.append(row);cause=cause.__cause__
+            failure={"stage":stage,"type":type(e).__name__,"cause_chain":chain,"detail":str(e) if str(e) in ("no fundable CPU configuration","parallel staging worker failed","staging lease expired") else None}
         finally:
             clean=identity.cleanup(provider,known_ids=known)
             report={"activation":marker,"plan_ref":PLAN,"placement":selected,"known":sorted(known),"cleanup":clean,"failure":failure,"result":result}

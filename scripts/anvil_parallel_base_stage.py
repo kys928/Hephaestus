@@ -59,8 +59,10 @@ def run():
     REPORT["phase"]="dependency_setup"
     env=dict(os.environ,HF_XET_HIGH_PERFORMANCE="1",HF_HUB_DISABLE_TELEMETRY="1",HF_HUB_DISABLE_IMPLICIT_TOKEN="1",HF_HUB_DISABLE_PROGRESS_BARS="1",HF_HOME=str(LOCAL/"hf-home"),HF_XET_CHUNK_CACHE_SIZE_BYTES="0")
     os.environ.update({k:v for k,v in env.items() if k.startswith("HF_")})
-    subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","--no-cache-dir","huggingface-hub==1.33.0","hf-xet==1.8.0"],check=True,timeout=240)
+    subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","--no-cache-dir","huggingface-hub==1.33.0","hf-xet"],check=True,timeout=240)
     from huggingface_hub import hf_hub_download
+    from importlib.metadata import version
+    REPORT["hf_xet_version"]=version("hf-xet")
     jobs=[]
     for r in ROLES:
         dest=snapshot(PREFIX,r);dest.mkdir(parents=True,exist_ok=True)
@@ -81,12 +83,9 @@ def run():
         return r,n,f,downloaded
     # Nine weight shards and small metadata run concurrently; native Xet also
     # parallelizes chunk retrieval. No separate benchmarking workload.
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        results=list(pool.map(pull,jobs))
-    REPORT["download_seconds"]=round(time.monotonic()-begin,3)
-    REPORT["downloaded_bytes"]=sum(f["bytes"] for _,_,f,_ in results)
-    REPORT["download_mib_s"]=round(REPORT["downloaded_bytes"]/max(.001,REPORT["download_seconds"])/1048576,2)
-    REPORT["phase"]="publish_verified"
+    from concurrent.futures import as_completed
+    REPORT["downloaded_bytes"]=0
+    REPORT["phase"]="parallel_download_and_publish"
     # Object-backed Global: no rename, hard links or lock assumptions. One writer
     # per distinct final key; publish manifest only after every readback passes.
     def publish(item):
@@ -96,9 +95,16 @@ def run():
             shutil.copyfileobj(src,dst,8<<20)
         digest(target,f)
         return f["bytes"]
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        for size in pool.map(publish,results):
-            REPORT["published_bytes"]+=size;REPORT["verified_files"]+=1
+    with ThreadPoolExecutor(max_workers=12) as downloads, ThreadPoolExecutor(max_workers=6) as copies:
+        pending=[]
+        for future in as_completed([downloads.submit(pull,item) for item in jobs]):
+            item=future.result()
+            REPORT["downloaded_bytes"]+=item[2]["bytes"]
+            REPORT["download_seconds"]=round(time.monotonic()-begin,3)
+            REPORT["download_mib_s"]=round(REPORT["downloaded_bytes"]/max(.001,REPORT["download_seconds"])/1048576,2)
+            pending.append(copies.submit(publish,item))
+        for future in as_completed(pending):
+            REPORT["published_bytes"]+=future.result();REPORT["verified_files"]+=1
     REPORT["phase"]="final_readback"
     for r in ROLES:
         path=snapshot(PREFIX,r)
@@ -114,11 +120,9 @@ def run():
     if marker.read_bytes()!=raw:raise RuntimeError("receipt readback differs")
     REPORT.update(status="complete",phase="complete",receipt=receipt,receipt_sha256=hashlib.sha256(raw).hexdigest())
 def main():
-    tls=Path("/tmp/stage-tls");tls.mkdir(mode=0o700)
-    for name,key in (("cert.pem","ANVIL_TLS_CERT_B64"),("key.pem","ANVIL_TLS_KEY_B64")):
-        (tls/name).write_bytes(b64decode(os.environ[key]));(tls/name).chmod(0o600)
-    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(tls/"cert.pem",tls/"key.pem")
-    server=ThreadingHTTPServer(("0.0.0.0",8787),Handler);server.socket=ctx.wrap_socket(server.socket,server_side=True)
+    # Only public-model staging aggregates are served, via the previously
+    # qualified CPU HTTP proxy. Token never grants file or command access.
+    server=ThreadingHTTPServer(("0.0.0.0",8787),Handler)
     Thread(target=server.serve_forever,daemon=True).start()
     try:run()
     except Exception as e:

@@ -1,0 +1,52 @@
+name: Anvil CPU acquisition reconciliation and dependency readiness
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-parallel-stage-reconciliation.yml]
+permissions:
+  contents: read
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -q -e '.[s3,independent-certification]' 'huggingface-hub==1.33.0' hf-xet
+      - name: Reconcile exact prior allocation and validate next worker dependencies
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          import json,py_compile,importlib.metadata
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from anvil_parallel_stage_control import Identity,PLAN
+          from anvil_ctde_sequential_control import provider_for,mailbox
+          from hephaestus.providers.runpod.anvil_live_startup import gateway_launch
+          import hf_xet
+          marker="a78114c6636e2aa7bf991583f223e9d03de5edb4"
+          with TemporaryDirectory() as tmp:
+              provider=provider_for("EU-CZ-1",Path(tmp))
+              identity=Identity(marker)
+              box=mailbox(marker)
+              rows=identity.discover(provider)
+              intent=box.allocation_intent(PLAN)
+              terminal=box.read_message("terminal-request")
+              watchdog=box.read_message("terminal-review")
+              source=Path("scripts/anvil_parallel_base_stage.py").read_text()
+              manifest=json.loads(Path("configs/models/anvil_sequential_model_files.json").read_bytes())
+              data={r:manifest[r] for r in ("controller","evaluator","judge")}
+              source=source.replace('M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])',"M="+repr(data),1)
+              compile(source,"stage-worker","exec")
+              py_compile.compile("scripts/anvil_parallel_stage_control.py",doraise=True)
+              entry,cmd=gateway_launch(source.encode())
+              doc={"exact_live_pods":len(rows),"intent_consumed":intent is not None,"controller_cleanup":terminal["cleanup"],"watchdog_cleanup":watchdog["cleanup"],"failure":terminal["failure"],"worker_compiles":True,"compressed_command_bytes":sum(len(x.encode()) for x in entry+cmd),"hf_xet_version":importlib.metadata.version("hf-xet"),"provider_mutation":False}
+              print("CPU_STAGE_RECONCILIATION="+json.dumps(doc,sort_keys=True),flush=True)
+              assert not rows and intent and terminal["cleanup"] and watchdog["cleanup"]
+          PY
