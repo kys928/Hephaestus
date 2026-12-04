@@ -240,6 +240,8 @@ def diagnostic_reason(raw, default):
         ("network_or_dns",(b"temporary failure in name resolution",b"connection refused",b"network is unreachable",b"read timed out",b"connection broken")),
         ("tls_certificate",(b"certificate_verify_failed",b"certificate verify failed")),
         ("package_conflict",(b"has requirement",b"not installed",b"incompatible")),
+        ("replay_manifest_mismatch",(b"role replay differs",)),
+        ("replay_token_boundary",(b"original role replay token boundary differs",)),
         ("permission_denied",(b"permission denied",)),
     ]
     return next((label for label, needles in categories if any(n in data for n in needles)), default)
@@ -266,6 +268,12 @@ def command_failure(step, result):
         reason = reason.decode("ascii")
     else:
         reason = diagnostic_reason(result.stderr, "nonzero_exit")
+    frames=re.findall(rb"^ANVIL_WORKER_FRAME=([A-Za-z0-9_]{1,80}\.py:[0-9]{1,7}:[A-Za-z0-9_<>]{1,80})\r?$",result.stderr,re.MULTILINE)
+    if frames:observations["worker_frames"]=[f.decode("ascii") for f in frames[-12:]]
+    mismatch=re.findall(rb"^ANVIL_REPLAY_MISMATCH=(judge|diagnosis|planner|controller|evaluator):(sha256:[0-9a-f]{64}):(sha256:[0-9a-f]{64})\r?$",result.stderr,re.MULTILINE)
+    if mismatch:
+        role,expected,actual=(v.decode("ascii") for v in mismatch[-1])
+        observations["replay_mismatch"]={"role":role,"expected":expected,"actual":actual}
     return WorkerStepFailure(step, reason, result.returncode, **observations)
 
 

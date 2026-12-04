@@ -4,7 +4,7 @@ This entry point never allocates hardware, reads protected evaluation material,
 or promotes weights. A separate controller must authorize and enforce lease,
 retain compact evidence, and clean up the exact owned Pod.
 """
-import argparse,json,os,re,time
+import argparse,json,os,re,time,sys,traceback
 from pathlib import Path
 from datetime import datetime,timezone
 from hephaestus.schemas.anvil_ctde import ROLES,digest
@@ -31,9 +31,26 @@ ROOT=Path(__file__).resolve().parents[1]
 GLOBAL="cmw51pjsk000007l9a0mv1jga"
 SKU="NVIDIA RTX PRO 6000 Blackwell Server Edition"
 
-def run(plan,expected_ref,root):
-    import torch
+def report_stage(stage):
+    print("ANVIL_WORKER_STAGE="+stage,flush=True)
+
+def admit_replay(role,snapshot,contract,expected):
     from transformers import AutoTokenizer,MistralCommonBackend
+    report_stage("replay_"+role+"_tokenizer")
+    tok=(MistralCommonBackend.from_pretrained(snapshot) if contract.profile(role)["load_kind"]=="mistral3"
+         else AutoTokenizer.from_pretrained(snapshot,local_files_only=True,trust_remote_code=False))
+    report_stage("replay_"+role+"_rows")
+    replay=OriginalRoleReplay(ROOT,role,contract,tok)
+    report_stage("replay_"+role+"_manifest")
+    if replay.manifest_ref!=expected:
+        print("ANVIL_REPLAY_MISMATCH="+role+":"+expected+":"+replay.manifest_ref,file=sys.stderr,flush=True)
+        raise PermissionError("role replay differs")
+    print("CTDE_SEQUENTIAL_ADMITTED="+role,flush=True)
+    return replay
+
+def run(plan,expected_ref,root):
+    report_stage("cuda_probe")
+    import torch
     if digest(plan)!=expected_ref or plan["schema"]!="anvil.ctde-sequential-worker.v1":
         raise PermissionError("worker plan commitment differs")
     if any(key in os.environ for key in ("RUNPOD_API_KEY","RUNPOD_S3_SECRET_ACCESS_KEY","RUNPOD_S3_ACCESS_KEY_ID","GITHUB_TOKEN","HF_TOKEN","ANVIL_POSTGRES_DSN")):
@@ -83,11 +100,13 @@ def run(plan,expected_ref,root):
     if plan.get("retention")!={"mode":"disposable","retain_weights":False,"retain_optimizer":False,
                                "maximum_evidence_bytes":1500000} or "export" in plan:
         raise PermissionError("disposable evidence-only qualification required")
+    report_stage("model_staging")
     local_cache=root/"base-cache"
     stage=stage_missing(manifest,local_cache)
     print("CTDE_SEQUENTIAL_STAGE="+json.dumps(stage),flush=True)
     storage=require_scratch(root,manifest,campaign.epochs)
     print("CTDE_SEQUENTIAL_STORAGE="+json.dumps(storage),flush=True)
+    report_stage("model_manifest")
     roots={r:(local_cache if r in MISSING else volume.mount_path/PRIORITY_DIR) for r in ROLES}
     if any(p.resolve(strict=True)!=p for p in roots.values()):
         raise PermissionError("canonical cache roots required")
@@ -99,14 +118,7 @@ def run(plan,expected_ref,root):
         adapter_source=global_role_archive_source(volume,stack),bucket=GLOBAL,
         adapter_cache=root/"adapters",hf_cache=roots,checkpoint_root=root/"weights",
         verify_snapshot=lambda r,s,p:verify_snapshot(manifest,r,s,p))
-    replay={}
-    for role in ROLES:
-        snap=specialists.snapshots[role]
-        tok=(MistralCommonBackend.from_pretrained(snap) if contract.profile(role)["load_kind"]=="mistral3"
-             else AutoTokenizer.from_pretrained(snap,local_files_only=True,trust_remote_code=False))
-        replay[role]=OriginalRoleReplay(ROOT,role,contract,tok)
-        if replay[role].manifest_ref!=plan["replay_refs"][role]:raise PermissionError("role replay differs")
-        print("CTDE_SEQUENTIAL_ADMITTED="+role,flush=True)
+    replay={r:admit_replay(r,specialists.snapshots[r],contract,plan["replay_refs"][r]) for r in ROLES}
     torch.manual_seed(campaign.seed)
     torch.set_num_threads(2)
     execution_ref=digest({k:plan[k] for k in ("schema","sku","campaign","protocol_ref","registry_ref","model_manifest_ref","train_scenarios_ref","replay_refs")})
@@ -117,6 +129,7 @@ def run(plan,expected_ref,root):
     study=SequentialCTDECampaign(campaign,initial=specialists.initial,runtime=runtime,critic=critic,
         curriculum=AdaptiveCurriculum(seed=campaign.seed),role_replay=replay,journal=journal,authorize=authorize)
     start=time.monotonic()
+    report_stage("cooperative_round")
     results=study.run(specs)
     roles={}
     for role in ROLES:
@@ -126,6 +139,7 @@ def run(plan,expected_ref,root):
             "cold_reload_verified":receipt["checkpoint"]["cold_reload_verified"],
             "changed_parameters":receipt["receipt"]["changed_parameters"],
             "peak_cuda_allocated_bytes":receipt["receipt"]["peak_cuda_allocated_bytes"]}
+    report_stage("evidence_retention")
     retained=evidence(study,results,maximum_bytes=plan["retention"]["maximum_evidence_bytes"])
     return {"schema":"anvil.ctde-sequential-real-result.v1","plan_ref":expected_ref,
             "seed":campaign.seed,"gpu":prop.name,"vram_bytes":prop.total_memory,"pod_id":plan["pod_id"],
@@ -138,4 +152,13 @@ if __name__=="__main__":
     p.add_argument("--expected-plan-ref",required=True)
     p.add_argument("--root",type=Path,required=True)
     a=p.parse_args()
-    print("CTDE_SEQUENTIAL_REAL_RESULT="+json.dumps(run(json.loads(a.plan.read_bytes()),a.expected_plan_ref,a.root)),flush=True)
+    try:
+        print("CTDE_SEQUENTIAL_REAL_RESULT="+json.dumps(run(json.loads(a.plan.read_bytes()),a.expected_plan_ref,a.root)),flush=True)
+    except Exception as exc:
+        from anvil_live_pod_gateway import report_worker_error
+        report_worker_error(exc)
+        for frame in traceback.extract_tb(exc.__traceback__)[-12:]:
+            name=Path(frame.filename).name
+            if re.fullmatch(r"[A-Za-z0-9_]{1,80}\.py",name) and re.fullmatch(r"[A-Za-z0-9_<>]{1,80}",frame.name):
+                print(f"ANVIL_WORKER_FRAME={name}:{frame.lineno}:{frame.name}",file=sys.stderr,flush=True)
+        sys.exit(1)

@@ -23,10 +23,12 @@ class WorkerOperationFailure(RuntimeError):
         allowed_reasons={"archive_rejected","lock_mismatch","externally_managed_environment","disk_exhausted","dependency_hash_mismatch","dependency_unavailable",
                          "network_or_dns","tls_certificate","package_conflict","permission_denied","nonzero_exit",
                          "timeout","process_start_failed","output_ceiling","filesystem_failure","import_failure","effective_environment_mismatch",
-                         "native_library","cuda_out_of_memory","cuda_runtime","generation_timeout","model_integrity","global_mount"}
+                         "native_library","cuda_out_of_memory","cuda_runtime","generation_timeout","model_integrity","global_mount","replay_manifest_mismatch","replay_token_boundary"}
         allowed_stages = {"environment_imports", "cuda_probe", "global_mount", "model_manifest", "diagnosis_adapter",
                           "diagnosis_load", "planner_adapter", "planner_load", "capsule_verification",
                           "specialist_inference"}
+        allowed_stages.update({"model_staging","cooperative_round","evidence_retention"})
+        allowed_stages.update("replay_"+role+"_"+part for role in ("judge","diagnosis","planner","controller","evaluator") for part in ("tokenizer","rows","manifest"))
         allowed_exceptions = {"TypeError", "ValueError", "PermissionError", "FileNotFoundError", "OSError",
                               "RuntimeError", "KeyError", "ImportError", "ModuleNotFoundError", "TimeoutError",
                               "TimeoutExpired", "OutOfMemoryError", "ReadError", "BadZipFile",
@@ -42,6 +44,14 @@ class WorkerOperationFailure(RuntimeError):
                 self.diagnostic["operation_stage"] = detail["operation_stage"]
             if detail.get("exception_type") in allowed_exceptions:
                 self.diagnostic["worker_exception"] = detail["exception_type"]
+            frames=detail.get("worker_frames")
+            if isinstance(frames,list) and 0<len(frames)<=12 and all(isinstance(v,str) and re.fullmatch(r"[A-Za-z0-9_]{1,80}\.py:[0-9]{1,7}:[A-Za-z0-9_<>]{1,80}",v) for v in frames):
+                self.diagnostic["worker_frames"]=frames
+            mismatch=detail.get("replay_mismatch")
+            if (isinstance(mismatch,dict) and set(mismatch)=={"role","expected","actual"}
+                and mismatch["role"] in ("judge","diagnosis","planner","controller","evaluator")
+                and all(isinstance(mismatch[k],str) and re.fullmatch(r"sha256:[0-9a-f]{64}",mismatch[k]) for k in ("expected","actual"))):
+                self.diagnostic["replay_mismatch"]=mismatch
             for key in ("stdout_bytes", "stderr_bytes", "worker_free_disk_bytes"):
                 count = detail.get(key)
                 if type(count) is int and 0 <= count < 2**63:
