@@ -1,4 +1,5 @@
 name: Anvil CTDE offline source and launch contract qualification
+# Requalify the repaired static-rendezvous gateway at the new source.
 on:
   push:
     branches: [feature/anvil-integration]
