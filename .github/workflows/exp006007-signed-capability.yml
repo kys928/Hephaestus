@@ -1,0 +1,87 @@
+name: EXP-006/007 isolated signed staging capability
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/exp006007-signed-capability.yml']
+permissions: {contents: read}
+jobs:
+  capability:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HUGGINGFACE_HUB_TOKEN }}
+      RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+      RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      RUNPOD_S3_ENDPOINT_URL: ${{ vars.RUNPOD_S3_ENDPOINT_URL }}
+      RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+      RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+    steps:
+      - name: Verify gated release and create encrypted, expiring single-object transfer capability
+        shell: bash
+        run: |
+          python -m pip install -q boto3==1.35.99 cryptography==44.0.3 huggingface-hub==0.24.7
+          python - <<'PY'
+          import os,json,hashlib,base64,re
+          from pathlib import Path
+          import boto3
+          from botocore.config import Config
+          from botocore.exceptions import ClientError
+          from huggingface_hub import hf_hub_download, hf_hub_url, get_hf_file_metadata
+          from cryptography.hazmat.primitives import hashes,serialization
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          try:
+              token=False
+              repo="kyutai/moshiko-pytorch-bf16"
+              rev="2bfc9ae6e89079a5cc7ed2a68436010d91a3d289"
+              meta=get_hf_file_metadata(hf_hub_url(repo,"tokenizer-e351c8d8-checkpoint125.safetensors",revision=rev),token=token)
+              if meta.commit_hash!=rev or meta.etag!="09b782f0629851a271227fb9d36db65c041790365f11bbe5d3d59369cf863f50" or not re.fullmatch(r"[a-f0-9]{64}",meta.etag or ""):
+                  raise ValueError("unexpected weight metadata")
+              path=hf_hub_download(repo,"tokenizer_spm_32k_3.model",revision=rev,token=token)
+              digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+              if digest!="78d4336533ddc26f9acf7250d7fb83492152196c6ea4212c841df76933f18d2d":
+                  raise ValueError("original tokenizer mismatch")
+              print("PUBLIC_CODEC_METADATA_VERIFIED=true")
+              print("TOKENIZER_BYTES_AND_SHA256_VERIFIED=true")
+              bucket=os.environ["RUNPOD_NETWORK_VOLUME_ID"]
+              region=os.environ["RUNPOD_DATACENTER_ID"]
+              s3=boto3.client("s3",endpoint_url=os.environ["RUNPOD_S3_ENDPOINT_URL"],
+                  aws_access_key_id=os.environ["RUNPOD_S3_ACCESS_KEY_ID"],
+                  aws_secret_access_key=os.environ["RUNPOD_S3_SECRET_ACCESS_KEY"],
+                  region_name=region.lower(),config=Config(signature_version="s3v4",s3={"addressing_style":"path"}))
+              obj="isolated-validation/20261204-exp006007-1ef2401a/payload.tar.gz"
+              try:
+                  s3.head_object(Bucket=bucket,Key=obj)
+              except ClientError as err:
+                  if str(err.response["Error"]["Code"]) not in ("404","NoSuchKey","NotFound"):
+                      raise
+              else:
+                  raise RuntimeError("staging object already exists")
+              from botocore.auth import S3SigV4Auth
+              from botocore.awsrequest import AWSRequest
+              from botocore.credentials import Credentials
+              from urllib.parse import quote
+              payload_hash="b03cb1fc2eb65e9d388aaaf43f68a775930d6e6e7e914ab9d15482dddbcfa1e7"
+              class BoundSigner(S3SigV4Auth):
+                  def payload(self,request): return payload_hash
+              url=os.environ["RUNPOD_S3_ENDPOINT_URL"].rstrip("/")+"/"+quote(bucket,safe="")+"/"+quote(obj,safe="/")
+              req=AWSRequest(method="PUT",url=url,headers={"Content-Length":"37631","X-Amz-Content-SHA256":payload_hash})
+              cred=Credentials(os.environ["RUNPOD_S3_ACCESS_KEY_ID"],os.environ["RUNPOD_S3_SECRET_ACCESS_KEY"])
+              BoundSigner(cred,"s3",region.lower()).add_auth(req)
+              headers=dict(req.headers.items())
+              if "Authorization" not in headers or headers.get("X-Amz-Content-SHA256")!=payload_hash:
+                  raise ValueError("signed request binding failed")
+              pub=serialization.load_pem_public_key(("-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAjMRcgiq9qiblTBFmNX8F\n0RY4/WDjjGfN1cUxUkLkVqJKNYMuIK/s2W1wXUDKcD69XokXlErr3we+l/PndX/d\nwgbFJcCxgr1e4XacOZBkVeMmsnXyWAAUkTFCDqYftZOy23BcSSV2LdR9Q6QpmPR7\ntRiJKzlhjujeDfHKrHbaRL4uRwSgdB0zmhnnMeQ2emD8RTSxjqKFzIZwgU6VC9qO\nZudPASGEkGEeQdtu6Vz6/rZRcND+23aX4/Dz5qc8TVkfFWf7qZj/CK3qn84zcwEq\nPYAWsJL/zaKJA8KNQDBxDgaGMSF7CwVffKef53zVGTraRzD0kpj6BZ/25ouTt1v4\n0T7Bf7bEjz/EAa0xc8D89iH0e5m7y17MMS8RG3Oa0UEiSTejCp52uTuzISAJmQrR\ngtmvOpSXeSJ93NnymFEJ7q1JyAvPRf6FysV6k8w+SkwZ9VyAedlHhJLLUQhQbK7p\ngtbd1PSTEby1pwIZgdaDm517C/P1y8jQF9MncYQZ1gBFAgMBAAE=\n-----END PUBLIC KEY-----\n").encode())
+              aes=AESGCM.generate_key(bit_length=256)
+              nonce=os.urandom(12)
+              msg=json.dumps({"url":url,"headers":headers,"sha256":"b03cb1fc2eb65e9d388aaaf43f68a775930d6e6e7e914ab9d15482dddbcfa1e7","size":37631}).encode()
+              enc=AESGCM(aes).encrypt(nonce,msg,None)
+              wrap=pub.encrypt(aes,padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+              b64=lambda x:base64.b64encode(x).decode()
+              print("SEALED_ENVELOPE="+json.dumps({"wrapped_key":b64(wrap),"nonce":b64(nonce),"ciphertext":b64(enc)},separators=(",",":")))
+              print("PAID_PODS_CREATED=0")
+          except Exception as e:
+              print("STAGING_CAPABILITY_FAILED="+type(e).__name__)
+              raise SystemExit(1)
+          PY
