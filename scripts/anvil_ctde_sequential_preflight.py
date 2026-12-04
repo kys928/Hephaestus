@@ -3,7 +3,7 @@ import json,os
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
-from hephaestus.providers.runpod.anvil_live_lease import GLOBAL,fundable
+from hephaestus.providers.runpod.anvil_live_lease import GLOBAL
 from hephaestus.providers.runpod.anvil_hardware import valid_region
 
 SKU="NVIDIA RTX PRO 6000 Blackwell Server Edition"
@@ -34,9 +34,14 @@ def main():
         quote=q.quote_gpu(gpu_id=SKU,datacenter_id=candidates[0]["region"])
         if quote.gpu_memory_gb!=96:raise ValueError("exact 96 GB GPU required")
         rate=quote.price_usd_per_hour
+        # Estimates only: never extend the historical paid lease's authority.
+        disk=Decimal("0.08")  # illustrative 500 GB scratch, conservative monthly divisor
+        total=rate+disk
         report.update(per_gpu_hour_usd=str(rate),vram_gb=96,
-              one_hour_gpu_only_fundable=fundable(account,rate,3600,budget=rate),
-              two_hour_gpu_only_fundable=fundable(account,rate,7200,budget=rate*2),
-              four_hour_gpu_only_fundable=fundable(account,rate,14400,budget=rate*4))
+              estimated_disk_hour_usd=str(disk),estimated_total_hour_usd=str(total),
+              estimates_only=True,
+              funding={str(h):not account.autopay_enabled and
+                  account.credit_balance_usd >= (total+account.already_spending_usd_per_hour)*h+Decimal("0.05")
+                  for h in (1,2,4)})
     print("CTDE_SEQUENTIAL_PROVIDER_PREFLIGHT="+json.dumps(report,sort_keys=True),flush=True)
 if __name__=="__main__":main()

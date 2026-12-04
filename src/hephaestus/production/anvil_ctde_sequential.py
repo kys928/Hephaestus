@@ -19,15 +19,17 @@ class SequentialSpecialists:
             raise PermissionError("exact single BF16-capable GPU required")
         self.stack,self.contract=verified_original_roles(registry_ref)
         self.source=dict(registry_ref=registry_ref,adapter_source=adapter_source,bucket=bucket,
-                         adapter_cache=adapter_cache,hf_cache=hf_cache)
-        self.cache=Path(hf_cache).resolve(strict=True)
+                         adapter_cache=adapter_cache)
+        roots=hf_cache if isinstance(hf_cache,dict) else {role:hf_cache for role in ROLES}
+        if set(roots)!=set(ROLES):raise ValueError("exact five cache roots required")
+        self.cache={role:Path(roots[role]).resolve(strict=True) for role in ROLES}
         self.root=Path(checkpoint_root).resolve()
         self.device=device;self.reference_device=reference_device
         self.initial={}
         self.snapshots={}
         for role in ROLES:
             spec=self.stack.resolve(role)
-            snap=self.cache/("models--"+spec.model_id.replace("/","--"))/"snapshots"/spec.revision
+            snap=self.cache[role]/("models--"+spec.model_id.replace("/","--"))/"snapshots"/spec.revision
             if snap.resolve(strict=True)!=snap or verify_snapshot(role,spec,snap) is not True:
                 raise PermissionError("unverified canonical snapshot: "+role)
             self.snapshots[role]=snap
@@ -40,7 +42,7 @@ class SequentialSpecialists:
         if identity.checkpoint_ref==self.initial[role]:
             # Same merged FP32 starting policy in collection and optimization,
             # with BF16 autocast on the same CUDA path; no quantized rollout.
-            actor=load_certified_actor(role,**self.source,device=self.device,update_mode="full",
+            actor=load_certified_actor(role,**self.source,hf_cache=self.cache[role],device=self.device,update_mode="full",
                                        reference_device=None)
             if actor.identity!=identity:raise PermissionError("initial policy differs")
         else:
@@ -69,7 +71,7 @@ class SequentialSpecialists:
             param.requires_grad_(training and "vision_tower" not in name and "multi_modal_projector" not in name)
         actor.autocast_bf16=True
         if training:
-            teacher=load_certified_actor(role,**self.source,device=self.reference_device,update_mode="frozen")
+            teacher=load_certified_actor(role,**self.source,hf_cache=self.cache[role],device=self.reference_device,update_mode="frozen")
             actor.reference=teacher.model
             actor.reference_device=torch.device(self.reference_device)
             actor.reference.eval()

@@ -157,6 +157,8 @@ class SequentialRuntime:
 
     def update(self,identity,records,replay,rows,*,restore_optimizer):
         import torch
+        if not records or not rows or not replay.admits(rows):
+            raise PermissionError("admitted replay and on-policy records required")
         self.release()
         actor=None;optimizer=None;state=None
         if torch.cuda.is_available():torch.cuda.reset_peak_memory_stats()
