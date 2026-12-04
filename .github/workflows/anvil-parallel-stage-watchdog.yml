@@ -29,3 +29,5 @@ jobs:
         run: python scripts/anvil_parallel_stage_control.py prime
       - name: Watch for exact audit Pod
         run: python scripts/anvil_parallel_stage_control.py watch
+
+# Live v2 CPU catalog schema correction; no earlier allocation was consumed.

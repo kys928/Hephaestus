@@ -39,22 +39,23 @@ def select(provider):
     for c in cpus:
         price=usd(c.get("price",{}).get("securePerVcpu",0))
         if price<=0:continue
-        lo=c.get("minVcpu",c.get("minVcpuCount",2));hi=c.get("maxVcpu",c.get("maxVcpuCount",0))
+        lo=c.get("vcpu",{}).get("min",c.get("minVcpu",2));hi=c.get("vcpu",{}).get("max",c.get("maxVcpu",0))
         if not hi:continue
         for n in (64,32,16,8,4,2):
             rate=price*n+DISK_COST
-            if not lo<=n<=hi or rate>MAX_RATE or c.get("diskLimitPerVcpu",DISK)*n<DISK:continue
+            if not lo<=n<=hi or rate>MAX_RATE or c.get("maxContainerDiskGbPerVcpu",c.get("diskLimitPerVcpu",0))*n<DISK:continue
             for dc in c.get("dataCenters",[]):
                 region=dc.get("id") if isinstance(dc,dict) else dc
                 if not isinstance(region,str) or not re.fullmatch(r"[A-Z]{2}-[A-Z]{2,3}-\d+",region):continue
                 stock=dc.get("availability","LOW") if isinstance(dc,dict) else "LOW"
                 if stock not in ("HIGH","MEDIUM","LOW","AVAILABLE"):continue
-                choices.append({"sku":c["id"],"vcpus":n,"region":region,"rate":str(rate),"stock":stock,"ram":float(c.get("ramMultiplier",0))*n})
+                choices.append({"sku":c["id"],"vcpus":n,"region":region,"rate":str(rate),"stock":stock,"ram":float(c.get("ramGbPerVcpu",c.get("ramMultiplier",0)))*n})
     account=q.account()
     if account.autopay_enabled:raise PermissionError("unexpected autopay")
+    print("CPU_STAGE_CANDIDATES="+json.dumps({"before_funding":len(choices),"autopay":account.autopay_enabled,"max_vcpus":max((c["vcpus"] for c in choices),default=0)}),flush=True)
     choices=[c for c in choices if account.credit_balance_usd>=Decimal(c["rate"])+account.already_spending_usd_per_hour+Decimal(".05")]
     if not choices:raise RuntimeError("no fundable CPU configuration")
-    choices.sort(key=lambda c:(-c["vcpus"],-c["ram"],{"HIGH":0,"AVAILABLE":1,"MEDIUM":2,"LOW":3}[c["stock"]],Decimal(c["rate"]),c["region"]))
+    choices.sort(key=lambda c:(-c["vcpus"],-c["ram"],{"HIGH":0,"AVAILABLE":1,"MEDIUM":2,"LOW":3}[c["stock"]],Decimal(c["rate"]),{"EU-NL-1":0,"EU-RO-1":1,"EU-CZ-1":2}.get(c["region"],3),c["region"]))
     return choices[0]
 def check(identity,pod,s):
     identity.owned(pod)
