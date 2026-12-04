@@ -1,5 +1,5 @@
 # Inactive scoped template. Activate once, remove after dispatch.
-name: Anvil sequential CTDE CPU qualification and read-only preflight (final)
+name: Anvil sequential CTDE qualification and readiness
 on:
   push:
     branches: [feature/anvil-integration]
@@ -24,6 +24,7 @@ jobs:
       - run: python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install -q -e '.[test,independent-certification]' numpy==2.1.2 transformers==5.6.2 xgrammar==0.1.23 ninja==1.13.0
       - run: python -m compileall -q src/hephaestus tests scripts
+      - run: PYTHONPATH=scripts python -c 'import json; from pathlib import Path; from anvil_ctde_sequential_models import checkpoint_budget; m=json.loads(Path("configs/models/anvil_sequential_model_files.json").read_bytes()); assert checkpoint_budget(m,1)==435470205268; print(checkpoint_budget(m,1))'
       - run: python -m pytest -q -rs tests/test_anvil_ctde_sequential.py tests/test_anvil_ctde.py tests/test_anvil_ctde_protected.py
   provider-preflight:
     runs-on: ubuntu-latest
