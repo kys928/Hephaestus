@@ -1,0 +1,65 @@
+# Inactive. Activate atomically with the exact GPU qualification.
+name: Anvil sequential CTDE independent exact-Pod watchdog
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-ctde-sequential-watchdog.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualify-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Require exact successful pinned-image qualification
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json,os,time,urllib.request
+          url="https://api.github.com/repos/kys928/Hephaestus/actions/runs/47404302214"
+          req=urllib.request.Request(url,headers={"Authorization":"Bearer "+os.environ["GITHUB_TOKEN"],
+              "Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"})
+          deadline=time.monotonic()+1080
+          while time.monotonic()<deadline:
+              with urllib.request.urlopen(req,timeout=20) as response:
+                  run=json.load(response)
+              if (run.get("head_sha")!="b593fb2a2874b42c3bb6d991558df0f1112c5631"
+                      or run.get("head_branch")!="feature/anvil-integration"
+                      or run.get("path")!=".github/workflows/anvil-ctde-sequential-image-cpu.yml"
+                      or run.get("event")!="push"):
+                  raise SystemExit("qualification identity mismatch")
+              if run["status"]=="completed":
+                  if run["conclusion"]!="success":raise SystemExit("pinned-image qualification failed")
+                  print("Exact pinned-image qualification passed",flush=True)
+                  break
+              time.sleep(15)
+          else:raise SystemExit("qualification gate deadline expired")
+          PY
+  watchdog:
+    needs: qualify-source
+    if: github.repository == 'kys928/Hephaestus' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]'
+      - name: Prime exact audit watchdog
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: python scripts/anvil_ctde_sequential_control.py prime
+      - name: Watch for exact audit Pod
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: python scripts/anvil_ctde_sequential_control.py watch
