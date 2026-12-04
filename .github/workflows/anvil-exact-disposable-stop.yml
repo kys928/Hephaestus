@@ -1,0 +1,77 @@
+name: Anvil exact operator-requested termination
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-exact-disposable-stop.yml]
+permissions:
+  contents: read
+jobs:
+  stop-exact-pod:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]'
+      - name: Terminate exact authorized Pod and verify absence
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          from tempfile import TemporaryDirectory
+          from pathlib import Path
+          from datetime import datetime,timezone
+          import json,os
+          from anvil_ctde_sequential_control import provider_for
+          from hephaestus.providers.runpod.anvil_ctde_sequential_lease import SequentialPodIdentity
+          from hephaestus.providers.runpod.execution import RunPodApiError
+          marker="9f546d3d91ec4efd8e74954e62434ec112fced2e"
+          pod_id="wvmu0ezn50kelb"
+          identity=SequentialPodIdentity(marker)
+          with TemporaryDirectory() as tmp:
+              provider=provider_for("EU-CZ-1",Path(tmp))
+              report={"activation":marker,"pod_id":pod_id,"reason":"operator_requested_slow_model_staging","observed_download_mib_s":0.27,"observed_cache_gib":3.6,"worker_pid":640,"gpu_utilization_percent":0,"gpu_memory_mib":3,"scientific_claim":False}
+              try:
+                  pod=provider.get_pod(pod_id)
+              except RunPodApiError as e:
+                  if e.status_code!=404:raise
+                  report["already_absent"]=True
+              else:
+                  assert identity.owned(pod)==pod_id
+                  report["already_absent"]=False
+                  report["observed_region"]=pod.get("dataCenterId")
+                  report["observed_gpu_hour_rate"]=str(pod.get("costPerHr",pod.get("cost")))
+                  report["observed_status"]=pod.get("desiredStatus",pod.get("status"))
+                  provider.delete_pod(pod_id)
+              # Exact identity only, two authenticated reads, no unrelated Pod mutation.
+              import time
+              for attempt in range(12):
+                  try:
+                      current=provider.get_pod(pod_id)
+                  except RunPodApiError as e:
+                      if e.status_code!=404:raise
+                      time.sleep(3)
+                      try:
+                          current=provider.get_pod(pod_id)
+                      except RunPodApiError as confirm:
+                          if confirm.status_code!=404:raise
+                          report["termination_confirmed"]=True
+                          break
+                  assert identity.owned(current)==pod_id
+                  time.sleep(3)
+              else:raise RuntimeError("exact Pod deletion not confirmed")
+              report["verified_utc"]=datetime.now(timezone.utc).isoformat()
+              print("CTDE_OPERATOR_STOP="+json.dumps(report,sort_keys=True),flush=True)
+              out=Path(os.environ["RUNNER_TEMP"])/"ctde-operator-stop.json"
+              out.write_text(json.dumps(report,indent=2)+"\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ctde-operator-stop-evidence
+          path: ${{ runner.temp }}/ctde-operator-stop.json
+          retention-days: 30
