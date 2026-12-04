@@ -1,0 +1,135 @@
+"""One approved high-throughput CPU staging Pod, with independent lifetime fence."""
+import os,json,time,re
+from pathlib import Path
+from datetime import datetime,timezone,timedelta
+from decimal import Decimal
+from secrets import token_hex
+from hashlib import sha256
+from tempfile import TemporaryDirectory
+import anvil_global_audit_control as audit
+from anvil_ctde_sequential_control import provider_for,mailbox
+from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity,GLOBAL
+from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
+from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing,usd
+from hephaestus.providers.runpod.anvil_live_transport import new_session_tls,DirectAnvilGatewayClient
+from hephaestus.providers.runpod.anvil_live_startup import gateway_launch
+from hephaestus.schemas.anvil_ctde import digest
+from hephaestus.storage.verified import canonical_bytes
+ROOT=Path(__file__).resolve().parents[1]
+LEASE=3600
+MAX_RATE=Decimal("1.00")
+DISK=80
+DISK_COST=Decimal(".02")
+BASE="hephaestus-anvil-parallel-base-stage"
+SCOPE={"schema":"anvil.cpu-base-stage.v1","campaign":"20261204-parallel-01","max_usd":"1.00","seconds":LEASE,"disk":DISK,"max_pods":1,"max_base_bytes":32101346632,"target_mib_s":250}
+PLAN=digest(SCOPE)
+def now():return datetime.now(timezone.utc)
+class Identity(AnvilPodIdentity):
+    @property
+    def name(self):return BASE+"-"+self.operation_id[:32]
+def select(provider):
+    q=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+    base="https://api.runpod.io/v2"
+    assert q._request(base+"/global-volumes/"+GLOBAL,"GET",None)["id"]==GLOBAL
+    status,raw=provider._request("GET","catalog/cpus?include=AVAILABILITY&product=POD")
+    if status!=200:raise RuntimeError("CPU catalog unavailable")
+    cpus=raw.get("cpus",[]) if isinstance(raw,dict) else raw
+    print("CPU_STAGE_CATALOG="+json.dumps(cpus,sort_keys=True)[:18000],flush=True)
+    choices=[]
+    for c in cpus:
+        price=usd(c.get("price",{}).get("securePerVcpu",0))
+        if price<=0:continue
+        lo=c.get("minVcpu",c.get("minVcpuCount",2));hi=c.get("maxVcpu",c.get("maxVcpuCount",0))
+        if not hi:continue
+        for n in (64,32,16,8,4,2):
+            rate=price*n+DISK_COST
+            if not lo<=n<=hi or rate>MAX_RATE or c.get("diskLimitPerVcpu",DISK)*n<DISK:continue
+            for dc in c.get("dataCenters",[]):
+                region=dc.get("id") if isinstance(dc,dict) else dc
+                if not isinstance(region,str) or not re.fullmatch(r"[A-Z]{2}-[A-Z]{2,3}-\d+",region):continue
+                stock=dc.get("availability","LOW") if isinstance(dc,dict) else "LOW"
+                if stock not in ("HIGH","MEDIUM","LOW","AVAILABLE"):continue
+                choices.append({"sku":c["id"],"vcpus":n,"region":region,"rate":str(rate),"stock":stock,"ram":float(c.get("ramMultiplier",0))*n})
+    account=q.account()
+    if account.autopay_enabled:raise PermissionError("unexpected autopay")
+    choices=[c for c in choices if account.credit_balance_usd>=Decimal(c["rate"])+account.already_spending_usd_per_hour+Decimal(".05")]
+    if not choices:raise RuntimeError("no fundable CPU configuration")
+    choices.sort(key=lambda c:(-c["vcpus"],-c["ram"],{"HIGH":0,"AVAILABLE":1,"MEDIUM":2,"LOW":3}[c["stock"]],Decimal(c["rate"]),c["region"]))
+    return choices[0]
+def check(identity,pod,s):
+    identity.owned(pod)
+    cpu=pod.get("cpu") or {}
+    if cpu.get("id")!=s["sku"] or cpu.get("vcpuCount")!=s["vcpus"] or pod.get("gpu") or pod.get("dataCenterId")!=s["region"] or pod.get("mounts")!=GlobalVolumeConfig(GLOBAL).mounts() or pod.get("disk")!=DISK or not 0<usd(pod.get("costPerHr",pod.get("cost")))<=Decimal(s["rate"])-DISK_COST:
+        raise PermissionError("CPU placement differs")
+    return pod
+def main():
+    marker=os.environ["GITHUB_SHA"];mode=os.sys.argv[1]
+    if os.environ.get("GITHUB_REPOSITORY")!="kys928/Hephaestus" or os.environ.get("GITHUB_REF")!="refs/heads/feature/anvil-integration" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1" or os.environ.get("GITHUB_ACTOR")!="kys928":raise PermissionError("fresh authorized activation required")
+    identity=Identity(marker);box=mailbox(marker)
+    with TemporaryDirectory() as tmp:
+        provider=provider_for("EU-CZ-1",Path(tmp)/"provider")
+        if mode=="prime":
+            if identity.discover(provider) or box.allocation_intent(PLAN):raise PermissionError("stage already consumed")
+            print("CPU_STAGE_WATCHDOG_READY=true",flush=True);return
+        known=set();terminal=None
+        if mode=="watch":
+            jobs=audit.read_json(audit.GITHUB+"/actions/runs/"+os.environ["GITHUB_RUN_ID"]+"/jobs",os.environ["GITHUB_TOKEN"])["jobs"]
+            start=datetime.fromisoformat(next(j["started_at"] for j in jobs if j["name"]=="watchdog" and j["status"]=="in_progress").replace("Z","+00:00"))
+            try:
+                while now()<start+timedelta(seconds=LEASE-120):
+                    rows=identity._known_live(provider,known)
+                    if rows:
+                        intent=box.allocation_intent(PLAN)
+                        if not intent or len(rows)!=1:raise PermissionError("unexpected stage Pod")
+                        check(identity,rows[0],intent["placement"])
+                    try:terminal=box.read_message("terminal-request")
+                    except FileNotFoundError:pass
+                    if terminal and terminal.get("cleanup"):break
+                    time.sleep(5)
+            finally:
+                clean=identity.cleanup(provider,known_ids=known)
+                report={"cleanup":clean,"known":sorted(known),"activation":marker,"plan_ref":PLAN}
+                box.publish_message("terminal-review",report)
+                print("CPU_STAGE_WATCHDOG_TERMINAL="+json.dumps(report),flush=True)
+            return
+        failure=None;result=None;selected=None
+        try:
+            audit.WATCHDOG_FILE="anvil-parallel-stage-watchdog.yml"
+            hard=audit.active_watchdog(marker,lease_seconds=LEASE);deadline=hard-timedelta(seconds=180)
+            if identity.discover(provider) or box.allocation_intent(PLAN):raise PermissionError("stage already consumed")
+            selected=select(provider);print("CPU_STAGE_SELECTED="+json.dumps(selected),flush=True)
+            manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
+            assert digest(manifest)=="sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885"
+            data={r:manifest[r] for r in ("controller","evaluator","judge")}
+            token=token_hex(32);print("::add-mask::"+token,flush=True)
+            certificate,tls=new_session_tls(deadline);print("::add-mask::"+tls["ANVIL_TLS_KEY_B64"],flush=True)
+            entry,cmd=gateway_launch((ROOT/"scripts/anvil_parallel_base_stage.py").read_bytes())
+            box.consume_allocation(PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":PLAN,"activation":marker,"placement":selected,"deadline":deadline.isoformat()})
+            body={"name":BASE,"cpu":{"id":selected["sku"],"vcpuCount":selected["vcpus"]},"cloud":"SECURE","dataCenterIds":[selected["region"]],"image":"python:3.12-slim","disk":DISK,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/tcp"],"entrypoint":entry,"cmd":cmd,"env":{**tls,"ANVIL_LIVE_ACTIVATION":marker,"ANVIL_STAGE_TOKEN":token,"ANVIL_STAGE_MANIFEST":json.dumps(data,separators=(",",":"))}}
+            pod=provider._create_pod(body,operation_id=marker);pid=identity.owned(pod);known.add(pid)
+            print("CPU_STAGE_POD="+pid,flush=True)
+            def read():return check(identity,provider.get_pod(pid),selected)
+            read()
+            client=DirectAnvilGatewayClient(pid,token,deadline,certificate,read)
+            while now()<deadline:
+                try:
+                    if client.base is None:client.request("/health")
+                    result=client.request("/report")
+                except (OSError,TimeoutError,ValueError):time.sleep(5);continue
+                print("CPU_STAGE_PROGRESS="+json.dumps(result,sort_keys=True),flush=True)
+                if result.get("status")=="complete":
+                    if result.get("receipt",{}).get("payload_bytes")!=SCOPE["max_base_bytes"] or result["receipt"].get("all_sha256_verified") is not True:raise RuntimeError("incomplete cache receipt")
+                    break
+                if result.get("status")=="failed":raise RuntimeError("parallel staging worker failed")
+                time.sleep(5)
+            else:raise TimeoutError("staging lease expired")
+        except Exception as e:
+            failure={"type":type(e).__name__,"detail":str(e) if str(e) in ("no fundable CPU configuration","parallel staging worker failed","staging lease expired") else None}
+        finally:
+            clean=identity.cleanup(provider,known_ids=known)
+            report={"activation":marker,"plan_ref":PLAN,"placement":selected,"known":sorted(known),"cleanup":clean,"failure":failure,"result":result}
+            box.publish_message("terminal-request",report)
+            print("CPU_STAGE_TERMINAL="+json.dumps(report,sort_keys=True),flush=True)
+            output=Path(os.environ["RUNNER_TEMP"])/"cpu-stage-result.json";output.write_bytes(canonical_bytes(report))
+        if failure:raise SystemExit(1)
+if __name__=="__main__":main()
