@@ -62,6 +62,10 @@ def s3(out):
     with ThreadPoolExecutor(max_workers=12) as pool:
         verified=[r for r in pool.map(head,historical) if r]
     print("CZECH_HISTORICAL_CANDIDATES="+json.dumps(summarize(verified,"czech"),sort_keys=True),flush=True)
+    if os.environ.get("CTDE_HISTORICAL_ONLY")=="1":
+        report={"bucket":BUCKET,"complete":False,"historical_candidates":len(historical),"historical_live_candidates":len(verified),"roles":summarize(verified,"czech"),"read_only":True}
+        out.write_text(json.dumps(report,indent=2));print("CZECH_MODEL_INVENTORY="+json.dumps(report,sort_keys=True),flush=True)
+        return
     # Complete fresh list, retaining only relevant matches and aggregate sizes.
     rows={r["key"]:r for r in verified}; count=total=0;prefixes=Counter();cursor=None;seen=set();complete=False
     start=time.monotonic()
