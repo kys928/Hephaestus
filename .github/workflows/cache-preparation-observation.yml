@@ -1,0 +1,47 @@
+name: Artifact preparation observation
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/cache-preparation-observation.yml']
+permissions: {contents: read}
+jobs:
+  observe:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+    steps:
+      - name: Observe only the named active preparation worker
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error
+          from urllib.parse import quote
+          name="cache-qualification-47536852088-1"
+          def call(method,path,body=None):
+              req=urllib.request.Request("https://api.runpod.io/v2/"+path,data=json.dumps(body).encode() if body is not None else None,method=method,headers={"Authorization":"Bearer "+os.environ["RUNPOD_API_KEY"],"Content-Type":"application/json"})
+              with urllib.request.urlopen(req,timeout=20) as r:
+                  return json.load(r)
+          try:
+              cursor=None
+              matches=[]
+              for _ in range(30):
+                  data=call("GET","pods?limit=1000"+("&cursor="+quote(cursor,safe="") if cursor else ""))
+                  matches.extend(p for p in data["pods"] if p.get("name")==name)
+                  if not data["pagination"]["hasNextPage"]:break
+                  cursor=data["pagination"]["nextCursor"]
+              else:raise RuntimeError("pagination incomplete")
+              print("EXACT_WORKER_COUNT="+str(len(matches)))
+              if len(matches)==1:
+                  pod=matches[0]
+                  print("WORKER_STATUS="+str(pod.get("status")))
+                  if pod.get("status")=="RUNNING":
+                      result=call("POST","pods/"+quote(pod["id"],safe="")+"/exec",{"command":["python","-c","from pathlib import Path; p=Path('/tmp/verified-artifact-cache-status.json'); print(p.read_text() if p.exists() else '{}')"],"timeoutSeconds":10})
+                      if result.get("exitCode")==0 and not result.get("truncated") and not result.get("timedOut"):
+                          p=json.loads(result["stdout"])
+                          print("OBSERVED_CACHE_PROGRESS="+json.dumps({k:p[k] for k in ("state","phase","artifact","bytes_done","bytes_total","failure_type","manifest_sha256","artifact_count","total_bytes") if k in p}))
+          except urllib.error.HTTPError as e:
+              print("OBSERVATION_HTTP_STATUS="+str(e.code))
+          except Exception as e:
+              print("OBSERVATION_FAILURE_TYPE="+type(e).__name__)
+          PY
