@@ -44,6 +44,12 @@ jobs:
           def call(method,path,body=None,timeout=25):
               r=s.request(method,api+path,json=body,timeout=(8,timeout),allow_redirects=False)
               if not 200<=r.status_code<300:
+                  if method=="POST" and path=="pods":
+                      try:
+                          detail=str(r.json().get("detail","")).lower()
+                          labels=[x for x in ("cpu","flavor","disk","image","mount","global","capacity","datacenter","quota","unsupported","invalid","not found","credit","unavailable","memory") if x in detail]
+                          print("ALLOCATION_ERROR_CATEGORIES="+",".join(labels))
+                      except Exception:pass
                   raise RuntimeError("provider_http_"+str(r.status_code))
               return r.json() if r.content else None
           def all_items(path,key):
@@ -119,7 +125,12 @@ jobs:
                       if 0<=age<=120:break
                   time.sleep(5)
               else:raise RuntimeError("watchdog_not_ready")
-              body={"name":name,"cpu":{"id":"cpu3c","vcpuCount":4},"cloud":"SECURE","image":"python:3.11-slim","disk":80,"mounts":{"global":[{"volumeId":volume_id,"path":mount}]},"entrypoint":[],"cmd":["sh","-c","sleep 4800"]}
+              cpu_catalog=call("GET","catalog/cpus?include=AVAILABILITY&product=POD&vcpuCount=4")
+              eligible=[x for x in cpu_catalog["cpus"] if x.get("availability") in ("LOW","MEDIUM","HIGH") and x["vcpu"]["min"]<=4<=x["vcpu"]["max"] and x["ramGbPerVcpu"]>=2 and x.get("dataCenters")]
+              if not eligible:raise RuntimeError("no_available_cpu_flavor")
+              cpu=sorted(eligible,key=lambda x:({"HIGH":0,"MEDIUM":1,"LOW":2}[x["availability"]],-x["ramGbPerVcpu"],x["id"]))[0]
+              print("CPU_FLAVOR_SELECTED="+json.dumps({"id":cpu["id"],"availability":cpu["availability"],"ram_gb":4*cpu["ramGbPerVcpu"]}))
+              body={"name":name,"cpu":{"id":cpu["id"],"vcpuCount":4},"cloud":"SECURE","image":"python:3.11-slim","disk":80,"mounts":{"global":[{"volumeId":volume_id,"path":mount}]},"entrypoint":[],"cmd":["sh","-c","sleep 4800"]}
               attempted=True
               pod=call("POST","pods",body)
               pid=quote(pod["id"],safe="")
