@@ -1,0 +1,37 @@
+name: Global volume placement discovery
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/global-volume-discovery.yml']
+permissions: {contents: read}
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+    steps:
+      - name: Discover existing global volumes without modifying them
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error
+          def get(path):
+              req=urllib.request.Request("https://api.runpod.io/v2/"+path,headers={"Authorization":"Bearer "+os.environ["RUNPOD_API_KEY"]})
+              with urllib.request.urlopen(req,timeout=20) as r:
+                  return json.load(r)
+          try:
+              data=get("global-volumes")
+              volumes=data if isinstance(data,list) else data.get("globalVolumes",data.get("volumes",[]))
+              if not isinstance(volumes,list): raise ValueError("unexpected response")
+              print("GLOBAL_VOLUME_COUNT="+str(len(volumes)))
+              print("GLOBAL_VOLUME_RESPONSE_FIELDS="+",".join(sorted(data.keys())) if isinstance(data,dict) else "GLOBAL_VOLUME_RESPONSE_LIST=true")
+              print("GLOBAL_VOLUME_RECORD_FIELDS="+",".join(sorted(volumes[0].keys())) if volumes else "NO_GLOBAL_VOLUME_RECORD")
+              print("GLOBAL_VOLUME_UNAMBIGUOUS="+str(len(volumes)==1).lower())
+              print("PODS_CREATED=0")
+          except urllib.error.HTTPError as e:
+              print("DISCOVERY_HTTP_STATUS="+str(e.code))
+              raise SystemExit(1)
+          except Exception as e:
+              print("DISCOVERY_FAILURE_TYPE="+type(e).__name__)
+              raise SystemExit(1)
+          PY
