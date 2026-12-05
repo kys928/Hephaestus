@@ -105,7 +105,30 @@ def alarm(*_):
     raise TimeoutError("artifact_deadline")
 
 
+def verify():
+    root = Path(sys.argv[2])
+    expected = sys.argv[3]
+    raw = (root / "manifest.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("manifest hash mismatch")
+    manifest = json.loads(raw)
+    if manifest["status"] != "ready" or len(manifest["artifacts"]) != 3:
+        raise ValueError("manifest incomplete")
+    signal.signal(signal.SIGALRM, alarm)
+    for a in manifest["artifacts"]:
+        signal.setitimer(signal.ITIMER_REAL, 1200)
+        try:
+            if digest(root / a["filename"], a["size"], "fresh_verify", a["key"]) != a["sha256"]:
+                raise ValueError("fresh verification mismatch")
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    report(state="verified",phase="fresh_verify",manifest_sha256=expected,artifact_count=3)
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--verify":
+        verify()
+        return
     mount, root, manifest = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3])
     start = time.monotonic()
     report(state="running", phase="preflight")
@@ -144,7 +167,7 @@ def main():
             local.unlink()
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
-    # A fresh process verifies all persistent bytes, with no HF credential or network fetch.
+    # Publish manifest only after per-artifact close and hash readback.
     receipt = {"schema":1,"status":"ready","artifacts":entries,"local_free_bytes":available,"required_local_bytes":required,"elapsed_seconds":round(time.monotonic()-start,3)}
     raw = json.dumps(receipt,sort_keys=True,allow_nan=False).encode()
     with (root/"manifest.json").open("xb") as f:
