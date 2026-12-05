@@ -17,7 +17,7 @@ from anvil_parallel_stage_control import observe_worker_logs, valid_report
 from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity, GLOBAL
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
 from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, startup_log_signals, CPU_CONTROL_ENV_KEYS, cpu_isolated_gateway_launch
-from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient
+from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient, DirectAnvilGatewayClient, new_session_tls
 from hephaestus.providers.runpod.cost_intelligence import usd
 from hephaestus.schemas.anvil_ctde import digest
 from hephaestus.storage.verified import canonical_bytes
@@ -34,7 +34,7 @@ ROLES = ("controller", "evaluator", "judge")
 SCOPE = {"schema": "anvil.cpu.diagnostic.v1", "campaign": "20261205-qualification-04",
          "max_pods": 1, "seconds": LEASE, "max_usd": "0.025", "region": "EU-CZ-1",
          "cpu": "cpu3c", "vcpus": 2, "disk": 5, "mounts": MOUNTS, "silence_seconds": SILENCE,
-         "downloads": False, "global_writes": False, "gpu": False, "startup_audit": True, "isolated_reexec": True}
+         "downloads": False, "global_writes": False, "gpu": False, "startup_audit": True, "isolated_reexec": True, "transport": "native_and_direct_tls"}
 PLAN = digest(SCOPE)
 
 class Identity(AnvilPodIdentity):
@@ -118,7 +118,7 @@ def accept(channel, report, m):
     return True
 
 def qualified(channels, elapsed, http_503):
-    a, b = channels["native"], channels["proxy"]
+    a, b = channels["native"], channels["direct"]
     return (SILENCE <= elapsed <= SILENCE + 45 and http_503
             and all(c["fresh_reports"] >= 3 and c["inventory"] is not None and c["fault_pending_seen"] for c in (a, b))
             and a["inventory"] == b["inventory"]
@@ -132,11 +132,11 @@ def proxy_observation(client):
         return {"report": None, "http_status": getattr(exc, "code", None), "error_type": type(exc).__name__}
 
 def observe(client, pid, read, deadline, m):
-    channels = {k: new_channel() for k in ("native", "proxy")}
+    channels = {k: new_channel() for k in ("native", "direct")}
     last = time.monotonic()
     http_503 = False
     result = {"qualified": False, "channels": channels, "silence_timeout_seconds": None,
-              "proxy_503_after_fault": False, "startup_signals": []}
+              "direct_503_after_fault": False, "startup_signals": []}
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
             while now() < deadline:
@@ -150,7 +150,7 @@ def observe(client, pid, read, deadline, m):
                         result["bootstrap_failure"] = obs["bootstrap_failure"]
                         print("ANVIL_CPU_DIAG_BOOTSTRAP_FAILURE=" + json.dumps(result["bootstrap_failure"], sort_keys=True), flush=True)
                         raise RuntimeError("structured CPU bootstrap failure")
-                    if key == "proxy" and obs.get("http_status") == 503 and channels[key]["fault_pending_seen"]:
+                    if key == "direct" and obs.get("http_status") == 503 and channels[key]["fault_pending_seen"]:
                         http_503 = True
                     fresh = accept(channels[key], report, m)
                     if fresh:
@@ -234,12 +234,14 @@ def main(mode):
             source = (ROOT / "scripts/anvil_cpu_diagnostic_worker.py").read_text().replace("__EMBEDDED_MANIFEST__", repr(m), 1)
             compile(source, "cpu-diagnostic-worker", "exec")
             _, cmd = cpu_isolated_gateway_launch(source.encode())
+            certificate, tls = new_session_tls(deadline)
+            print("::add-mask::" + tls["ANVIL_TLS_KEY_B64"], flush=True)
             box.consume_allocation(PLAN, {"schema": "anvil.first-live-allocation-intent.v1", "plan_ref": PLAN,
                                          "activation": marker, "placement": SCOPE, "deadline": deadline.isoformat()})
             body = {"name": BASE, "cpu": {"id": "cpu3c", "vcpuCount": 2}, "cloud": "SECURE",
                     "dataCenterIds": ["EU-CZ-1"], "image": "python:3.12-slim", "disk": 5, "mounts": MOUNTS,
-                    "ports": ["8787/http"], "entrypoint": [], "cmd": ["python", "-c"] + cmd,
-                    "env": {"ANVIL_LIVE_ACTIVATION": marker, "ANVIL_STAGE_TOKEN": token, **{k: "" for k in CPU_CONTROL_ENV_KEYS}}}
+                    "ports": ["8787/tcp"], "entrypoint": [], "cmd": ["python", "-c"] + cmd,
+                    "env": {"ANVIL_LIVE_ACTIVATION": marker, "ANVIL_STAGE_TOKEN": token, **tls, **{k: "" for k in CPU_CONTROL_ENV_KEYS}}}
             stage = "provider_create"
             pod = provider._create_pod(body, operation_id=marker)
             pid = identity.owned(pod)
@@ -254,7 +256,7 @@ def main(mode):
             if any(env.get(k) and env.get(k) == os.environ.get(k) for k in CPU_CONTROL_ENV_KEYS):
                 raise PermissionError("controller credential present in provider metadata")
             stage = "dual_channel_fault_test"
-            result = observe(AnvilGatewayClient(pid, token, deadline), pid, read, deadline, m)
+            result = observe(DirectAnvilGatewayClient(pid, token, deadline, certificate, read), pid, read, deadline, m)
             if not result["qualified"]:
                 raise RuntimeError("diagnostic qualification failed")
         except Exception as exc:
