@@ -26,7 +26,7 @@ class DiagnosticTest(unittest.TestCase):
             "expected_bytes": 32101346632, "published_bytes": 0,
             "elapsed_seconds": 10.0 * seq, "diagnostic": d.SCOPE["schema"],
             "heartbeat_seq": seq, "fault_pending": seq >= 9, "inventory": self.inventory,
-            "startup_audit": {k: True for k in ("credential_clean", "scratch_ok", "global_mount", "loopback_ok", "python_pip", "hf_https", "pypi_https")},
+            "startup_audit": {k: True for k in ("credential_clean", "scratch_ok", "global_mount", "loopback_ok", "python_pip", "hf_https", "pypi_https", "pinned_dependencies", "isolated_reexec")},
         }
 
     def test_exact_bootstrap_and_inventory(self):
@@ -116,6 +116,31 @@ class DiagnosticTest(unittest.TestCase):
         self.assertEqual(states["GITHUB_TOKEN"], {"present": False, "nonempty": False})
         states["RUNPOD_API_KEY"]["value"] = "SECRET_FIXTURE_VALUE"
         self.assertIsNone(cpu_bootstrap_failure("ANVIL_CPU_BOOTSTRAP_FAILURE=" + json.dumps(doc)))
+
+
+    def test_isolated_reexec_drops_provider_key_and_inherited_env(self):
+        import json
+        import subprocess
+        import sys
+        from hephaestus.providers.runpod.anvil_live_startup import CPU_CONTROL_ENV_KEYS, cpu_bootstrap_failure
+        payload = b"import os,sys,json; print('CLEAN='+json.dumps({'isolated':sys.flags.isolated,'keys':sorted(os.environ),'evidence':json.loads(os.environ['ANVIL_ISOLATION_EVIDENCE'])}))"
+        _, cmd = d.cpu_isolated_gateway_launch(payload)
+        env = {k: v for k, v in os.environ.items() if k not in CPU_CONTROL_ENV_KEYS}
+        env.update(RUNPOD_API_KEY="FAKE_POD_KEY_12345", RUNPOD_POD_ID="fixturepod123",
+                   ANVIL_STAGE_TOKEN="fixture", ANVIL_LIVE_ACTIVATION="a"*40, RANDOM_INHERITED="NOT_ALLOWED")
+        p = subprocess.run([sys.executable, "-c"] + cmd, env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("FAKE_POD_KEY_12345", p.stdout + p.stderr)
+        doc = json.loads(next(l[6:] for l in p.stdout.splitlines() if l.startswith("CLEAN=")))
+        self.assertEqual(doc["isolated"], 1)
+        self.assertEqual(set(doc["keys"]), {"PATH", "LANG", "HOME", "ANVIL_STAGE_TOKEN", "ANVIL_LIVE_ACTIVATION", "ANVIL_ISOLATION_EVIDENCE"})
+        self.assertTrue(doc["evidence"]["pre_exec_presence"]["RUNPOD_API_KEY"]["nonempty"])
+        env["GITHUB_TOKEN"] = "FAKE_CONTROL_TOKEN_67890"
+        p = subprocess.run([sys.executable, "-c"] + cmd, env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("FAKE_CONTROL_TOKEN_67890", p.stdout + p.stderr)
+        self.assertNotIn("CLEAN=", p.stdout)
+        self.assertEqual(cpu_bootstrap_failure(p.stdout.strip())["error_type"], "PermissionError")
 
 
 if __name__ == "__main__":
