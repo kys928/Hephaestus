@@ -17,7 +17,7 @@ jobs:
           python - <<'PY'
           import json,os,urllib.request,urllib.error
           from urllib.parse import quote
-          name="cache-qualification-47536852088-1"
+          names={"verified-cache-admission-47539137728-1-cpu","verified-cache-admission-47539137728-1-gpu"}
           def call(method,path,body=None):
               req=urllib.request.Request("https://api.runpod.io/v2/"+path,data=json.dumps(body).encode() if body is not None else None,method=method,headers={"Authorization":"Bearer "+os.environ["RUNPOD_API_KEY"],"Content-Type":"application/json"})
               with urllib.request.urlopen(req,timeout=20) as r:
@@ -27,13 +27,14 @@ jobs:
               matches=[]
               for _ in range(30):
                   data=call("GET","pods?limit=1000"+("&cursor="+quote(cursor,safe="") if cursor else ""))
-                  matches.extend(p for p in data["pods"] if p.get("name")==name)
+                  matches.extend(p for p in data["pods"] if p.get("name") in names)
                   if not data["pagination"]["hasNextPage"]:break
                   cursor=data["pagination"]["nextCursor"]
               else:raise RuntimeError("pagination incomplete")
               print("EXACT_WORKER_COUNT="+str(len(matches)))
               if len(matches)==1:
                   pod=matches[0]
+                  print("WORKER_KIND="+("GPU" if pod.get("gpu") else "CPU"))
                   print("WORKER_STATUS="+str(pod.get("status")))
                   if pod.get("status")=="RUNNING":
                       result=call("POST","pods/"+quote(pod["id"],safe="")+"/exec",{"command":["python","-c","from pathlib import Path; p=Path('/tmp/verified-artifact-cache-status.json'); print(p.read_text() if p.exists() else '{}')"],"timeoutSeconds":10})
