@@ -64,6 +64,7 @@ def run():
     assert set(M)==set(ROLES) and sum(x["bytes"] for e in M.values() for x in e["files"].values())==TOTAL
     if not ROOT.is_mount() or ROOT.is_symlink():raise RuntimeError("Global mount missing")
     if any(k in os.environ for k in ("RUNPOD_API_KEY","RUNPOD_S3_SECRET_ACCESS_KEY","HF_TOKEN","GITHUB_TOKEN")):raise PermissionError("control credential in worker")
+    if sys.flags.isolated != 1 or json.loads(os.environ.get("ANVIL_ISOLATION_EVIDENCE","{}")).get("allowlist_reexec") is not True:raise PermissionError("isolated worker launch required")
     LOCAL.mkdir(mode=0o700,exist_ok=False)
     if shutil.disk_usage(LOCAL).free<TOTAL+8_000_000_000:raise RuntimeError("scratch insufficient")
     REPORT["phase"]="dependency_setup";emit()
