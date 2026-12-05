@@ -1,0 +1,148 @@
+name: Disposable L40S global storage qualification
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/global-l40s-smoke.yml']
+permissions: {contents: read, actions: read}
+concurrency:
+  group: global-l40s-smoke
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [controller, watchdog]
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      GH_TOKEN: ${{ github.token }}
+      ROLE: ${{ matrix.role }}
+    steps:
+      - run: python -m pip install -q requests==2.32.3
+      - name: Time bounded synthetic GPU and global volume qualification
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import hashlib,json,os,re,time
+          from urllib.parse import quote
+          import requests
+          name="duplex-global-smoke-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
+          mount="/workspace-global"
+          root=mount+"/validation/"+name
+          api="https://api.runpod.io/v2/"
+          s=requests.Session()
+          s.headers.update({"Authorization":"Bearer "+os.environ["RUNPOD_API_KEY"]})
+          def call(method,path,body=None,timeout=25):
+              r=s.request(method,api+path,json=body,timeout=(8,timeout),allow_redirects=False)
+              if not 200<=r.status_code<300:
+                  raise RuntimeError("provider_http_"+str(r.status_code))
+              return r.json() if r.content else None
+          def all_items(path,key):
+              items=[]; cursor=None
+              for _ in range(30):
+                  data=call("GET",path+"?limit=1000"+("&cursor="+quote(cursor,safe="") if cursor else ""))
+                  items.extend(data[key])
+                  if not data["pagination"]["hasNextPage"]:return items
+                  cursor=data["pagination"]["nextCursor"]
+              raise RuntimeError("pagination_limit")
+          def ours():
+              return [p for p in all_items("pods","pods") if p.get("name")==name]
+          def cleanup():
+              for _ in range(5):
+                  try:
+                      for p in ours():
+                          try:call("DELETE","pods/"+quote(p["id"],safe=""))
+                          except RuntimeError as e:
+                              if str(e)!="provider_http_404":raise
+                      if not ours():return True
+                  except Exception:pass
+                  time.sleep(5)
+              return False
+          if os.environ["ROLE"]=="watchdog":
+              deadline=time.monotonic()+9*60
+              while time.monotonic()<deadline:
+                  try:
+                      url="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/actions/runs/"+os.environ["GITHUB_RUN_ID"]+"/jobs"
+                      r=requests.get(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]},timeout=12)
+                      r.raise_for_status()
+                      jobs=r.json()["jobs"]
+                      if any(j["name"]=="validate (controller)" and j["status"]=="completed" for j in jobs):break
+                  except Exception:pass
+                  time.sleep(10)
+              ok=cleanup()
+              print("WATCHDOG_CONFIRMED_ABSENT="+str(ok).lower())
+              raise SystemExit(0 if ok else 1)
+          failed=True
+          attempted=False
+          try:
+              volumes=all_items("global-volumes","globalVolumes")
+              if len(volumes)!=1:raise RuntimeError("global_volume_not_unique")
+              volume_id=volumes[0]["id"]
+              if ours():raise RuntimeError("duplicate_run_name")
+              catalog=call("GET","catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1")
+              options=[g for g in catalog["gpus"] if g["id"]=="NVIDIA L40S"]
+              if len(options)!=1:raise RuntimeError("L40S_not_listed")
+              level=options[0].get("availability")
+              print("L40S_GLOBAL_AVAILABILITY="+str(level if level in ("LOW","MEDIUM","HIGH","NONE") else "unknown"))
+              if level not in ("LOW","MEDIUM","HIGH"):raise RuntimeError("L40S_unavailable")
+              body={"name":name,"gpu":{"id":"NVIDIA L40S","count":1,"minCudaVersion":"12.8","minRamPerGpu":32,"minVcpuCountPerGpu":4},"cloud":"SECURE","image":"runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404","disk":60,"mounts":{"global":[{"volumeId":volume_id,"path":mount}]},"entrypoint":[],"cmd":["bash","-lc","sleep 480"]}
+              attempted=True
+              pod=call("POST","pods",body)
+              pid=quote(pod["id"],safe="")
+              print("POD_CREATED=true")
+              deadline=time.monotonic()+270
+              while time.monotonic()<deadline:
+                  pod=call("GET","pods/"+pid)
+                  if pod.get("status")=="RUNNING":break
+                  time.sleep(5)
+              else:raise RuntimeError("startup_timeout")
+              if pod.get("gpu",{}).get("id")!="NVIDIA L40S":raise RuntimeError("unexpected_GPU")
+              if not any(x.get("volumeId")==volume_id and x.get("path")==mount for x in pod.get("mounts",{}).get("global",[])):raise RuntimeError("mount_identity_mismatch")
+              print("L40S_AND_GLOBAL_MOUNT_CONFIGURATION_VERIFIED=true")
+              worker = """import os,sys,torch,json,hashlib,time
+          from pathlib import Path
+          mount,root=sys.argv[1:3]
+          assert any(line.split()[4]==mount for line in Path('/proc/self/mountinfo').read_text().splitlines())
+          assert torch.cuda.device_count()==1
+          assert 'L40S' in torch.cuda.get_device_name(0)
+          assert torch.cuda.is_bf16_supported()
+          torch.manual_seed(17)
+          a=torch.randn((2048,2048),device='cuda',dtype=torch.bfloat16)
+          b=torch.randn((2048,2048),device='cuda',dtype=torch.bfloat16)
+          a.requires_grad_(True)
+          start=time.monotonic()
+          loss=(a@b).float().square().mean()
+          loss.backward()
+          torch.cuda.synchronize()
+          assert torch.isfinite(loss).item() and torch.isfinite(a.grad).all().item()
+          assert a.grad.abs().max().item()>0
+          data=dict(device='L40S',vram_bytes=torch.cuda.get_device_properties(0).total_memory,torch_version=torch.__version__,cuda_version=torch.version.cuda,bf16_forward_backward=True,elapsed_seconds=round(time.monotonic()-start,6),peak_allocated_bytes=torch.cuda.max_memory_allocated(),scope='synthetic_infrastructure_only')
+          p=Path(root)
+          p.mkdir(parents=True,exist_ok=False)
+          raw=json.dumps(data,sort_keys=True,allow_nan=False).encode()
+          (p/'receipt.json').write_bytes(raw)
+          print(json.dumps(dict(receipt_sha256=hashlib.sha256(raw).hexdigest(),**data),sort_keys=True))
+          """
+              def execute(command):
+                  r=call("POST","pods/"+pid+"/exec",{"command":command,"timeoutSeconds":60},timeout=75)
+                  if r.get("timedOut") or r.get("truncated") or r.get("exitCode")!=0:raise RuntimeError("worker_exec_failed")
+                  return r["stdout"].strip()
+              proof=json.loads(execute(["python","-c",worker,mount,root]))
+              assert proof["scope"]=="synthetic_infrastructure_only" and proof["device"]=="L40S" and proof["bf16_forward_backward"] is True
+              digest=execute(["python","-c","import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())",root+"/receipt.json"])
+              assert re.fullmatch(r"[a-f0-9]{64}",digest) and digest==proof["receipt_sha256"]
+              print("GLOBAL_RECEIPT_REOPEN_VERIFIED=true")
+              print("SYNTHETIC_GPU_PROOF="+json.dumps(proof,sort_keys=True))
+              failed=False
+          except Exception as e:
+              print("CONTROLLER_FAILURE_TYPE="+type(e).__name__)
+              if isinstance(e,RuntimeError) and re.fullmatch(r"(provider_http_[0-9]+|global_volume_not_unique|duplicate_run_name|L40S_not_listed|L40S_unavailable|startup_timeout|unexpected_GPU|mount_identity_mismatch|worker_exec_failed|pagination_limit)",str(e)):
+                  print("CONTROLLED_FAILURE="+str(e))
+          finally:
+              ok=cleanup() if attempted else not ours()
+              print("POD_TERMINATED_AND_ABSENT="+str(ok).lower())
+          raise SystemExit(1 if failed or not ok else 0)
+          PY
