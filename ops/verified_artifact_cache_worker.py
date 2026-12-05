@@ -125,7 +125,34 @@ def verify():
     report(state="verified",phase="fresh_verify",manifest_sha256=expected,artifact_count=3)
 
 
+def copy_verify():
+    root, expected, local = Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+    raw = (root / "manifest.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("manifest hash mismatch")
+    manifest = json.loads(raw)
+    if manifest["status"] != "ready" or len(manifest["artifacts"]) != 3:
+        raise ValueError("manifest incomplete")
+    if local.exists() or shutil.disk_usage(local.parent).free < sum(a["size"] for a in manifest["artifacts"]) + 1024**3:
+        raise ValueError("local storage not eligible")
+    local.mkdir(mode=0o700, exist_ok=False)
+    signal.signal(signal.SIGALRM, alarm)
+    for a in manifest["artifacts"]:
+        signal.setitimer(signal.ITIMER_REAL, 1200)
+        try:
+            src = root / a["filename"]
+            dest = local / "sha256" / a["sha256"] / a["filename"]
+            dest.parent.mkdir(parents=True, exist_ok=False)
+            publish(a, src, dest)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+    report(state="verified", phase="local_materialization", manifest_sha256=expected, artifact_count=3)
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--copy-verify":
+        copy_verify()
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "--verify":
         verify()
         return
