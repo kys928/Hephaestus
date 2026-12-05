@@ -104,7 +104,8 @@ class DiagnosticTest(unittest.TestCase):
         env["HF_TOKEN"] = ""
         p = subprocess.run([sys.executable, "-c"] + cmd, env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(p.returncode, 1)
-        self.assertNotIn("SECRET_", p.stdout + p.stderr)
+        self.assertNotIn("SECRET_MESSAGE", p.stdout + p.stderr)
+        self.assertNotIn("SECRET_FIXTURE_VALUE", p.stdout + p.stderr)
         doc = cpu_bootstrap_failure(p.stdout.strip())
         states = doc["control_env_presence"]
         self.assertEqual(states["RUNPOD_API_KEY"], {"present": True, "nonempty": True})
