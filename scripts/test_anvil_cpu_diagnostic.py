@@ -181,5 +181,29 @@ class DiagnosticTest(unittest.TestCase):
             p.wait(timeout=10)
 
 
+    def test_controller_full_dual_channel_observation_and_silence(self):
+        from datetime import timedelta
+        from unittest.mock import Mock
+        clock = [0.0]
+        def advance(_):
+            clock[0] += 60
+        sequences = [1, 5, 16, 16, 16, 16]
+        native = [{"report": self.event(seq), "http_status": 200} for seq in sequences]
+        direct = [{"report": self.event(seq), "http_status": 200} for seq in sequences[:3]]
+        direct += [{"report": None, "http_status": 503} for _ in range(3)]
+        with patch.object(d, "observe_worker_logs", side_effect=native), \
+             patch.object(d, "proxy_observation", side_effect=direct), \
+             patch.object(d.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(d.time, "sleep", side_effect=advance), \
+             patch.object(d, "startup_log_signals", return_value=[]), \
+             patch.dict(os.environ, {"RUNPOD_API_KEY": "fixture"}):
+            result = d.observe(Mock(), "fixture", lambda: {}, d.now()+timedelta(seconds=30), self.m)
+        self.assertTrue(result["qualified"], result)
+        self.assertEqual(result["channels"]["native"]["fresh_reports"], 3)
+        self.assertEqual(result["channels"]["direct"]["fresh_reports"], 3)
+        self.assertTrue(result["direct_503_after_fault"])
+        self.assertEqual(result["silence_timeout_seconds"], 180)
+
+
 if __name__ == "__main__":
     unittest.main()
