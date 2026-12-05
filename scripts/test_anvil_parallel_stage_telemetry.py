@@ -11,10 +11,11 @@ class TestStageTelemetry(unittest.TestCase):
         manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
         data={r:manifest[r] for r in ("controller","evaluator","judge")}
         source=(ROOT/"scripts/anvil_parallel_base_stage.py").read_text().replace('M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])',"M="+repr(data),1)
-        entry,cmd=c.gateway_launch(source.encode())
+        entry,cmd=c.cpu_isolated_gateway_launch(source.encode())
         token="a"*64
         env={k:v for k,v in os.environ.items() if k not in ("RUNPOD_API_KEY","RUNPOD_S3_SECRET_ACCESS_KEY","HF_TOKEN","GITHUB_TOKEN")}
         env["ANVIL_STAGE_TOKEN"]=token
+        env["ANVIL_LIVE_ACTIVATION"]="a"*40
         with tempfile.TemporaryFile() as logs:
             p=subprocess.Popen([sys.executable,"-c"]+cmd,env=env,stdout=logs,stderr=logs)
             try:
