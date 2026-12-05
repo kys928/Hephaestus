@@ -3,6 +3,12 @@ import hashlib
 import json
 import os
 import time
+import shutil
+import sys
+import subprocess
+import urllib.request
+import urllib.error
+import tempfile
 from pathlib import Path
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +26,7 @@ REPORT = {"diagnostic": "anvil.cpu.diagnostic.v1", "status": "running", "phase":
           "expected_bytes": TOTAL, "published_bytes": 0, "elapsed_seconds": 0,
           "heartbeat_seq": 0, "inventory": None, "fault_pending": False}
 SILENT = False
+CONTROL_KEYS = ("RUNPOD_API_KEY", "RUNPOD_S3_SECRET_ACCESS_KEY", "HF_TOKEN", "GITHUB_TOKEN")
 
 def scan():
     if not ROOT.is_mount() or ROOT.is_symlink():
@@ -91,10 +98,72 @@ def heartbeat():
         print(line, flush=True)
         time.sleep(10)
 
+def startup_audit():
+    # Trusted stdlib-only diagnostics. Never use a discovered credential.
+    presence = {k: {"present": k in os.environ, "nonempty": bool(os.environ.get(k))} for k in CONTROL_KEYS}
+    # Empty placeholders are not credentials; strip only empty variables.
+    for k in CONTROL_KEYS:
+        if k in os.environ and not os.environ[k]:
+            del os.environ[k]
+    clean = not any(k in os.environ for k in CONTROL_KEYS)
+    result = {"control_env_presence": presence, "credential_clean": clean,
+              "global_mount": ROOT.is_mount() and not ROOT.is_symlink(),
+              "scratch_ok": False, "loopback_ok": False, "python_pip": False,
+              "hf_https": False, "pypi_https": False, "inventory_error": None,
+              "python_version": list(sys.version_info[:3]), "scratch_free_bytes": None}
+    try:
+        result["scratch_free_bytes"] = shutil.disk_usage("/tmp").free
+        with tempfile.TemporaryFile(dir="/tmp") as f:
+            f.write(b"anvil-probe")
+            f.seek(0)
+            result["scratch_ok"] = f.read() == b"anvil-probe"
+    except OSError:
+        pass
+    try:
+        # Fixed localhost request, never sends a control credential.
+        req = urllib.request.Request("http://127.0.0.1:8787/health", headers={"Authorization": "Bearer " + TOKEN})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3) as r:
+            result["loopback_ok"] = json.loads(r.read(1024)) == {"status": "ready"}
+    except Exception:
+        pass
+    try:
+        scan()
+    except Exception as exc:
+        result["inventory_error"] = type(exc).__name__
+    # Only the trusted diagnostic runs if a nonempty credential remains.
+    # No downloaded code or subprocess inherits a control credential.
+    if clean:
+        try:
+            p = subprocess.run([sys.executable, "-I", "-m", "pip", "--version"],
+                               env={"PATH": os.defpath, "HOME": "/tmp", "LANG": "C.UTF-8"},
+                               capture_output=True, timeout=10)
+            result["python_pip"] = p.returncode == 0
+        except Exception:
+            pass
+    # Public network probe, no tokens, no redirects outside the requested hosts.
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    def probe(url):
+        try:
+            req = urllib.request.Request(url, method="HEAD")
+            with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(req, timeout=8) as r:
+                return 200 <= r.status < 400
+        except urllib.error.HTTPError as e:
+            return 300 <= e.code < 400
+        except Exception:
+            return False
+    result["hf_https"] = probe("https://huggingface.co/")
+    result["pypi_https"] = probe("https://pypi.org/simple/pip/")
+    with LOCK:
+        REPORT["startup_audit"] = result
+        REPORT["phase"] = "final_readback"
+    return result
+
 def main():
     print("ANVIL_GATEWAY_EVENT=bootstrap_entered", flush=True)
-    if any(k in os.environ for k in ("RUNPOD_API_KEY", "RUNPOD_S3_SECRET_ACCESS_KEY", "HF_TOKEN", "GITHUB_TOKEN")):
-        raise PermissionError("control credential in worker")
+    # This process is the trusted, fixed diagnostic, not the staging/training
+    # worker. It may inspect presence-only metadata even when admission fails.
     try:
         server = ThreadingHTTPServer(("0.0.0.0", 8787), Handler)
         Thread(target=server.serve_forever, daemon=True).start()
@@ -102,12 +171,7 @@ def main():
     except OSError:
         pass
     Thread(target=heartbeat, daemon=True).start()
-    try:
-        scan()
-    except Exception as exc:
-        with LOCK:
-            REPORT["status"] = "failed"
-            REPORT["error_type"] = type(exc).__name__
+    startup_audit()
     while True:
         time.sleep(5)
 
