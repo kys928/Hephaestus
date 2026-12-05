@@ -45,7 +45,19 @@ jobs:
                   report=r.pop("report",None)
                   channel=d.new_channel()
                   if report is not None:d.accept(channel,report,d.manifest())
-                  print("ANVIL_CPU_AUDIT_SNAPSHOT="+json.dumps({"pod":pod["id"],"direct_mapping_available":mapped,"native":r,"channel":channel},sort_keys=True))
+                  from base64 import b64decode
+                  from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient
+                  direct = d.new_channel()
+                  direct_status = None
+                  try:
+                      env = pod["env"]
+                      client = DirectAnvilGatewayClient(pod["id"],env["ANVIL_STAGE_TOKEN"],d.now()+timedelta(seconds=30),b64decode(env["ANVIL_TLS_CERT_B64"]),lambda: d.check(identity,p.get_pod(pod["id"])))
+                      response = client.request("/report")
+                      direct_status = 200
+                      d.accept(direct,response,d.manifest())
+                  except Exception as exc:
+                      direct_status = {"type":type(exc).__name__,"code":getattr(exc,"code",None)}
+                  print("ANVIL_CPU_AUDIT_SNAPSHOT="+json.dumps({"pod":pod["id"],"direct_mapping_available":mapped,"native":r,"channel":channel,"direct_status":direct_status,"direct":direct},sort_keys=True))
               else:
                   try:
                       t=d.mailbox(activation).read_message("terminal-request")
