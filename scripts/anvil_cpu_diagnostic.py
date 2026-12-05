@@ -16,7 +16,7 @@ from anvil_ctde_sequential_control import provider_for, mailbox
 from anvil_parallel_stage_control import observe_worker_logs, valid_report
 from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity, GLOBAL
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
-from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, startup_log_signals
+from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, startup_log_signals
 from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient
 from hephaestus.providers.runpod.cost_intelligence import usd
 from hephaestus.schemas.anvil_ctde import digest
@@ -138,6 +138,10 @@ def observe(client, pid, read, deadline, m):
                 observations = {"native": native.result(), "proxy": proxy.result()}
                 for key, obs in observations.items():
                     report = obs.pop("report", None)
+                    if key == "native" and obs.get("bootstrap_failure") is not None:
+                        result["bootstrap_failure"] = obs["bootstrap_failure"]
+                        print("ANVIL_CPU_DIAG_BOOTSTRAP_FAILURE=" + json.dumps(result["bootstrap_failure"], sort_keys=True), flush=True)
+                        raise RuntimeError("structured CPU bootstrap failure")
                     if key == "proxy" and obs.get("http_status") == 503 and channels[key]["fault_pending_seen"]:
                         http_503 = True
                     fresh = accept(channels[key], report, m)
@@ -221,7 +225,7 @@ def main(mode):
             print("::add-mask::" + token, flush=True)
             source = (ROOT / "scripts/anvil_cpu_diagnostic_worker.py").read_text().replace("__EMBEDDED_MANIFEST__", repr(m), 1)
             compile(source, "cpu-diagnostic-worker", "exec")
-            _, cmd = gateway_launch(source.encode())
+            _, cmd = cpu_gateway_launch(source.encode())
             box.consume_allocation(PLAN, {"schema": "anvil.first-live-allocation-intent.v1", "plan_ref": PLAN,
                                          "activation": marker, "placement": SCOPE, "deadline": deadline.isoformat()})
             body = {"name": BASE, "cpu": {"id": "cpu3c", "vcpuCount": 2}, "cloud": "SECURE",
