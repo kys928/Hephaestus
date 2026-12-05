@@ -31,7 +31,7 @@ DISK_ALLOWANCE = Decimal(".01")
 MOUNTS = GlobalVolumeConfig(GLOBAL).mounts()
 MANIFEST_REF = "sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885"
 ROLES = ("controller", "evaluator", "judge")
-SCOPE = {"schema": "anvil.cpu.diagnostic.v1", "campaign": "20261205-qualification-04",
+SCOPE = {"schema": "anvil.cpu.diagnostic.v1", "campaign": "20261205-qualification-05",
          "max_pods": 1, "seconds": LEASE, "max_usd": "0.025", "region": "EU-CZ-1",
          "cpu": "cpu3c", "vcpus": 2, "disk": 5, "mounts": MOUNTS, "silence_seconds": SILENCE,
          "downloads": False, "global_writes": False, "gpu": False, "startup_audit": True, "isolated_reexec": True, "transport": "native_and_direct_tls"}
@@ -142,8 +142,8 @@ def observe(client, pid, read, deadline, m):
             while now() < deadline:
                 read()
                 native = pool.submit(observe_worker_logs, pid, deadline)
-                proxy = pool.submit(proxy_observation, client)
-                observations = {"native": native.result(), "proxy": proxy.result()}
+                direct = pool.submit(proxy_observation, client)
+                observations = {"native": native.result(), "direct": direct.result()}
                 for key, obs in observations.items():
                     report = obs.pop("report", None)
                     if key == "native" and obs.get("bootstrap_failure") is not None:
@@ -161,7 +161,7 @@ def observe(client, pid, read, deadline, m):
                 elapsed = time.monotonic() - last
                 if elapsed >= SILENCE:
                     result["silence_timeout_seconds"] = round(elapsed, 2)
-                    result["proxy_503_after_fault"] = http_503
+                    result["direct_503_after_fault"] = http_503
                     result["qualified"] = qualified(channels, elapsed, http_503)
                     break
                 time.sleep(3)
