@@ -26,6 +26,7 @@ class DiagnosticTest(unittest.TestCase):
             "expected_bytes": 32101346632, "published_bytes": 0,
             "elapsed_seconds": 10.0 * seq, "diagnostic": d.SCOPE["schema"],
             "heartbeat_seq": seq, "fault_pending": seq >= 9, "inventory": self.inventory,
+            "startup_audit": {k: True for k in ("credential_clean", "scratch_ok", "global_mount", "loopback_ok", "python_pip", "hf_https", "pypi_https")},
         }
 
     def test_exact_bootstrap_and_inventory(self):
@@ -55,6 +56,8 @@ class DiagnosticTest(unittest.TestCase):
         self.assertFalse(d.qualified(channels, 180, False))
         self.assertFalse(d.qualified(channels, 226, True))
         self.assertTrue(d.qualified(channels, 180, True))
+        b["startup_audit"]["credential_clean"] = False
+        self.assertFalse(d.qualified(channels, 180, True))
 
 
     def test_preheartbeat_exception_is_sanitized_and_terminal(self):
