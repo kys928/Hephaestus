@@ -16,7 +16,7 @@ from anvil_ctde_sequential_control import provider_for, mailbox
 from anvil_parallel_stage_control import observe_worker_logs, valid_report
 from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity, GLOBAL
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
-from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, startup_log_signals, CPU_CONTROL_ENV_KEYS
+from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, startup_log_signals, CPU_CONTROL_ENV_KEYS, cpu_isolated_gateway_launch
 from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient
 from hephaestus.providers.runpod.cost_intelligence import usd
 from hephaestus.schemas.anvil_ctde import digest
@@ -31,10 +31,10 @@ DISK_ALLOWANCE = Decimal(".01")
 MOUNTS = GlobalVolumeConfig(GLOBAL).mounts()
 MANIFEST_REF = "sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885"
 ROLES = ("controller", "evaluator", "judge")
-SCOPE = {"schema": "anvil.cpu.diagnostic.v1", "campaign": "20261205-qualification-03",
+SCOPE = {"schema": "anvil.cpu.diagnostic.v1", "campaign": "20261205-qualification-04",
          "max_pods": 1, "seconds": LEASE, "max_usd": "0.025", "region": "EU-CZ-1",
          "cpu": "cpu3c", "vcpus": 2, "disk": 5, "mounts": MOUNTS, "silence_seconds": SILENCE,
-         "downloads": False, "global_writes": False, "gpu": False, "startup_audit": True}
+         "downloads": False, "global_writes": False, "gpu": False, "startup_audit": True, "isolated_reexec": True}
 PLAN = digest(SCOPE)
 
 class Identity(AnvilPodIdentity):
@@ -90,14 +90,14 @@ def validate_inventory(inv, m):
 
 def audit_passed(a):
     return (isinstance(a, dict) and a.get("credential_clean") is True
-            and all(a.get(k) is True for k in ("scratch_ok", "global_mount", "loopback_ok", "python_pip", "hf_https", "pypi_https")))
+            and all(a.get(k) is True for k in ("scratch_ok", "global_mount", "loopback_ok", "python_pip", "hf_https", "pypi_https", "pinned_dependencies", "isolated_reexec")))
 
 def new_channel():
     return {"last_seq": 0, "fresh_reports": 0, "inventory": None, "fault_pending_seen": False, "startup_audit": None}
 
 def accept(channel, report, m):
     if not (valid_report(report) and report.get("diagnostic") == SCOPE["schema"]
-            and type(report.get("heartbeat_seq")) is int and 1 <= report["heartbeat_seq"] <= 12
+            and type(report.get("heartbeat_seq")) is int and 1 <= report["heartbeat_seq"] <= 18
             and type(report.get("fault_pending")) is bool):
         return False
     if report["heartbeat_seq"] <= channel["last_seq"]:
@@ -233,7 +233,7 @@ def main(mode):
             print("::add-mask::" + token, flush=True)
             source = (ROOT / "scripts/anvil_cpu_diagnostic_worker.py").read_text().replace("__EMBEDDED_MANIFEST__", repr(m), 1)
             compile(source, "cpu-diagnostic-worker", "exec")
-            _, cmd = cpu_gateway_launch(source.encode())
+            _, cmd = cpu_isolated_gateway_launch(source.encode())
             box.consume_allocation(PLAN, {"schema": "anvil.first-live-allocation-intent.v1", "plan_ref": PLAN,
                                          "activation": marker, "placement": SCOPE, "deadline": deadline.isoformat()})
             body = {"name": BASE, "cpu": {"id": "cpu3c", "vcpuCount": 2}, "cloud": "SECURE",
@@ -251,6 +251,8 @@ def main(mode):
             admitted = read()
             env = admitted.get("env") or {}
             print("ANVIL_CPU_PROVIDER_ENV=" + json.dumps({k: {"present": k in env, "nonempty": bool(env.get(k)), "matches_controller": bool(env.get(k)) and env.get(k) == os.environ.get(k)} for k in CPU_CONTROL_ENV_KEYS}, sort_keys=True), flush=True)
+            if any(env.get(k) and env.get(k) == os.environ.get(k) for k in CPU_CONTROL_ENV_KEYS):
+                raise PermissionError("controller credential present in provider metadata")
             stage = "dual_channel_fault_test"
             result = observe(AnvilGatewayClient(pid, token, deadline), pid, read, deadline, m)
             if not result["qualified"]:
