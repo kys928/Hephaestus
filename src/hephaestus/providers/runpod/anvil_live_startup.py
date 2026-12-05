@@ -22,6 +22,9 @@ def gateway_launch(source):
 
 
 
+CPU_CONTROL_ENV_KEYS = ("RUNPOD_API_KEY", "RUNPOD_S3_SECRET_ACCESS_KEY", "HF_TOKEN", "GITHUB_TOKEN")
+
+
 def cpu_gateway_launch(source):
     """Wrap CPU bootstrap itself, including imports and thread creation.
 
@@ -41,7 +44,10 @@ def cpu_gateway_launch(source):
         "    frames.append([name,f.lineno,f.name])\n"
         " kind=type(exc).__name__\n"
         " if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}',kind):kind='UnknownException'\n"
-        " print('ANVIL_CPU_BOOTSTRAP_FAILURE='+json.dumps({'schema':'anvil.cpu.bootstrap-failure.v1','error_type':kind,'frames':frames},sort_keys=True),flush=True)\n"
+        " doc={'schema':'anvil.cpu.bootstrap-failure.v1','error_type':kind,'frames':frames}\n"
+        " if kind=='PermissionError':\n"
+        f"  doc['control_env_presence']={{k:{{'present':k in os.environ,'nonempty':bool(os.environ.get(k))}} for k in {CPU_CONTROL_ENV_KEYS!r}}}\n"
+        " print('ANVIL_CPU_BOOTSTRAP_FAILURE='+json.dumps(doc,sort_keys=True),flush=True)\n"
         " raise SystemExit(1) from None\n"
     )
     return entry, [wrapped]
@@ -56,7 +62,7 @@ def cpu_bootstrap_failure(line):
         doc = json.loads(line[len(prefix):])
     except ValueError:
         return None
-    if (not isinstance(doc, dict) or set(doc) != {"schema", "error_type", "frames"}
+    if (not isinstance(doc, dict) or set(doc) not in ({"schema", "error_type", "frames"}, {"schema", "error_type", "frames", "control_env_presence"})
             or doc["schema"] != "anvil.cpu.bootstrap-failure.v1"
             or not isinstance(doc["error_type"], str)
             or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", doc["error_type"])
@@ -69,6 +75,16 @@ def cpu_bootstrap_failure(line):
                 and type(frame[1]) is int and 0 < frame[1] < 10000000
                 and isinstance(frame[2], str) and re.fullmatch(r"[A-Za-z0-9_<>]{1,80}", frame[2])):
             return None
+    if "control_env_presence" in doc:
+        presence = doc["control_env_presence"]
+        if (doc["error_type"] != "PermissionError" or not isinstance(presence, dict)
+                or set(presence) != set(CPU_CONTROL_ENV_KEYS)):
+            return None
+        for state in presence.values():
+            if (not isinstance(state, dict) or set(state) != {"present", "nonempty"}
+                    or type(state["present"]) is not bool or type(state["nonempty"]) is not bool
+                    or (state["nonempty"] and not state["present"])):
+                return None
     return doc
 
 
