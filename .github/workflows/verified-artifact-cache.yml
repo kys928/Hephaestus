@@ -1,0 +1,195 @@
+name: Ephemeral public-release checkpoint cache validation
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/verified-artifact-cache.yml']
+permissions: {contents: read, actions: read}
+concurrency:
+  group: verified-artifact-cache
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [controller, watchdog]
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HUGGINGFACE_HUB_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      ROLE: ${{ matrix.role }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q requests==2.32.3 huggingface-hub==0.24.7
+      - name: Time bounded artifact preparation and verification
+        shell: bash
+        run: |
+          python -u - <<'PY'
+          import datetime,hashlib,json,os,re,time
+          from pathlib import Path
+          from urllib.parse import quote
+          import requests
+          from huggingface_hub import hf_hub_url, get_hf_file_metadata
+          name="cache-qualification-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
+          mount="/workspace-global"
+          root=mount+"/validation/"+name
+          api="https://api.runpod.io/v2/"
+          s=requests.Session()
+          s.headers.update({"Authorization":"Bearer "+os.environ["RUNPOD_API_KEY"]})
+          def call(method,path,body=None,timeout=25):
+              r=s.request(method,api+path,json=body,timeout=(8,timeout),allow_redirects=False)
+              if not 200<=r.status_code<300:
+                  raise RuntimeError("provider_http_"+str(r.status_code))
+              return r.json() if r.content else None
+          def all_items(path,key):
+              items=[]; cursor=None
+              for _ in range(30):
+                  data=call("GET",path+"?limit=1000"+("&cursor="+quote(cursor,safe="") if cursor else ""))
+                  items.extend(data[key])
+                  if not data["pagination"]["hasNextPage"]:return items
+                  cursor=data["pagination"]["nextCursor"]
+              raise RuntimeError("pagination_limit")
+          def ours():
+              return [p for p in all_items("pods","pods") if p.get("name")==name]
+          def cleanup():
+              for _ in range(5):
+                  try:
+                      for p in ours():
+                          try:call("DELETE","pods/"+quote(p["id"],safe=""))
+                          except RuntimeError as e:
+                              if str(e)!="provider_http_404":raise
+                      if not ours():return True
+                  except Exception:pass
+                  time.sleep(5)
+              return False
+          def jobs():
+              url="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/actions/runs/"+os.environ["GITHUB_RUN_ID"]+"/jobs"
+              r=requests.get(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]},timeout=12)
+              r.raise_for_status()
+              return r.json()["jobs"]
+          if os.environ["ROLE"]=="watchdog":
+              deadline=time.monotonic()+82*60
+              while time.monotonic()<deadline:
+                  try:
+                      if any(j["name"]=="validate (controller)" and j["status"]=="completed" for j in jobs()):break
+                  except Exception:pass
+                  time.sleep(15)
+              ok=cleanup()
+              print("WATCHDOG_CONFIRMED_ABSENT="+str(ok).lower())
+              raise SystemExit(0 if ok else 1)
+          failed=True
+          attempted=False
+          start=time.monotonic()
+          try:
+              token=os.environ["HF_TOKEN"]
+              if not token:raise RuntimeError("model_credential_missing")
+              rev="fdaf4090a61cb315c138a1faee287ffd6c716309"
+              model="nvidia/personaplex-7b-v1"
+              expected=[
+                  ("tokenizer","tokenizer_spm_32k_3.model","78d4336533ddc26f9acf7250d7fb83492152196c6ea4212c841df76933f18d2d"),
+                  ("mimi","tokenizer-e351c8d8-checkpoint125.safetensors","09b782f0629851a271227fb9d36db65c041790365f11bbe5d3d59369cf863f50"),
+                  ("base","model.safetensors","db1290db583cdaa6cb4de444ed279e0b586ca2a372b41434b07a7461c8c0e2f4")]
+              manifest=[]
+              for key,filename,sha in expected:
+                  url=hf_hub_url(model,filename,revision=rev)
+                  meta=get_hf_file_metadata(url,token=token,timeout=15)
+                  if meta.commit_hash!=rev or not isinstance(meta.size,int) or meta.size<=0:
+                      raise RuntimeError("release_identity_mismatch")
+                  if meta.etag!=sha:
+                      if key!="tokenizer" or meta.size>8_000_000:raise RuntimeError("weight_identity_mismatch")
+                      r=requests.get(url,headers={"Authorization":"Bearer "+token},timeout=(15,30))
+                      r.raise_for_status()
+                      if len(r.content)!=meta.size or hashlib.sha256(r.content).hexdigest()!=sha:
+                          raise RuntimeError("tokenizer_identity_mismatch")
+                  manifest.append(dict(key=key,filename=filename,sha256=sha,revision=rev,size=meta.size,url=url))
+                  print("REMOTE_IDENTITY_VERIFIED="+json.dumps(dict(artifact=key,bytes=meta.size,sha256=sha)))
+              volumes=all_items("global-volumes","globalVolumes")
+              if len(volumes)!=1:raise RuntimeError("global_volume_not_unique")
+              volume_id=volumes[0]["id"]
+              if ours():raise RuntimeError("duplicate_run_name")
+              for _ in range(12):
+                  guards=[j for j in jobs() if j["name"]=="validate (watchdog)" and j["status"]=="in_progress"]
+                  if guards and guards[0].get("started_at"):
+                      age=time.time()-datetime.datetime.fromisoformat(guards[0]["started_at"].replace("Z","+00:00")).timestamp()
+                      if 0<=age<=120:break
+                  time.sleep(5)
+              else:raise RuntimeError("watchdog_not_ready")
+              body={"name":name,"cpu":{"id":"cpu3c","vcpuCount":4},"cloud":"SECURE","image":"python:3.11-slim","disk":80,"mounts":{"global":[{"volumeId":volume_id,"path":mount}]},"entrypoint":[],"cmd":["sh","-c","sleep 4800"]}
+              attempted=True
+              pod=call("POST","pods",body)
+              pid=quote(pod["id"],safe="")
+              print("CPU_WORKER_CREATED=true")
+              deadline=time.monotonic()+270
+              while time.monotonic()<deadline:
+                  pod=call("GET","pods/"+pid)
+                  if pod.get("status")=="RUNNING":break
+                  time.sleep(5)
+              else:raise RuntimeError("startup_timeout")
+              if pod.get("gpu") or not pod.get("cpu"):raise RuntimeError("unexpected_worker_type")
+              if not any(x.get("volumeId")==volume_id and x.get("path")==mount for x in pod.get("mounts",{}).get("global",[])):raise RuntimeError("mount_identity_mismatch")
+              print("CPU_AND_GLOBAL_MOUNT_CONFIGURATION_VERIFIED=true")
+              def execute(command,env=None):
+                  until=time.monotonic()+60
+                  while True:
+                      try:
+                          body={"command":command,"timeoutSeconds":25}
+                          if env:body["env"]=env
+                          r=call("POST","pods/"+pid+"/exec",body,timeout=35)
+                          break
+                      except RuntimeError as e:
+                          if str(e) not in ("provider_http_409","provider_http_503") or time.monotonic()>=until:raise
+                          time.sleep(5)
+                  if r.get("timedOut") or r.get("truncated") or r.get("exitCode")!=0:
+                      raise RuntimeError("worker_exec_failed")
+                  return r["stdout"].strip()
+              source=Path("ops/verified_artifact_cache_worker.py").read_text()
+              print("PUBLIC_WORKER_SHA256="+hashlib.sha256(source.encode()).hexdigest())
+              chunks=[source[i:i+2000] for i in range(0,len(source),2000)]
+              writer="import pathlib,sys; p=pathlib.Path('/tmp/cache-worker.py'); p.write_text(''.join(sys.argv[1:])); print('installed')"
+              if execute(["python","-c",writer,*chunks])!="installed":raise RuntimeError("worker_install_failed")
+              launch="import subprocess,sys; f=open('/tmp/cache-worker.log','wb'); subprocess.Popen(['timeout','--kill-after=20s','65m','python','-u','/tmp/cache-worker.py',*sys.argv[1:]],stdout=f,stderr=f,stdin=subprocess.DEVNULL,start_new_session=True); print('started')"
+              if execute(["python","-c",launch,mount,root,json.dumps(manifest,separators=(",",":"))],{"HF_TOKEN":token})!="started":raise RuntimeError("worker_launch_failed")
+              # Only structured allowlisted progress, never command output or credentials.
+              def poll(target,seconds):
+                  until=min(time.monotonic()+seconds,start+75*60)
+                  previous=None
+                  while time.monotonic()<until:
+                      raw=execute(["python","-c","from pathlib import Path; p=Path('/tmp/verified-artifact-cache-status.json'); print(p.read_text() if p.exists() else '{}')"])
+                      p=json.loads(raw)
+                      state=p.get("state")
+                      safe={k:p[k] for k in ("state","phase","artifact","bytes_done","bytes_total","failure_type","manifest_sha256","artifact_count","total_bytes") if k in p}
+                      if safe!=previous:
+                          print("CACHE_PROGRESS="+json.dumps(safe,sort_keys=True));previous=safe
+                      if state=="failed":raise RuntimeError("cache_worker_failed")
+                      if state==target:return p
+                      time.sleep(10)
+                  raise RuntimeError("cache_worker_deadline")
+              ready=poll("ready",65*60)
+              digest=ready["manifest_sha256"]
+              if not re.fullmatch(r"[a-f0-9]{64}",digest) or ready["artifact_count"]!=3:raise RuntimeError("manifest_invalid")
+              launch_verify="import subprocess,sys,os; env=dict(os.environ); env.pop('HF_TOKEN',None); f=open('/tmp/cache-verify.log','wb'); subprocess.Popen(['timeout','--kill-after=20s','20m','python','-u','/tmp/cache-worker.py','--verify',*sys.argv[1:]],env=env,stdout=f,stderr=f,stdin=subprocess.DEVNULL,start_new_session=True); print('started')"
+              if execute(["python","-c",launch_verify,root,digest])!="started":raise RuntimeError("verify_launch_failed")
+              verified=poll("verified",20*60)
+              if verified["manifest_sha256"]!=digest:raise RuntimeError("manifest_invalid")
+              receipt=json.loads(execute(["python","-c","import sys; print(open(sys.argv[1]).read())",root+"/manifest.json"]))
+              if receipt["status"]!="ready" or len(receipt["artifacts"])!=3:raise RuntimeError("manifest_invalid")
+              for actual,expected in zip(receipt["artifacts"],manifest):
+                  if any(actual[k]!=expected[k] for k in ("key","filename","size","sha256","revision")):raise RuntimeError("manifest_invalid")
+              print("CACHE_RECEIPT="+json.dumps(receipt,sort_keys=True))
+              print("FRESH_CACHE_ONLY_REHASH_PASSED=true")
+              print("GLOBAL_MANIFEST_SHA256="+digest)
+              failed=False
+          except Exception as e:
+              print("CONTROLLER_FAILURE_TYPE="+type(e).__name__)
+              if isinstance(e,RuntimeError) and re.fullmatch(r"(provider_http_[0-9]+|[a-z_]+)",str(e)):
+                  print("CONTROLLED_FAILURE="+str(e))
+          finally:
+              ok=cleanup() if attempted else not ours()
+              print("CPU_WORKER_TERMINATED_AND_ABSENT="+str(ok).lower())
+          raise SystemExit(1 if failed or not ok else 0)
+          PY
