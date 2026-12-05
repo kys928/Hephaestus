@@ -21,7 +21,7 @@ MAX_RATE=Decimal("1.00")
 DISK=80
 DISK_COST=Decimal(".02")
 BASE="hephaestus-anvil-parallel-base-stage"
-SCOPE={"schema":"anvil.cpu-base-stage.v1","campaign":"20261204-parallel-01","max_usd":"1.00","seconds":LEASE,"disk":DISK,"max_pods":1,"max_base_bytes":32101346632,"target_mib_s":250}
+SCOPE={"schema":"anvil.cpu-base-stage.v1","campaign":"20261205-parallel-02","max_usd":"1.00","seconds":LEASE,"disk":DISK,"max_pods":1,"max_base_bytes":32101346632,"target_mib_s":250}
 PLAN=digest(SCOPE)
 def now():return datetime.now(timezone.utc)
 class Identity(AnvilPodIdentity):

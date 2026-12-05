@@ -59,7 +59,7 @@ def run():
     REPORT["phase"]="dependency_setup"
     env=dict(os.environ,HF_XET_HIGH_PERFORMANCE="1",HF_HUB_DISABLE_TELEMETRY="1",HF_HUB_DISABLE_IMPLICIT_TOKEN="1",HF_HUB_DISABLE_PROGRESS_BARS="1",HF_HOME=str(LOCAL/"hf-home"),HF_XET_CHUNK_CACHE_SIZE_BYTES="0")
     os.environ.update({k:v for k,v in env.items() if k.startswith("HF_")})
-    subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","--no-cache-dir","huggingface-hub==1.33.0","hf-xet"],check=True,timeout=240)
+    subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","--no-cache-dir","huggingface-hub==1.33.0","hf-xet==1.8.0"],check=True,timeout=240)
     from huggingface_hub import hf_hub_download
     from importlib.metadata import version
     REPORT["hf_xet_version"]=version("hf-xet")
