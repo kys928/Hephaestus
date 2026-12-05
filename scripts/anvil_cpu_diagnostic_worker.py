@@ -9,6 +9,8 @@ import subprocess
 import urllib.request
 import urllib.error
 import tempfile
+import ssl
+from base64 import b64decode
 from pathlib import Path
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -130,8 +132,12 @@ def startup_audit():
         pass
     try:
         # Fixed localhost request, never sends a control credential.
-        req = urllib.request.Request("http://127.0.0.1:8787/health", headers={"Authorization": "Bearer " + TOKEN})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3) as r:
+        req = urllib.request.Request("https://127.0.0.1:8787/health", headers={"Authorization": "Bearer " + TOKEN})
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(cadata=b64decode(os.environ["ANVIL_TLS_CERT_B64"]).decode("ascii"))
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)).open(req, timeout=3) as r:
             result["loopback_ok"] = json.loads(r.read(1024)) == {"status": "ready"}
     except Exception:
         pass
@@ -195,6 +201,16 @@ def main():
     # worker. It may inspect presence-only metadata even when admission fails.
     try:
         server = ThreadingHTTPServer(("0.0.0.0", 8787), Handler)
+        with tempfile.TemporaryDirectory(prefix="anvil-tls-") as directory:
+            cert, key = Path(directory)/"cert.pem", Path(directory)/"key.pem"
+            cert.write_bytes(b64decode(os.environ["ANVIL_TLS_CERT_B64"], validate=True))
+            key.touch(mode=0o600)
+            key.write_bytes(b64decode(os.environ["ANVIL_TLS_KEY_B64"], validate=True))
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(cert, key)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+        del os.environ["ANVIL_TLS_KEY_B64"]
         Thread(target=server.serve_forever, daemon=True).start()
         print("ANVIL_GATEWAY_EVENT=listener_bound", flush=True)
     except OSError:
