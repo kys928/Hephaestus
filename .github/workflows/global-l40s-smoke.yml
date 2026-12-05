@@ -26,7 +26,7 @@ jobs:
         shell: bash
         run: |
           python -u - <<'PY'
-          import hashlib,json,os,re,time
+          import hashlib,json,os,re,time,datetime
           from urllib.parse import quote
           import requests
           name="duplex-global-smoke-"+os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
@@ -89,6 +89,17 @@ jobs:
               print("L40S_GLOBAL_AVAILABILITY="+str(level if level in ("LOW","MEDIUM","HIGH","NONE") else "unknown"))
               if level not in ("LOW","MEDIUM","HIGH"):raise RuntimeError("L40S_unavailable")
               body={"name":name,"gpu":{"id":"NVIDIA L40S","count":1,"minCudaVersion":"12.8","minRamPerGpu":32,"minVcpuCountPerGpu":4},"cloud":"SECURE","image":"runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404","disk":60,"mounts":{"global":[{"volumeId":volume_id,"path":mount}]},"entrypoint":[],"cmd":["bash","-lc","sleep 480"]}
+              # The second job must be alive with adequate cleanup time remaining.
+              for _ in range(12):
+                  url="https://api.github.com/repos/"+os.environ["GITHUB_REPOSITORY"]+"/actions/runs/"+os.environ["GITHUB_RUN_ID"]+"/jobs"
+                  r=requests.get(url,headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"]},timeout=12)
+                  r.raise_for_status()
+                  guard=[j for j in r.json()["jobs"] if j["name"]=="validate (watchdog)" and j["status"]=="in_progress"]
+                  if guard and guard[0].get("started_at"):
+                      age=time.time()-datetime.datetime.fromisoformat(guard[0]["started_at"].replace("Z","+00:00")).timestamp()
+                      if 0<=age<=90:break
+                  time.sleep(5)
+              else:raise RuntimeError("watchdog_not_ready")
               attempted=True
               pod=call("POST","pods",body)
               pid=quote(pod["id"],safe="")
@@ -127,8 +138,19 @@ jobs:
           print(json.dumps(dict(receipt_sha256=hashlib.sha256(raw).hexdigest(),**data),sort_keys=True))
           """
               def execute(command):
-                  r=call("POST","pods/"+pid+"/exec",{"command":command,"timeoutSeconds":60},timeout=75)
-                  if r.get("timedOut") or r.get("truncated") or r.get("exitCode")!=0:raise RuntimeError("worker_exec_failed")
+                  # API v2 permits at most 25 seconds. Retry only explicit
+                  # provider-side not-ready responses, never an ambiguous execution.
+                  until=time.monotonic()+60
+                  while True:
+                      try:
+                          r=call("POST","pods/"+pid+"/exec",{"command":command,"timeoutSeconds":25},timeout=35)
+                          break
+                      except RuntimeError as e:
+                          if str(e) not in ("provider_http_409","provider_http_503") or time.monotonic()>=until:raise
+                          time.sleep(5)
+                  if r.get("timedOut") or r.get("truncated") or r.get("exitCode")!=0:
+                      print("EXEC_EXIT_CODE="+str(r.get("exitCode"))+" TIMED_OUT="+str(bool(r.get("timedOut"))).lower())
+                      raise RuntimeError("worker_exec_failed")
                   return r["stdout"].strip()
               proof=json.loads(execute(["python","-c",worker,mount,root]))
               assert proof["scope"]=="synthetic_infrastructure_only" and proof["device"]=="L40S" and proof["bf16_forward_backward"] is True
@@ -139,7 +161,7 @@ jobs:
               failed=False
           except Exception as e:
               print("CONTROLLER_FAILURE_TYPE="+type(e).__name__)
-              if isinstance(e,RuntimeError) and re.fullmatch(r"(provider_http_[0-9]+|global_volume_not_unique|duplicate_run_name|L40S_not_listed|L40S_unavailable|startup_timeout|unexpected_GPU|mount_identity_mismatch|worker_exec_failed|pagination_limit)",str(e)):
+              if isinstance(e,RuntimeError) and re.fullmatch(r"(provider_http_[0-9]+|global_volume_not_unique|duplicate_run_name|L40S_not_listed|L40S_unavailable|startup_timeout|unexpected_GPU|mount_identity_mismatch|worker_exec_failed|watchdog_not_ready|pagination_limit)",str(e)):
                   print("CONTROLLED_FAILURE="+str(e))
           finally:
               ok=cleanup() if attempted else not ours()
