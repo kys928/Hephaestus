@@ -55,3 +55,5 @@ jobs:
           signals=d.startup_log_signals(pid,os.environ["RUNPOD_API_KEY"],d.now()+timedelta(seconds=30))
           print("ANVIL_CPU_DIAG_RECONCILIATION="+json.dumps({"pod":pid,"provider_status":404,"owned_pods":0,"controller_cleanup":True,"watchdog_cleanup":True,"allocation_consumed":True,"post_termination_logs":signals},sort_keys=True))
           PY
+
+# Revalidate exact-value non-disclosure assertions after fixture correction.
