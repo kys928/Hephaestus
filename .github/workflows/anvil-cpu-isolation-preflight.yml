@@ -57,3 +57,5 @@ jobs:
           PY
 
 # Include actual TLS worker loopback regression.
+
+# Revalidate serialized telemetry after real unbuffered subprocess exposed a race.
