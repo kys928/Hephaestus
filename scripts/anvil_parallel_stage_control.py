@@ -12,7 +12,7 @@ from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity,GLOBAL
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
 from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing,usd
 from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient
-from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, cpu_bootstrap_failure
+from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, cpu_bootstrap_failure, cpu_isolated_gateway_launch, CPU_CONTROL_ENV_KEYS
 from hephaestus.schemas.anvil_ctde import digest
 from hephaestus.storage.verified import canonical_bytes
 ROOT=Path(__file__).resolve().parents[1]
@@ -204,11 +204,11 @@ def main():
             source=source.replace('M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])', "M="+repr(data),1)
             if 'M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])' in source:raise RuntimeError("manifest embedding failed")
             compile(source,"stage-worker","exec")
-            entry,cmd=cpu_gateway_launch(source.encode())
+            entry,cmd=cpu_isolated_gateway_launch(source.encode())
             # Known working CPU command form; no direct TCP mapping prerequisite.
             cmd=["python","-c"]+cmd;entry=[]
             box.consume_allocation(PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":PLAN,"activation":marker,"placement":selected,"deadline":deadline.isoformat()})
-            body={"name":BASE,"cpu":{"id":selected["sku"],"vcpuCount":selected["vcpus"]},"cloud":"SECURE","dataCenterIds":[selected["region"]],"image":"python:3.12-slim","disk":DISK,"mounts":MOUNTS,"ports":["8787/http"],"entrypoint":entry,"cmd":cmd,"env":{"ANVIL_LIVE_ACTIVATION":marker,"ANVIL_STAGE_TOKEN":token}}
+            body={"name":BASE,"cpu":{"id":selected["sku"],"vcpuCount":selected["vcpus"]},"cloud":"SECURE","dataCenterIds":[selected["region"]],"image":"python:3.12-slim","disk":DISK,"mounts":MOUNTS,"ports":["8787/http"],"entrypoint":entry,"cmd":cmd,"env":{"ANVIL_LIVE_ACTIVATION":marker,"ANVIL_STAGE_TOKEN":token,**{k:"" for k in CPU_CONTROL_ENV_KEYS}}}
             stage="provider_create"
             print("CPU_STAGE_REQUEST_SHAPE="+json.dumps({"cmd_bytes":sum(len(x.encode()) for x in cmd),"env_keys":sorted(body["env"]),"mounts":body["mounts"],"disk":DISK,"cpu":body["cpu"],"ports":body["ports"]}),flush=True)
             provider=provider_for(selected["region"],Path(tmp)/"provider")
@@ -216,7 +216,9 @@ def main():
             print("CPU_STAGE_POD="+pid,flush=True)
             def read():return check(identity,provider.get_pod(pid),selected)
             stage="provider_readback"
-            read()
+            admitted=read()
+            env=admitted.get("env") or {}
+            if any(env.get(k) and env.get(k)==os.environ.get(k) for k in CPU_CONTROL_ENV_KEYS):raise PermissionError("controller credential present in provider metadata")
             stage="worker_report"
             client=AnvilGatewayClient(pid,token,deadline)
             result=observe_worker(client,pid,read,deadline)
