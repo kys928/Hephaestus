@@ -31,7 +31,7 @@ class DiagnosticTest(unittest.TestCase):
     def test_exact_bootstrap_and_inventory(self):
         source = (d.ROOT / "scripts/anvil_cpu_diagnostic_worker.py").read_text().replace(
             "__EMBEDDED_MANIFEST__", repr(self.m), 1)
-        _, cmd = d.gateway_launch(source.encode())
+        _, cmd = d.cpu_gateway_launch(source.encode())
         self.assertEqual(len(cmd), 1)
         self.assertLess(len(cmd[0]), 16384)
         with patch.dict(os.environ, {"ANVIL_STAGE_TOKEN": "fixture"}):
@@ -55,6 +55,42 @@ class DiagnosticTest(unittest.TestCase):
         self.assertFalse(d.qualified(channels, 180, False))
         self.assertFalse(d.qualified(channels, 226, True))
         self.assertTrue(d.qualified(channels, 180, True))
+
+
+    def test_preheartbeat_exception_is_sanitized_and_terminal(self):
+        import io
+        import json
+        import subprocess
+        import sys
+        from datetime import timedelta
+        from unittest.mock import Mock
+        import anvil_parallel_stage_control as c
+        from hephaestus.providers.runpod.anvil_live_startup import cpu_bootstrap_failure
+        _, cmd = d.cpu_gateway_launch(b"raise RuntimeError('NEVER_RETAIN_THIS_MESSAGE')")
+        p = subprocess.run([sys.executable, "-c"] + cmd, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("NEVER_RETAIN_THIS_MESSAGE", p.stdout + p.stderr)
+        doc = cpu_bootstrap_failure(p.stdout.strip())
+        self.assertEqual(doc["error_type"], "RuntimeError")
+        self.assertIsNone(cpu_bootstrap_failure("ANVIL_CPU_BOOTSTRAP_FAILURE=" + json.dumps(dict(doc, secret="x"))))
+        stream = io.BytesIO(b"data: " + json.dumps({"source": "container", "line": p.stdout.strip()}).encode() + b"\n")
+        stream.status = 200
+        opener = Mock()
+        opener.open.return_value = stream
+        deadline = d.now() + timedelta(seconds=30)
+        with patch("urllib.request.build_opener", return_value=opener), patch.dict(os.environ, {"RUNPOD_API_KEY": "fixture"}):
+            observed = c.observe_worker_logs("fixture", deadline)
+        self.assertEqual(observed["bootstrap_failure"], doc)
+        self.assertIsNone(observed["report"])
+        with patch.object(c, "observe_worker_logs", return_value=dict(observed)), patch.object(c.time, "sleep", side_effect=AssertionError("unexpected sleep")):
+            result = c.observe_worker(Mock(), "fixture", lambda: {}, deadline)
+        self.assertEqual(result["bootstrap_failure"], doc)
+        self.assertEqual(result["status"], "failed")
+        with patch.object(d, "observe_worker_logs", return_value=dict(observed)), patch.object(d, "proxy_observation", return_value={"report": None}), patch.object(d, "startup_log_signals", return_value=[]), patch.dict(os.environ, {"RUNPOD_API_KEY": "fixture"}):
+            result = d.observe(Mock(), "fixture", lambda: {}, deadline, self.m)
+        self.assertEqual(result["bootstrap_failure"], doc)
+        self.assertFalse(result["qualified"])
+        self.assertEqual(result["channels"]["native"]["fresh_reports"], 0)
 
 
 if __name__ == "__main__":
