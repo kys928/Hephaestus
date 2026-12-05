@@ -1,9 +1,10 @@
 """Bounded generic controller integration probe using already-published release artifacts."""
-import datetime,hashlib,json,os,re,time,sys
+import base64,datetime,hashlib,json,os,re,time,sys
 from pathlib import Path
 from urllib.parse import quote
 import requests
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from verified_artifact_admission import canonical, gate, progress_state, cleanup, self_test, MAX_AGE, admit_then_allocate
 
 tag=os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
@@ -159,12 +160,21 @@ def controller():
         def allocate_gpu():
             print("ADMISSION_GATE_PASSED=true",flush=True)
             return ready(dict(common,name=prefix+"-gpu",gpu={"id":"NVIDIA L40S","count":1,"minCudaVersion":"12.8","minRamPerGpu":32,"minVcpuCountPerGpu":4},image="runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",disk=60),volume_id,"GPU")
+        signer.public_key().verify(sig,canonical(receipt))
         pid=admit_then_allocate(receipt,expected,time.time(),allocate_gpu)
         check_mount(pid);check_manifest(pid);install(pid)
         launch(pid,["--copy-verify",root,expected_sha,"/tmp/verified-local-checkpoint"])
         poll(pid,"local_materialization")
         code="import torch; assert torch.cuda.device_count()==1 and 'L40S' in torch.cuda.get_device_name(0) and torch.cuda.is_bf16_supported(); print('cuda_ready')"
         if exec_in(pid,["python","-c",code])!="cuda_ready":raise RuntimeError("gpu_probe_failed")
+        # Retain exact receipt and signature privately, not the volume ID in public logs.
+        envelope={"receipt":receipt,"signature":base64.b64encode(sig).decode(),"public_key":base64.b64encode(signer.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)).decode(),"signature_scope":"in_run_controller_authentication_only","local_cache_verified":True}
+        encoded=canonical(envelope).decode()
+        evidence=mount+"/validation/"+prefix+"/admission.json"
+        writer="import sys,pathlib,hashlib; p=pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True,exist_ok=False); f=p.open('xb'); f.write(sys.argv[2].encode()); f.close(); print(hashlib.sha256(p.read_bytes()).hexdigest())"
+        actual=exec_in(pid,["python","-c",writer,evidence,encoded])
+        if actual!=hashlib.sha256(encoded.encode()).hexdigest():raise RuntimeError("evidence_readback_failed")
+        print("PRIVATE_ADMISSION_EVIDENCE_SHA256="+actual,flush=True)
         print("ACTUAL_GPU_LOCAL_CACHE_VERIFIED=true",flush=True)
         print("ADMISSION_FRESHNESS_TEST_SECONDS="+str(MAX_AGE),flush=True)
         failed=False
