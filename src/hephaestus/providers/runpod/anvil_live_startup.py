@@ -76,6 +76,8 @@ def cpu_isolated_gateway_launch(source):
         "env={'PATH':'/usr/local/bin:/usr/bin:/bin','LANG':'C.UTF-8','HOME':'/tmp'}\n"
         "for k in ('ANVIL_STAGE_TOKEN','ANVIL_LIVE_ACTIVATION'):\n"
         " env[k]=os.environ[k]\n"
+        "for k in ('ANVIL_TLS_CERT_B64','ANVIL_TLS_KEY_B64'):\n"
+        " if k in os.environ:env[k]=os.environ[k]\n"
         "evidence={'schema':'anvil.cpu.isolation.v1','pre_exec_presence':presence,'provider_identity_present':bool(pod),'allowlist_reexec':True}\n"
         "env['ANVIL_ISOLATION_EVIDENCE']=json.dumps(evidence,sort_keys=True,separators=(',',':'))\n"
         "print('ANVIL_CPU_ISOLATION='+env['ANVIL_ISOLATION_EVIDENCE'],flush=True)\n"
