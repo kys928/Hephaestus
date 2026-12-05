@@ -20,8 +20,8 @@ LEASE=3600
 MAX_RATE=Decimal("1.00")
 DISK=80
 DISK_COST=Decimal(".02")
-BASE="hephaestus-anvil-parallel-base-stage"
-SCOPE={"schema":"anvil.cpu-base-stage.v1","campaign":"20261205-parallel-02","max_usd":"1.00","seconds":LEASE,"disk":DISK,"max_pods":1,"max_base_bytes":32101346632,"target_mib_s":250}
+BASE="hephaestus-cpu-stage"
+SCOPE={"schema":"anvil.cpu-base-stage.v1","campaign":"20261205-czech-03","max_usd":"1.00","seconds":LEASE,"disk":DISK,"max_pods":1,"max_base_bytes":32101346632,"target_mib_s":250,"region":"EU-CZ-1","cpu":"cpu3c","vcpus":16}
 PLAN=digest(SCOPE)
 def now():return datetime.now(timezone.utc)
 class Identity(AnvilPodIdentity):
@@ -38,15 +38,15 @@ def select(provider):
     choices=[]
     for c in cpus:
         price=usd(c.get("price",{}).get("securePerVcpu",0))
-        if price<=0:continue
+        if price<=0 or c["id"]!="cpu3c":continue
         lo=c.get("vcpu",{}).get("min",c.get("minVcpu",2));hi=c.get("vcpu",{}).get("max",c.get("maxVcpu",0))
         if not hi:continue
-        for n in (64,32,16,8,4,2):
+        for n in (16,):
             rate=price*n+DISK_COST
             if not lo<=n<=hi or rate>MAX_RATE or c.get("maxContainerDiskGbPerVcpu",c.get("diskLimitPerVcpu",0))*n<DISK:continue
             for dc in c.get("dataCenters",[]):
                 region=dc.get("id") if isinstance(dc,dict) else dc
-                if not isinstance(region,str) or not re.fullmatch(r"[A-Z]{2}-[A-Z]{2,3}-\d+",region):continue
+                if region!="EU-CZ-1":continue
                 stock=dc.get("availability","LOW") if isinstance(dc,dict) else "LOW"
                 if stock not in ("HIGH","MEDIUM","LOW","AVAILABLE"):continue
                 choices.append({"sku":c["id"],"vcpus":n,"region":region,"rate":str(rate),"stock":stock,"ram":float(c.get("ramGbPerVcpu",c.get("ramMultiplier",0)))*n})
@@ -60,7 +60,7 @@ def select(provider):
 def check(identity,pod,s):
     identity.owned(pod)
     cpu=pod.get("cpu") or {}
-    if cpu.get("id")!=s["sku"] or cpu.get("vcpuCount")!=s["vcpus"] or pod.get("gpu") or pod.get("dataCenterId")!=s["region"] or pod.get("mounts")!=GlobalVolumeConfig(GLOBAL).mounts() or pod.get("disk")!=DISK or not 0<usd(pod.get("costPerHr",pod.get("cost")))<=Decimal(s["rate"])-DISK_COST:
+    if cpu.get("id")!=s["sku"] or cpu.get("vcpuCount")!=s["vcpus"] or pod.get("gpu") or pod.get("dataCenterId")!=s["region"] or pod.get("mounts")!=audit.MOUNTS or pod.get("disk")!=DISK or not 0<usd(pod.get("costPerHr",pod.get("cost")))<=Decimal(s["rate"])-DISK_COST:
         raise PermissionError("CPU placement differs")
     return pod
 def main():
@@ -110,7 +110,7 @@ def main():
             compile(source,"stage-worker","exec")
             entry,cmd=gateway_launch(source.encode())
             # Known working CPU command form; no direct TCP mapping prerequisite.
-            cmd=entry+cmd;entry=[]
+            cmd=["python","-c"]+cmd;entry=[]
             box.consume_allocation(PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":PLAN,"activation":marker,"placement":selected,"deadline":deadline.isoformat()})
             body={"name":BASE,"cpu":{"id":selected["sku"],"vcpuCount":selected["vcpus"]},"cloud":"SECURE","dataCenterIds":[selected["region"]],"image":"python:3.12-slim","disk":DISK,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/http"],"entrypoint":entry,"cmd":cmd,"env":{"ANVIL_LIVE_ACTIVATION":marker,"ANVIL_STAGE_TOKEN":token}}
             stage="provider_create"
@@ -144,7 +144,10 @@ def main():
                 if hasattr(cause,"read") and row["http_status"]:
                     try:
                         message=cause.read(8192).decode("utf-8","replace").lower()
-                        row["signals"]=[x for x in ("vcpu","capacity","stock","datacenter","mount","volume","disk","image","entrypoint","command","env","port","validation","rate limit","quota","insufficient","permission","invalid") if x in message]
+                        # Report only fixed vocabulary, not arbitrary provider text.
+                        row["body_bytes"]=len(message.encode("utf-8"))
+                        row["body_sha256"]=sha256(message.encode("utf-8")).hexdigest()
+                        row["signals"]=[x for x in ("vcpu","capacity","stock","datacenter","mount","volume","disk","image","entrypoint","command","env","port","validation","rate limit","quota","insufficient","permission","invalid","name","length","long","maximum","characters","cpu","resource","not supported","bad request","failed","unsupported","limit") if x in message]
                     except Exception:pass
                 chain.append(row);cause=cause.__cause__
             failure={"stage":stage,"type":type(e).__name__,"cause_chain":chain,"detail":str(e) if str(e) in ("no fundable CPU configuration","parallel staging worker failed","staging lease expired") else None}
