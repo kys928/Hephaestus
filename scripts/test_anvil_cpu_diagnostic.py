@@ -93,5 +93,26 @@ class DiagnosticTest(unittest.TestCase):
         self.assertEqual(result["channels"]["native"]["fresh_reports"], 0)
 
 
+    def test_credential_guard_reports_only_fixed_presence_booleans(self):
+        import json
+        import subprocess
+        import sys
+        from hephaestus.providers.runpod.anvil_live_startup import CPU_CONTROL_ENV_KEYS, cpu_bootstrap_failure
+        _, cmd = d.cpu_gateway_launch(b"raise PermissionError('SECRET_MESSAGE')")
+        env = {k: v for k, v in os.environ.items() if k not in CPU_CONTROL_ENV_KEYS}
+        env["RUNPOD_API_KEY"] = "SECRET_FIXTURE_VALUE"
+        env["HF_TOKEN"] = ""
+        p = subprocess.run([sys.executable, "-c"] + cmd, env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("SECRET_", p.stdout + p.stderr)
+        doc = cpu_bootstrap_failure(p.stdout.strip())
+        states = doc["control_env_presence"]
+        self.assertEqual(states["RUNPOD_API_KEY"], {"present": True, "nonempty": True})
+        self.assertEqual(states["HF_TOKEN"], {"present": True, "nonempty": False})
+        self.assertEqual(states["GITHUB_TOKEN"], {"present": False, "nonempty": False})
+        states["RUNPOD_API_KEY"]["value"] = "SECRET_FIXTURE_VALUE"
+        self.assertIsNone(cpu_bootstrap_failure("ANVIL_CPU_BOOTSTRAP_FAILURE=" + json.dumps(doc)))
+
+
 if __name__ == "__main__":
     unittest.main()
