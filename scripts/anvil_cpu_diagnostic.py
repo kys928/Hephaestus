@@ -16,7 +16,7 @@ from anvil_ctde_sequential_control import provider_for, mailbox
 from anvil_parallel_stage_control import observe_worker_logs, valid_report
 from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity, GLOBAL
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
-from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, startup_log_signals
+from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, startup_log_signals, CPU_CONTROL_ENV_KEYS
 from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient
 from hephaestus.providers.runpod.cost_intelligence import usd
 from hephaestus.schemas.anvil_ctde import digest
@@ -31,10 +31,10 @@ DISK_ALLOWANCE = Decimal(".01")
 MOUNTS = GlobalVolumeConfig(GLOBAL).mounts()
 MANIFEST_REF = "sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885"
 ROLES = ("controller", "evaluator", "judge")
-SCOPE = {"schema": "anvil.cpu.diagnostic.v1", "campaign": "20261205-qualification-02",
+SCOPE = {"schema": "anvil.cpu.diagnostic.v1", "campaign": "20261205-qualification-03",
          "max_pods": 1, "seconds": LEASE, "max_usd": "0.025", "region": "EU-CZ-1",
          "cpu": "cpu3c", "vcpus": 2, "disk": 5, "mounts": MOUNTS, "silence_seconds": SILENCE,
-         "downloads": False, "global_writes": False, "gpu": False}
+         "downloads": False, "global_writes": False, "gpu": False, "startup_audit": True}
 PLAN = digest(SCOPE)
 
 class Identity(AnvilPodIdentity):
@@ -88,8 +88,12 @@ def validate_inventory(inv, m):
     receipt = inv.get("receipt")
     return isinstance(receipt, dict) and type(receipt.get("present")) is bool
 
+def audit_passed(a):
+    return (isinstance(a, dict) and a.get("credential_clean") is True
+            and all(a.get(k) is True for k in ("scratch_ok", "global_mount", "loopback_ok", "python_pip", "hf_https", "pypi_https")))
+
 def new_channel():
-    return {"last_seq": 0, "fresh_reports": 0, "inventory": None, "fault_pending_seen": False}
+    return {"last_seq": 0, "fresh_reports": 0, "inventory": None, "fault_pending_seen": False, "startup_audit": None}
 
 def accept(channel, report, m):
     if not (valid_report(report) and report.get("diagnostic") == SCOPE["schema"]
@@ -105,6 +109,8 @@ def accept(channel, report, m):
     channel["fresh_reports"] += 1
     if inv is not None:
         channel["inventory"] = inv
+    if report.get("startup_audit") is not None:
+        channel["startup_audit"] = report["startup_audit"]
     if report["fault_pending"]:
         channel["fault_pending_seen"] = True
     if report["status"] == "failed":
@@ -115,7 +121,9 @@ def qualified(channels, elapsed, http_503):
     a, b = channels["native"], channels["proxy"]
     return (SILENCE <= elapsed <= SILENCE + 45 and http_503
             and all(c["fresh_reports"] >= 3 and c["inventory"] is not None and c["fault_pending_seen"] for c in (a, b))
-            and a["inventory"] == b["inventory"])
+            and a["inventory"] == b["inventory"]
+            and a.get("startup_audit") == b.get("startup_audit")
+            and audit_passed(a.get("startup_audit")))
 
 def proxy_observation(client):
     try:
@@ -231,7 +239,7 @@ def main(mode):
             body = {"name": BASE, "cpu": {"id": "cpu3c", "vcpuCount": 2}, "cloud": "SECURE",
                     "dataCenterIds": ["EU-CZ-1"], "image": "python:3.12-slim", "disk": 5, "mounts": MOUNTS,
                     "ports": ["8787/http"], "entrypoint": [], "cmd": ["python", "-c"] + cmd,
-                    "env": {"ANVIL_LIVE_ACTIVATION": marker, "ANVIL_STAGE_TOKEN": token}}
+                    "env": {"ANVIL_LIVE_ACTIVATION": marker, "ANVIL_STAGE_TOKEN": token, **{k: "" for k in CPU_CONTROL_ENV_KEYS}}}
             stage = "provider_create"
             pod = provider._create_pod(body, operation_id=marker)
             pid = identity.owned(pod)
@@ -240,7 +248,9 @@ def main(mode):
             def read():
                 return check(identity, provider.get_pod(pid))
             stage = "provider_admission"
-            read()
+            admitted = read()
+            env = admitted.get("env") or {}
+            print("ANVIL_CPU_PROVIDER_ENV=" + json.dumps({k: {"present": k in env, "nonempty": bool(env.get(k)), "matches_controller": bool(env.get(k)) and env.get(k) == os.environ.get(k)} for k in CPU_CONTROL_ENV_KEYS}, sort_keys=True), flush=True)
             stage = "dual_channel_fault_test"
             result = observe(AnvilGatewayClient(pid, token, deadline), pid, read, deadline, m)
             if not result["qualified"]:
