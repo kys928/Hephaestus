@@ -53,3 +53,5 @@ jobs:
                       t=None
                   print("ANVIL_CPU_AUDIT_SNAPSHOT="+json.dumps({"pod":None,"terminal":t},sort_keys=True))
           PY
+
+# Read the completed startup audit rather than the early bootstrap-only heartbeat.
