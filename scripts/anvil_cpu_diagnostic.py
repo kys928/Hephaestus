@@ -31,7 +31,7 @@ DISK_ALLOWANCE = Decimal(".01")
 MOUNTS = GlobalVolumeConfig(GLOBAL).mounts()
 MANIFEST_REF = "sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885"
 ROLES = ("controller", "evaluator", "judge")
-SCOPE = {"schema": "anvil.cpu.diagnostic.v1", "campaign": "20261205-qualification-01",
+SCOPE = {"schema": "anvil.cpu.diagnostic.v1", "campaign": "20261205-qualification-02",
          "max_pods": 1, "seconds": LEASE, "max_usd": "0.025", "region": "EU-CZ-1",
          "cpu": "cpu3c", "vcpus": 2, "disk": 5, "mounts": MOUNTS, "silence_seconds": SILENCE,
          "downloads": False, "global_writes": False, "gpu": False}
