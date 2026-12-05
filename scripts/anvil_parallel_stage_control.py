@@ -68,6 +68,91 @@ def check(identity,pod,s):
         print("CPU_STAGE_READBACK_MISMATCH="+json.dumps({"fields":failed,"observed_cpu":{k:cpu.get(k) for k in ("id","vcpuCount","memory")},"region":pod.get("dataCenterId"),"disk":pod.get("disk"),"price":str(pod.get("costPerHr",pod.get("cost"))),"mounts_match":fields["mounts"]}),flush=True)
         raise PermissionError("CPU placement differs: "+",".join(failed))
     return pod
+def observe_worker_logs(pid,deadline):
+    """Bounded provider-owned SSE read. Do not retain arbitrary container output."""
+    from urllib.request import Request,build_opener
+    from urllib.error import HTTPError,URLError
+    from hephaestus.providers.runpod.anvil_live_transport import NoRedirect
+    remaining=(deadline-now()).total_seconds()
+    observation={"http_status":None,"events":0,"report":None,"signals":[]}
+    if remaining<=0:return observation
+    req=Request(f"https://api.runpod.io/v2/pods/{pid}/logs?source=container&tail=40",
+        headers={"Authorization":"Bearer "+os.environ["RUNPOD_API_KEY"],"Accept":"text/event-stream"})
+    stop=time.monotonic()+min(8,remaining)
+    try:
+        with build_opener(NoRedirect()).open(req,timeout=min(5,remaining)) as stream:
+            observation["http_status"]=stream.status
+            while time.monotonic()<stop and observation["events"]<60:
+                raw=stream.readline(65537)
+                if not raw:break
+                if len(raw)>65536 or not raw.startswith(b"data:"):continue
+                event=json.loads(raw[5:])
+                line=event.get("line")
+                if not isinstance(line,str) or event.get("source")!="container":continue
+                observation["events"]+=1
+                for signal,needle in (("bootstrap","ANVIL_GATEWAY_EVENT=bootstrap_entered"),("listener","ANVIL_GATEWAY_EVENT=listener_bound"),("traceback","Traceback (most recent call last)")):
+                    if needle in line and signal not in observation["signals"]:observation["signals"].append(signal)
+                if line.startswith("ANVIL_CPU_STAGE_EVENT="):
+                    report=json.loads(line.split("=",1)[1])
+                    if valid_report(report):
+                        old=observation["report"]
+                        if old is None or report["elapsed_seconds"]>=old["elapsed_seconds"]:observation["report"]=report
+                        if report["status"] in ("failed","complete"):break
+    except HTTPError as e:observation["http_status"]=e.code
+    except (OSError,ValueError,TypeError) as e:observation["error_type"]=type(e).__name__
+    return observation
+
+def valid_report(doc):
+    return (isinstance(doc,dict) and doc.get("status") in ("running","failed","complete")
+        and doc.get("phase") in ("startup","dependency_setup","parallel_download","parallel_download_and_publish","final_readback","complete")
+        and doc.get("expected_bytes")==SCOPE["max_base_bytes"]
+        and type(doc.get("elapsed_seconds")) in (int,float)
+        and 0<=doc["elapsed_seconds"]<=LEASE+60
+        and type(doc.get("published_bytes")) is int and 0<=doc["published_bytes"]<=SCOPE["max_base_bytes"])
+def completed_report(doc):
+    r=doc.get("receipt",{})
+    return (doc.get("status")=="complete" and doc.get("published_bytes")==SCOPE["max_base_bytes"]
+        and r.get("payload_bytes")==SCOPE["max_base_bytes"]
+        and r.get("roles")==["controller","evaluator","judge"]
+        and r.get("manifest_ref")=="sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885"
+        and r.get("prefix")=="anvil-base-models-v1-8733d63099a99228"
+        and r.get("all_sha256_verified") is True and r.get("index_verified") is True
+        and doc.get("receipt_sha256")==sha256(json.dumps(r,sort_keys=True,separators=(",",":")).encode()).hexdigest())
+
+def observe_worker(client,pid,read,deadline):
+    from hephaestus.providers.runpod.anvil_live_startup import health_probe,provider_state,startup_log_signals
+    last=None
+    last_report_at=time.monotonic()
+    last_elapsed=-1
+    while now()<deadline:
+        pod=read()
+        # Prefer provider log channel; optional proxy is independent fallback.
+        observed=observe_worker_logs(pid,deadline)
+        report=observed.pop("report")
+        print("CPU_STAGE_LOG_OBSERVATION="+json.dumps(observed,sort_keys=True),flush=True)
+        if report is None:
+            health=health_probe(client)
+            print("CPU_STAGE_PROXY_HEALTH="+json.dumps({"provider":provider_state(pod),"health":health},sort_keys=True),flush=True)
+            if health["reason"]=="ready":
+                try:
+                    candidate=client.request("/report")
+                    if valid_report(candidate):report=candidate
+                except (OSError,ValueError) as e:
+                    print("CPU_STAGE_REPORT_ERROR="+json.dumps({"type":type(e).__name__,"http_status":getattr(e,"code",None)}),flush=True)
+        if report is not None and report["elapsed_seconds"]>last_elapsed:
+            last=report;last_elapsed=report["elapsed_seconds"];last_report_at=time.monotonic()
+            print("CPU_STAGE_PROGRESS="+json.dumps(report,sort_keys=True),flush=True)
+            if report["status"]=="failed":return report
+            if report["status"]=="complete":
+                if not completed_report(report):raise RuntimeError("incomplete cache receipt")
+                return report
+        # Not a download-speed benchmark. Fence loss of observability.
+        if time.monotonic()-last_report_at>=180:
+            print("CPU_STAGE_STARTUP_DIAGNOSTICS="+json.dumps(startup_log_signals(pid,os.environ["RUNPOD_API_KEY"],deadline),sort_keys=True),flush=True)
+            raise TimeoutError("no fresh worker progress for 180 seconds")
+        time.sleep(5)
+    raise TimeoutError("staging lease expired")
+
 def main():
     marker=os.environ["GITHUB_SHA"];mode=os.sys.argv[1]
     if os.environ.get("GITHUB_REPOSITORY")!="kys928/Hephaestus" or os.environ.get("GITHUB_REF")!="refs/heads/feature/anvil-integration" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1" or os.environ.get("GITHUB_ACTOR")!="kys928":raise PermissionError("fresh authorized activation required")
@@ -128,18 +213,8 @@ def main():
             read()
             stage="worker_report"
             client=AnvilGatewayClient(pid,token,deadline)
-            while now()<deadline:
-                try:
-                    read()
-                    result=client.request("/report")
-                except (OSError,TimeoutError,ValueError):time.sleep(5);continue
-                print("CPU_STAGE_PROGRESS="+json.dumps(result,sort_keys=True),flush=True)
-                if result.get("status")=="complete":
-                    if result.get("receipt",{}).get("payload_bytes")!=SCOPE["max_base_bytes"] or result["receipt"].get("all_sha256_verified") is not True:raise RuntimeError("incomplete cache receipt")
-                    break
-                if result.get("status")=="failed":raise RuntimeError("parallel staging worker failed")
-                time.sleep(5)
-            else:raise TimeoutError("staging lease expired")
+            result=observe_worker(client,pid,read,deadline)
+            if result["status"]=="failed":raise RuntimeError("parallel staging worker failed")
         except Exception as e:
             chain=[];cause=e
             while cause is not None and len(chain)<8:
@@ -155,7 +230,7 @@ def main():
                         row["signals"]=[x for x in ("vcpu","capacity","stock","datacenter","mount","volume","disk","image","entrypoint","command","env","port","validation","rate limit","quota","insufficient","permission","invalid","name","length","long","maximum","characters","cpu","resource","not supported","bad request","failed","unsupported","limit") if x in message]
                     except Exception:pass
                 chain.append(row);cause=cause.__cause__
-            failure={"stage":stage,"type":type(e).__name__,"cause_chain":chain,"detail":str(e) if str(e) in ("no fundable CPU configuration","parallel staging worker failed","staging lease expired") else None}
+            failure={"stage":stage,"type":type(e).__name__,"cause_chain":chain,"detail":str(e) if str(e) in ("no fundable CPU configuration","parallel staging worker failed","staging lease expired","no fresh worker progress for 180 seconds") else None}
         finally:
             clean=identity.cleanup(provider,known_ids=known)
             report={"activation":marker,"plan_ref":PLAN,"placement":selected,"known":sorted(known),"cleanup":clean,"failure":failure,"result":result}

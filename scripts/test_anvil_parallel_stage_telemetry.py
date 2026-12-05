@@ -1,0 +1,48 @@
+"""Exercise the actual embedded worker bootstrap and report parser without a paid Pod."""
+import json,os,subprocess,sys,tempfile,time,unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.request import Request,urlopen
+from urllib.error import URLError
+import anvil_parallel_stage_control as c
+ROOT=Path(__file__).resolve().parents[1]
+class TestStageTelemetry(unittest.TestCase):
+    def test_actual_bootstrap_reports_failure_without_mount(self):
+        manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
+        data={r:manifest[r] for r in ("controller","evaluator","judge")}
+        source=(ROOT/"scripts/anvil_parallel_base_stage.py").read_text().replace('M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])',"M="+repr(data),1)
+        entry,cmd=c.gateway_launch(source.encode())
+        token="a"*64
+        env={k:v for k,v in os.environ.items() if k not in ("RUNPOD_API_KEY","RUNPOD_S3_SECRET_ACCESS_KEY","HF_TOKEN","GITHUB_TOKEN")}
+        env["ANVIL_STAGE_TOKEN"]=token
+        with tempfile.TemporaryFile() as logs:
+            p=subprocess.Popen([sys.executable,"-c"]+cmd,env=env,stdout=logs,stderr=logs)
+            try:
+                for _ in range(50):
+                    try:
+                        with urlopen(Request("http://127.0.0.1:8787/report",headers={"Authorization":"Bearer "+token}),timeout=1) as stream:
+                            doc=json.load(stream)
+                        if doc["status"]=="failed":break
+                    except URLError:pass
+                    time.sleep(.1)
+                else:self.fail("actual worker never reported missing mount")
+                self.assertTrue(c.valid_report(doc))
+                self.assertEqual(doc["error_type"],"RuntimeError")
+                logs.seek(0)
+                events=[json.loads(line.split(b"=",1)[1]) for line in logs.readlines() if line.startswith(b"ANVIL_CPU_STAGE_EVENT=")]
+                self.assertTrue(any(x["status"]=="failed" and c.valid_report(x) for x in events))
+            finally:
+                p.terminate();p.wait(timeout=5)
+    def test_log_observation_independent_of_proxy(self):
+        import io
+        from datetime import timedelta
+        from unittest.mock import Mock
+        doc={"status":"failed","phase":"startup","expected_bytes":32101346632,"elapsed_seconds":2,"published_bytes":0}
+        stream=io.BytesIO(b"data: "+json.dumps({"source":"container","line":"ANVIL_CPU_STAGE_EVENT="+json.dumps(doc)}).encode()+b"\n")
+        stream.status=200
+        opener=Mock();opener.open.return_value=stream
+        with patch("urllib.request.build_opener",return_value=opener),patch.dict(os.environ,{"RUNPOD_API_KEY":"fixture"}):
+            self.assertEqual(c.observe_worker_logs("fixture",c.now()+timedelta(seconds=30))["report"],doc)
+        self.assertFalse(c.valid_report(dict(doc,published_bytes=-1)))
+        self.assertFalse(c.completed_report(doc))
+if __name__=="__main__":unittest.main()

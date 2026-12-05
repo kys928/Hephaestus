@@ -15,6 +15,16 @@ PREFIX=ROOT/"anvil-base-models-v1-8733d63099a99228"
 TOKEN=os.environ["ANVIL_STAGE_TOKEN"]
 REPORT={"status":"running","phase":"startup","expected_bytes":TOTAL,"target_mib_s":250,"verified_files":0,"published_bytes":0}
 started=time.monotonic()
+
+def emit():
+    doc=dict(REPORT)
+    doc["elapsed_seconds"]=round(time.monotonic()-started,2)
+    print("ANVIL_CPU_STAGE_EVENT="+json.dumps(doc,sort_keys=True,separators=(",",":")),flush=True)
+
+def progress():
+    while True:
+        emit()
+        time.sleep(10)
 def digest(path,expected):
     if path.is_symlink() or not path.is_file() or path.stat().st_size!=expected["bytes"]:raise ValueError("file length/type differs")
     h=hashlib.sha256()
@@ -56,7 +66,7 @@ def run():
     if any(k in os.environ for k in ("RUNPOD_API_KEY","RUNPOD_S3_SECRET_ACCESS_KEY","HF_TOKEN","GITHUB_TOKEN")):raise PermissionError("control credential in worker")
     LOCAL.mkdir(mode=0o700,exist_ok=False)
     if shutil.disk_usage(LOCAL).free<TOTAL+8_000_000_000:raise RuntimeError("scratch insufficient")
-    REPORT["phase"]="dependency_setup"
+    REPORT["phase"]="dependency_setup";emit()
     env=dict(os.environ,HF_XET_HIGH_PERFORMANCE="1",HF_HUB_DISABLE_TELEMETRY="1",HF_HUB_DISABLE_IMPLICIT_TOKEN="1",HF_HUB_DISABLE_PROGRESS_BARS="1",HF_HOME=str(LOCAL/"hf-home"),HF_XET_CHUNK_CACHE_SIZE_BYTES="0")
     os.environ.update({k:v for k,v in env.items() if k.startswith("HF_")})
     subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","--no-cache-dir","huggingface-hub==1.33.0","hf-xet==1.8.0"],check=True,timeout=240)
@@ -85,7 +95,7 @@ def run():
     # parallelizes chunk retrieval. No separate benchmarking workload.
     from concurrent.futures import as_completed
     REPORT["downloaded_bytes"]=0
-    REPORT["phase"]="parallel_download_and_publish"
+    REPORT["phase"]="parallel_download_and_publish";emit()
     # Object-backed Global: no rename, hard links or lock assumptions. One writer
     # per distinct final key; publish manifest only after every readback passes.
     def publish(item):
@@ -104,8 +114,8 @@ def run():
             REPORT["download_mib_s"]=round(REPORT["downloaded_bytes"]/max(.001,REPORT["download_seconds"])/1048576,2)
             pending.append(copies.submit(publish,item))
         for future in as_completed(pending):
-            REPORT["published_bytes"]+=future.result();REPORT["verified_files"]+=1
-    REPORT["phase"]="final_readback"
+            REPORT["published_bytes"]+=future.result();REPORT["verified_files"]+=1;emit()
+    REPORT["phase"]="final_readback";emit()
     for r in ROLES:
         path=snapshot(PREFIX,r)
         for n,f in M[r]["files"].items():digest(path/n,f)
@@ -118,15 +128,23 @@ def run():
     else:
         with marker.open("wb") as f:f.write(raw)
     if marker.read_bytes()!=raw:raise RuntimeError("receipt readback differs")
-    REPORT.update(status="complete",phase="complete",receipt=receipt,receipt_sha256=hashlib.sha256(raw).hexdigest())
+    REPORT.update(status="complete",phase="complete",receipt=receipt,receipt_sha256=hashlib.sha256(raw).hexdigest());emit()
 def main():
     # Only public-model staging aggregates are served, via the previously
     # qualified CPU HTTP proxy. Token never grants file or command access.
-    server=ThreadingHTTPServer(("0.0.0.0",8787),Handler)
-    Thread(target=server.serve_forever,daemon=True).start()
+    print("ANVIL_GATEWAY_EVENT=bootstrap_entered",flush=True)
+    # Provider container logs are the primary independent evidence channel.
+    # Failure to bind the optional proxy listener does not stop acquisition.
+    try:
+        server=ThreadingHTTPServer(("0.0.0.0",8787),Handler)
+        Thread(target=server.serve_forever,daemon=True).start()
+        print("ANVIL_GATEWAY_EVENT=listener_bound",flush=True)
+    except OSError as e:
+        REPORT["proxy_listener_error"]=type(e).__name__
+    Thread(target=progress,daemon=True).start()
     try:run()
     except Exception as e:
         import traceback
-        REPORT.update(status="failed",error_type=type(e).__name__,frames=[(Path(x.filename).name,x.lineno,x.name) for x in traceback.extract_tb(e.__traceback__)[-8:]])
+        REPORT.update(status="failed",error_type=type(e).__name__,frames=[(Path(x.filename).name,x.lineno,x.name) for x in traceback.extract_tb(e.__traceback__)[-8:]]);emit()
     while True:time.sleep(5)
 if __name__=="__main__":main()
