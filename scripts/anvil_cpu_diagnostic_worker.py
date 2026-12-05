@@ -88,12 +88,12 @@ def heartbeat():
     while True:
         with LOCK:
             elapsed = time.monotonic() - START
-            if elapsed >= 120:
+            if elapsed >= 180:
                 SILENT = True
                 return
             REPORT["heartbeat_seq"] += 1
             REPORT["elapsed_seconds"] = round(elapsed, 2)
-            REPORT["fault_pending"] = elapsed >= 90
+            REPORT["fault_pending"] = elapsed >= 150
             line = "ANVIL_CPU_STAGE_EVENT=" + json.dumps(REPORT, sort_keys=True, separators=(",", ":"))
         print(line, flush=True)
         time.sleep(10)
@@ -110,7 +110,16 @@ def startup_audit():
               "global_mount": ROOT.is_mount() and not ROOT.is_symlink(),
               "scratch_ok": False, "loopback_ok": False, "python_pip": False,
               "hf_https": False, "pypi_https": False, "inventory_error": None,
-              "python_version": list(sys.version_info[:3]), "scratch_free_bytes": None}
+              "python_version": list(sys.version_info[:3]), "scratch_free_bytes": None,
+              "pinned_dependencies": False, "isolated_reexec": False, "isolation": None}
+    try:
+        evidence = json.loads(os.environ["ANVIL_ISOLATION_EVIDENCE"])
+        result["isolation"] = evidence
+        result["isolated_reexec"] = (evidence["schema"] == "anvil.cpu.isolation.v1"
+                                    and evidence["allowlist_reexec"] is True
+                                    and clean and sys.flags.isolated == 1)
+    except (KeyError, ValueError, TypeError):
+        pass
     try:
         result["scratch_free_bytes"] = shutil.disk_usage("/tmp").free
         with tempfile.TemporaryFile(dir="/tmp") as f:
@@ -155,6 +164,26 @@ def startup_audit():
             return False
     result["hf_https"] = probe("https://huggingface.co/")
     result["pypi_https"] = probe("https://pypi.org/simple/pip/")
+    if result["isolated_reexec"] and result["python_pip"] and result["pypi_https"]:
+        # Disposable real dependency install and import, no model downloads.
+        try:
+            with tempfile.TemporaryDirectory(prefix="anvil-deps-") as target:
+                child_env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": target, "LANG": "C.UTF-8"}
+                p = subprocess.run([sys.executable, "-I", "-m", "pip", "--isolated", "install",
+                                    "--disable-pip-version-check", "--no-cache-dir", "--only-binary=:all:",
+                                    "--index-url", "https://pypi.org/simple", "--target", target,
+                                    "huggingface-hub==1.33.0", "hf-xet==1.8.0"],
+                                   env=child_env, capture_output=True, timeout=85)
+                if p.returncode == 0:
+                    cmd = ("import sys;sys.path.insert(0,sys.argv[1]);"
+                           "import huggingface_hub,hf_xet;"
+                           "from importlib.metadata import version;"
+                           "assert version('huggingface-hub')=='1.33.0' and version('hf-xet')=='1.8.0'")
+                    q = subprocess.run([sys.executable, "-I", "-c", cmd, target],
+                                       env=child_env, capture_output=True, timeout=15)
+                    result["pinned_dependencies"] = q.returncode == 0
+        except Exception:
+            pass
     with LOCK:
         REPORT["startup_audit"] = result
         REPORT["phase"] = "final_readback"
