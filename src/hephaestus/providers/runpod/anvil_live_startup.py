@@ -21,6 +21,57 @@ def gateway_launch(source):
     return ["python", "-u", "-c"], [code]
 
 
+
+def cpu_gateway_launch(source):
+    """Wrap CPU bootstrap itself, including imports and thread creation.
+
+    Retain exception class and bounded frame metadata only, never messages,
+    source lines, full paths, credentials, or raw provider logs.
+    """
+    entry, commands = gateway_launch(source)
+    wrapped = (
+        "try:\n " + commands[0] + "\n"
+        "except Exception as exc:\n"
+        " import json, os, re, traceback\n"
+        " frames=[]\n"
+        " for f in traceback.extract_tb(exc.__traceback__)[-8:]:\n"
+        "  name=os.path.basename(f.filename)\n"
+        "  if name=='<string>' or re.fullmatch(r'[A-Za-z0-9_]{1,80}\\.py',name):\n"
+        "   if re.fullmatch(r'[A-Za-z0-9_<>]{1,80}',f.name) and 0<f.lineno<10000000:\n"
+        "    frames.append([name,f.lineno,f.name])\n"
+        " kind=type(exc).__name__\n"
+        " if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,79}',kind):kind='UnknownException'\n"
+        " print('ANVIL_CPU_BOOTSTRAP_FAILURE='+json.dumps({'schema':'anvil.cpu.bootstrap-failure.v1','error_type':kind,'frames':frames},sort_keys=True),flush=True)\n"
+        " raise SystemExit(1) from None\n"
+    )
+    return entry, [wrapped]
+
+
+def cpu_bootstrap_failure(line):
+    """Admit only the fixed, sanitized CPU bootstrap failure envelope."""
+    prefix = "ANVIL_CPU_BOOTSTRAP_FAILURE="
+    if not isinstance(line, str) or not line.startswith(prefix) or len(line) > 8192:
+        return None
+    try:
+        doc = json.loads(line[len(prefix):])
+    except ValueError:
+        return None
+    if (not isinstance(doc, dict) or set(doc) != {"schema", "error_type", "frames"}
+            or doc["schema"] != "anvil.cpu.bootstrap-failure.v1"
+            or not isinstance(doc["error_type"], str)
+            or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", doc["error_type"])
+            or not isinstance(doc["frames"], list) or len(doc["frames"]) > 8):
+        return None
+    for frame in doc["frames"]:
+        if not (isinstance(frame, list) and len(frame) == 3
+                and isinstance(frame[0], str)
+                and (frame[0] == "<string>" or re.fullmatch(r"[A-Za-z0-9_]{1,80}\.py", frame[0]))
+                and type(frame[1]) is int and 0 < frame[1] < 10000000
+                and isinstance(frame[2], str) and re.fullmatch(r"[A-Za-z0-9_<>]{1,80}", frame[2])):
+            return None
+    return doc
+
+
 def health_probe(client):
     try:
         result = client.request("/health")
