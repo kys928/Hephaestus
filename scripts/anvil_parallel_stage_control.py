@@ -12,7 +12,7 @@ from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity,GLOBAL
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
 from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing,usd
 from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient
-from hephaestus.providers.runpod.anvil_live_startup import gateway_launch
+from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, cpu_bootstrap_failure
 from hephaestus.schemas.anvil_ctde import digest
 from hephaestus.storage.verified import canonical_bytes
 ROOT=Path(__file__).resolve().parents[1]
@@ -74,7 +74,7 @@ def observe_worker_logs(pid,deadline):
     from urllib.error import HTTPError,URLError
     from hephaestus.providers.runpod.anvil_live_transport import NoRedirect
     remaining=(deadline-now()).total_seconds()
-    observation={"http_status":None,"events":0,"report":None,"signals":[]}
+    observation={"http_status":None,"events":0,"report":None,"signals":[],"bootstrap_failure":None}
     if remaining<=0:return observation
     req=Request(f"https://api.runpod.io/v2/pods/{pid}/logs?source=container&tail=40",
         headers={"Authorization":"Bearer "+os.environ["RUNPOD_API_KEY"],"Accept":"text/event-stream"})
@@ -90,6 +90,10 @@ def observe_worker_logs(pid,deadline):
                 line=event.get("line")
                 if not isinstance(line,str) or event.get("source")!="container":continue
                 observation["events"]+=1
+                failure=cpu_bootstrap_failure(line)
+                if failure is not None:
+                    observation["bootstrap_failure"]=failure
+                    break
                 for signal,needle in (("bootstrap","ANVIL_GATEWAY_EVENT=bootstrap_entered"),("listener","ANVIL_GATEWAY_EVENT=listener_bound"),("traceback","Traceback (most recent call last)")):
                     if needle in line and signal not in observation["signals"]:observation["signals"].append(signal)
                 if line.startswith("ANVIL_CPU_STAGE_EVENT="):
@@ -130,6 +134,8 @@ def observe_worker(client,pid,read,deadline):
         observed=observe_worker_logs(pid,deadline)
         report=observed.pop("report")
         print("CPU_STAGE_LOG_OBSERVATION="+json.dumps(observed,sort_keys=True),flush=True)
+        if observed.get("bootstrap_failure") is not None:
+            return {"status":"failed","phase":"startup","source":"native_bootstrap_failure","bootstrap_failure":observed["bootstrap_failure"]}
         if report is None:
             health=health_probe(client)
             print("CPU_STAGE_PROXY_HEALTH="+json.dumps({"provider":provider_state(pod),"health":health},sort_keys=True),flush=True)
@@ -198,7 +204,7 @@ def main():
             source=source.replace('M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])', "M="+repr(data),1)
             if 'M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])' in source:raise RuntimeError("manifest embedding failed")
             compile(source,"stage-worker","exec")
-            entry,cmd=gateway_launch(source.encode())
+            entry,cmd=cpu_gateway_launch(source.encode())
             # Known working CPU command form; no direct TCP mapping prerequisite.
             cmd=["python","-c"]+cmd;entry=[]
             box.consume_allocation(PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":PLAN,"activation":marker,"placement":selected,"deadline":deadline.isoformat()})
