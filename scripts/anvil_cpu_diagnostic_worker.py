@@ -28,6 +28,7 @@ REPORT = {"diagnostic": "anvil.cpu.diagnostic.v1", "status": "running", "phase":
           "expected_bytes": TOTAL, "published_bytes": 0, "elapsed_seconds": 0,
           "heartbeat_seq": 0, "inventory": None, "fault_pending": False}
 SILENT = False
+FAULT_AT = 180.0
 CONTROL_KEYS = ("RUNPOD_API_KEY", "RUNPOD_S3_SECRET_ACCESS_KEY", "HF_TOKEN", "GITHUB_TOKEN")
 
 def scan():
@@ -90,17 +91,18 @@ def heartbeat():
     while True:
         with LOCK:
             elapsed = time.monotonic() - START
-            if elapsed >= 180:
+            if elapsed >= FAULT_AT:
                 SILENT = True
                 return
             REPORT["heartbeat_seq"] += 1
             REPORT["elapsed_seconds"] = round(elapsed, 2)
-            REPORT["fault_pending"] = elapsed >= 150
+            REPORT["fault_pending"] = elapsed >= FAULT_AT - 30
             line = "ANVIL_CPU_STAGE_EVENT=" + json.dumps(REPORT, sort_keys=True, separators=(",", ":"))
         print(line, flush=True)
         time.sleep(10)
 
 def startup_audit():
+    global FAULT_AT
     # Trusted stdlib-only diagnostics. Never use a discovered credential.
     presence = {k: {"present": k in os.environ, "nonempty": bool(os.environ.get(k))} for k in CONTROL_KEYS}
     # Empty placeholders are not credentials; strip only empty variables.
@@ -193,6 +195,7 @@ def startup_audit():
     with LOCK:
         REPORT["startup_audit"] = result
         REPORT["phase"] = "final_readback"
+        FAULT_AT = max(60.0, min(180.0, time.monotonic() - START + 40.0))
     return result
 
 def main():
