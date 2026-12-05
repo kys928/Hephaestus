@@ -143,5 +143,43 @@ class DiagnosticTest(unittest.TestCase):
         self.assertEqual(cpu_bootstrap_failure(p.stdout.strip())["error_type"], "PermissionError")
 
 
+    def test_exact_tls_worker_loopback(self):
+        import json
+        import ssl
+        import subprocess
+        import sys
+        import time
+        import urllib.request
+        from datetime import timedelta
+        from hephaestus.providers.runpod.anvil_live_startup import CPU_CONTROL_ENV_KEYS
+        cert, tls = d.new_session_tls(d.now() + timedelta(minutes=5))
+        source = (d.ROOT / "scripts/anvil_cpu_diagnostic_worker.py").read_text().replace(
+            "__EMBEDDED_MANIFEST__", repr(self.m), 1)
+        _, cmd = d.cpu_isolated_gateway_launch(source.encode())
+        self.assertLess(len(cmd[0]), 16384)
+        env = {k: v for k, v in os.environ.items() if k not in CPU_CONTROL_ENV_KEYS}
+        env.update(tls, ANVIL_STAGE_TOKEN="a"*64, ANVIL_LIVE_ACTIVATION="b"*40)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.load_verify_locations(cadata=cert.decode("ascii"))
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+        req = urllib.request.Request("https://127.0.0.1:8787/health", headers={"Authorization": "Bearer " + "a"*64})
+        p = subprocess.Popen([sys.executable, "-c"] + cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(50):
+                try:
+                    with opener.open(req, timeout=1) as r:
+                        self.assertEqual(json.load(r), {"status": "ready"})
+                    break
+                except OSError:
+                    time.sleep(.1)
+            else:
+                self.fail("actual isolated diagnostic TLS listener did not become ready")
+        finally:
+            p.terminate()
+            p.wait(timeout=10)
+
+
 if __name__ == "__main__":
     unittest.main()
