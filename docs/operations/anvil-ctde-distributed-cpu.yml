@@ -1,0 +1,27 @@
+# Inactive scoped qualification template.
+name: Anvil FSDP2 distributed CPU qualification
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-ctde-distributed-cpu.yml]
+permissions:
+  contents: read
+jobs:
+  distributed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -q -e '.[test,independent-certification]' numpy==2.1.2 transformers==5.6.2 xgrammar==0.1.23 ninja==1.13.0
+      - run: python -m torch.distributed.run --standalone --nproc-per-node=2 scripts/qualify_anvil_ctde_distributed.py --cpu-fixture --root "${{ runner.temp }}/ctde-sharded"
+      - run: python -m pytest -q tests/test_anvil_ctde.py

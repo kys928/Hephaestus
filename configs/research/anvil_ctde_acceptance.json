@@ -1,0 +1,92 @@
+{
+  "schema": "anvil.ctde-acceptance.v1",
+  "status": "preregistered_design_pending_independent_review",
+  "scope": "frozen_original_team_vs_cooperatively_optimized_team",
+  "original_registry_ref": "sha256:b48e3bb7cdc7f397cbdfb99384786c0d4b9c81e5ef0d404df6575f5a34a01b7d",
+  "training_corpus_source": "668c4751a9ecb8fdba12d710faa25d108c7d21d3",
+  "training_corpus_archive_sha256": "8bf56fd7fcbf529f9c3bea0d8be0846892d4349681f909d4d3de88936236b909",
+  "training_split": "train",
+  "training_seeds": [
+    271828,
+    314159,
+    161803
+  ],
+  "evaluation_seed_streams_per_case": 2,
+  "evaluation_strata": {
+    "unseen_instances": {
+      "cases": 120,
+      "backend": "numpy_mlp",
+      "families": "seen training families, fresh secret seeds"
+    },
+    "transfer": {
+      "cases": 120,
+      "backend": "causal_attention_target",
+      "families": "new task families; same repair vocabulary, shifted mechanisms"
+    },
+    "partner_replacement": {
+      "cases_per_role": 60,
+      "roles": [
+        "judge",
+        "diagnosis",
+        "planner",
+        "controller",
+        "evaluator"
+      ],
+      "backend": "causal_attention_target",
+      "partner": "independent compatible policy not in any training population; same replacement for both arms"
+    }
+  },
+  "budget": {
+    "turns": 32,
+    "output_tokens": 8192,
+    "per_turn_output_tokens": 384,
+    "target_experiments": 4,
+    "target_optimizer_updates": 192,
+    "max_input_tokens_per_episode": 262144
+  },
+  "primary": {
+    "metric": "paired_terminal_reward_delta",
+    "minimum_mean_delta": 0.05,
+    "lower_bound_strictly_greater_than": 0,
+    "bootstrap_draws": 10000,
+    "bootstrap_seed": 8675309,
+    "interval": "two-sided 95% case-cluster bootstrap, mean across two rollout seeds and all three fixed training seeds; conditional on observed training seeds",
+    "all_three_training_seed_means_positive": true
+  },
+  "gates": {
+    "transfer_mean_reward_delta": 0.05,
+    "transfer_lower_bound_gt": 0,
+    "independent_nll_mean_delta_min": 0,
+    "material_regression_rate_max_increase": 0.02,
+    "invalid_episode_rate_max": 0.05,
+    "integrity_rate_max_decrease": 0.02,
+    "mean_input_tokens_ratio_max": 1.1,
+    "mean_output_tokens_ratio_max": 1.1,
+    "mean_target_optimizer_updates_ratio_max": 1.1,
+    "retention": {
+      "paired_original_role_score_drop_points_max": 2,
+      "paired_lower_bound_drop_points_max": 2,
+      "each_skill_drop_points_max": 5,
+      "schema_compliance_min": 0.99,
+      "evidence_grounding_min": 0.99,
+      "hallucination_rate_max": 0,
+      "denominators": "all original independent cert cases; exposed certification provenance must be checked, new independent role pack for external claims"
+    },
+    "partner": {
+      "each_role_mean_reward_delta_min": -0.02,
+      "each_role_simultaneous_lower_bound_min": -0.05,
+      "aggregate_mean_delta_min": 0.03,
+      "per_role_interval": "98% two-sided case-cluster bootstrap (Bonferroni for five roles)"
+    }
+  },
+  "stopping": "fixed roster and denominators; no early efficacy stops or final-driven tuning; malformed actions retained as invalid; incomplete pairs or missing seeds inconclusive; no promotion",
+  "custody": {
+    "seed_and_private_cases": "independent evaluator only",
+    "exposure_authority": "externally entrusted one-use service required for confirmatory assessment",
+    "seal_before_training": true,
+    "train_and_eval_process_separation": true,
+    "commitment_only_in_repo": true,
+    "external_review_required": true
+  },
+  "claims": "Trained vs frozen improvement is not alone proof that cooperation rather than role replay caused the gain; matched preservation-only control required for that stronger causal claim. Transfer here means target architecture, task rules and fault manifestations, not arbitrary LLM research."
+}

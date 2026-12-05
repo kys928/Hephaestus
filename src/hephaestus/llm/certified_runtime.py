@@ -25,7 +25,9 @@ from importlib.metadata import version, PackageNotFoundError
 from hephaestus.storage.base import ArtifactStore
 from hephaestus.storage.verified import canonical_bytes
 from hephaestus.state.single_writer import single_writer
-from .inference_receipts import RoleGeneration
+from .inference_receipts import RoleGeneration, parse_receipt_answer
+from .anvil_constrained_decoding import ScientificJsonConstraint, response_schema
+from hephaestus.schemas.anvil_scientific import CONSTRAINED_STAGE
 
 from hephaestus.control.deterministic_role_boundary import (
     DeterministicRoleContext, DeterministicRoleGate, EvidenceRegistry,
@@ -35,6 +37,7 @@ from hephaestus.providers.models.role_stack import (
     CertifiedRoleModel, CertifiedRoleModelStack,
 )
 from .role_contract import RoleAnswer, RoleMasteryContract, RoleTask
+from .anvil_scientific_protocol import parse_for_stage, receipt_fields
 
 
 MAX_ARCHIVE_MEMBERS = 80
@@ -251,7 +254,7 @@ class VerifiedRoleAdapters:
 class RoleGenerator(Protocol):
     def generate(self, *, spec: CertifiedRoleModel, profile: Mapping[str, object],
                  adapter_path: Path, prompt: str, max_new_tokens: int,
-                 seed: int) -> RoleGeneration: ...
+                 seed: int, constraint_schema: dict | None = None) -> RoleGeneration: ...
 
 
 @dataclass(slots=True)
@@ -392,12 +395,13 @@ class PinnedTransformersRoleGenerator:
             raise
 
     def generate(self, *, spec: CertifiedRoleModel, profile: Mapping[str, object],
-                 adapter_path: Path, prompt: str, max_new_tokens: int, seed: int) -> RoleGeneration:
+                 adapter_path: Path, prompt: str, max_new_tokens: int, seed: int,
+                 constraint_schema: dict | None = None) -> RoleGeneration:
         if not (16 <= max_new_tokens <= 1024):
             raise ValueError("max_new_tokens outside bounded role contract")
         self._load(spec, profile, adapter_path)
         import torch
-        from transformers import StoppingCriteria, StoppingCriteriaList
+        from transformers import StoppingCriteria, StoppingCriteriaList, LogitsProcessorList
         if profile["load_kind"] == "mistral3":
             encoded = self._tokenizer.apply_chat_template(
                 [{"role": "user", "content": prompt}],
@@ -418,6 +422,17 @@ class PinnedTransformersRoleGenerator:
                    for key, value in encoded.items()}
         torch.manual_seed(seed)
         torch.cuda.manual_seed_all(seed)
+        constraint = None
+        generation_options = {}
+        if constraint_schema is not None:
+            eos_id = self._tokenizer.eos_token_id
+            configured_eos = self._model.generation_config.eos_token_id
+            if eos_id not in (configured_eos if isinstance(configured_eos, list) else [configured_eos]):
+                raise ValueError("constrained EOS differs from model configuration")
+            vocab_size = self._model.get_output_embeddings().weight.shape[0]
+            constraint = ScientificJsonConstraint(constraint_schema, self._tokenizer, vocab_size, prompt_len, eos_id)
+            generation_options = {"logits_processor": LogitsProcessorList([constraint]),
+                                  "eos_token_id": eos_id, "forced_eos_token_id": None}
         deadline = time.monotonic() + 90.0
 
         class Deadline(StoppingCriteria):
@@ -434,7 +449,7 @@ class PinnedTransformersRoleGenerator:
             sequence = self._model.generate(
                 **encoded, **decoding, max_new_tokens=max_new_tokens,
                 stopping_criteria=StoppingCriteriaList([Deadline()]),
-                pad_token_id=pad_id,
+                pad_token_id=pad_id, **generation_options,
             )[0]
         if time.monotonic() >= deadline:
             raise TimeoutError("role inference exhausted 90-second hard generation window")
@@ -446,7 +461,7 @@ class PinnedTransformersRoleGenerator:
             except PackageNotFoundError:
                 packages[package] = None
         generated_ids = continuation.tolist()
-        eos = getattr(self._model.generation_config, "eos_token_id", None)
+        eos = constraint.eos_id if constraint is not None else getattr(self._model.generation_config, "eos_token_id", None)
         eos_ids = eos if isinstance(eos, list) else [eos]
         finish = ("eos" if generated_ids and generated_ids[-1] in eos_ids else
                   "length" if len(generated_ids) >= max_new_tokens else "completed")
@@ -462,7 +477,8 @@ class PinnedTransformersRoleGenerator:
              "gpu_name":torch.cuda.get_device_name(0), "device":self.device,
              "compute_capability":list(torch.cuda.get_device_capability(0)),
              "peak_allocated_bytes":torch.cuda.max_memory_allocated(0),
-             "deterministic_algorithms":torch.are_deterministic_algorithms_enabled()})
+             "deterministic_algorithms":torch.are_deterministic_algorithms_enabled(),
+             **({"constraint": constraint.finalize(generated_ids)} if constraint is not None else {})})
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,10 +528,12 @@ class CertifiedRoleReasoner:
             raise ValueError("role evidence is not independently verified")
         prompt = self.contract.prompt(task)
         adapter = active_adapter_path if active_adapter_path is not None else self.adapters.materialize(spec)
+        constraint_options = ({"constraint_schema": response_schema(self.contract, task.role, refs)}
+                              if task.stage_name == CONSTRAINED_STAGE else {})
         generated = self.generator.generate(
             spec=spec, profile=self.contract.profile(task.role),
             adapter_path=adapter, prompt=prompt,
-            max_new_tokens=max_new_tokens, seed=seed,
+            max_new_tokens=max_new_tokens, seed=seed, **constraint_options,
         )
         if not isinstance(generated, RoleGeneration):
             raise TypeError("role generator must return text with execution provenance")
@@ -523,7 +541,7 @@ class CertifiedRoleReasoner:
         prompt_hash = hashlib.sha256(prompt.encode()).hexdigest()
         output_hash = hashlib.sha256(raw.encode()).hexdigest()
         receipt = {
-            "schema":"role-inference.v1", "role":task.role, "run_id":task.run_id,
+            **receipt_fields(task), "role":task.role, "run_id":task.run_id,
             "lineage_id":task.lineage_id, "stage_name":task.stage_name,
             "prompt":prompt, "raw_output":raw, "prompt_sha256":prompt_hash, "output_sha256":output_hash,
             "model_id":spec.model_id, "base_revision":spec.revision,
@@ -535,7 +553,7 @@ class CertifiedRoleReasoner:
             "python":platform.python_version(), "evidence_refs":refs,
         }
         try:
-            answer = self.contract.parse(task.role, raw, set(refs))
+            answer = parse_receipt_answer(self.contract, receipt)
         except ValueError as exc:
             # Keep original real generator text and execution metadata in a
             # content-addressed rejected receipt. A caller may perform one
