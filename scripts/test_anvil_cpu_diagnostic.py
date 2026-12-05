@@ -44,7 +44,7 @@ class DiagnosticTest(unittest.TestCase):
 
     def test_stale_reports_and_dual_channel_gate(self):
         a, b = d.new_channel(), d.new_channel()
-        channels = {"native": a, "proxy": b}
+        channels = {"native": a, "direct": b}
         for seq in (1, 5, 10):
             self.assertTrue(d.accept(a, self.event(seq), self.m))
         self.assertFalse(d.accept(a, self.event(10), self.m))
