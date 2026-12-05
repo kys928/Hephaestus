@@ -2,7 +2,7 @@
 import os,sys,json,time,hashlib,ssl,subprocess,re,shutil
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from threading import Thread
+from threading import Thread, Lock
 from concurrent.futures import ThreadPoolExecutor
 from hmac import compare_digest
 from base64 import b64decode
@@ -15,11 +15,13 @@ PREFIX=ROOT/"anvil-base-models-v1-8733d63099a99228"
 TOKEN=os.environ["ANVIL_STAGE_TOKEN"]
 REPORT={"status":"running","phase":"startup","expected_bytes":TOTAL,"target_mib_s":250,"verified_files":0,"published_bytes":0}
 started=time.monotonic()
+EMIT_LOCK=Lock()
 
 def emit():
     doc=dict(REPORT)
     doc["elapsed_seconds"]=round(time.monotonic()-started,2)
-    print("ANVIL_CPU_STAGE_EVENT="+json.dumps(doc,sort_keys=True,separators=(",",":")),flush=True)
+    with EMIT_LOCK:
+        sys.stdout.write("ANVIL_CPU_STAGE_EVENT="+json.dumps(doc,sort_keys=True,separators=(",",":"))+"\n");sys.stdout.flush()
 
 def progress():
     while True:
