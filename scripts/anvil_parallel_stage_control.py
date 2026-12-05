@@ -23,7 +23,7 @@ DISK_COST=Decimal(".02")
 BASE="hephaestus-cpu-stage"
 # Single source of truth for the exact accepted Global-only storage shape.
 MOUNTS=GlobalVolumeConfig(GLOBAL).mounts()
-SCOPE={"schema":"anvil.cpu-base-stage.v1","campaign":"20261205-czech-03","max_usd":"1.00","seconds":LEASE,"disk":DISK,"max_pods":1,"max_base_bytes":32101346632,"target_mib_s":250,"region":"EU-CZ-1","cpu":"cpu3c","vcpus":16}
+SCOPE={"schema":"anvil.cpu-base-stage.v1","campaign":"20261205-czech-04","max_usd":"1.00","seconds":LEASE,"disk":DISK,"max_pods":1,"max_base_bytes":32101346632,"target_mib_s":250,"region":"EU-CZ-1","cpu":"cpu3c","vcpus":16}
 PLAN=digest(SCOPE)
 def now():return datetime.now(timezone.utc)
 class Identity(AnvilPodIdentity):
