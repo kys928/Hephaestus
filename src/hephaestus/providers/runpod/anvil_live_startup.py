@@ -53,6 +53,37 @@ def cpu_gateway_launch(source):
     return entry, [wrapped]
 
 
+
+def cpu_isolated_gateway_launch(source):
+    """Trusted provider bootstrap; re-exec the actual worker with an allowlist.
+
+    RunPod injects a Pod-scoped RUNPOD_API_KEY even for an empty requested
+    value. Never pass that key or other inherited variables to the workload.
+    Fail closed on any other nonempty control key or missing provider identity.
+    This is process-environment isolation, not a container security sandbox.
+    """
+    _, commands = cpu_gateway_launch(source)
+    inner = commands[0]
+    launcher = (
+        "import os,sys,re,json\n"
+        f"keys={CPU_CONTROL_ENV_KEYS!r}\n"
+        "presence={k:{'present':k in os.environ,'nonempty':bool(os.environ.get(k))} for k in keys}\n"
+        "if any(os.environ.get(k) for k in keys if k!='RUNPOD_API_KEY'):\n"
+        " raise PermissionError('unexpected non-Pod control credential')\n"
+        "pod=os.environ.get('RUNPOD_POD_ID','')\n"
+        "if os.environ.get('RUNPOD_API_KEY') and not re.fullmatch(r'[A-Za-z0-9]{4,40}',pod):\n"
+        " raise PermissionError('provider Pod identity missing')\n"
+        "env={'PATH':'/usr/local/bin:/usr/bin:/bin','LANG':'C.UTF-8','HOME':'/tmp'}\n"
+        "for k in ('ANVIL_STAGE_TOKEN','ANVIL_LIVE_ACTIVATION'):\n"
+        " env[k]=os.environ[k]\n"
+        "evidence={'schema':'anvil.cpu.isolation.v1','pre_exec_presence':presence,'provider_identity_present':bool(pod),'allowlist_reexec':True}\n"
+        "env['ANVIL_ISOLATION_EVIDENCE']=json.dumps(evidence,sort_keys=True,separators=(',',':'))\n"
+        "print('ANVIL_CPU_ISOLATION='+env['ANVIL_ISOLATION_EVIDENCE'],flush=True)\n"
+        f"os.execve(sys.executable,[sys.executable,'-I','-u','-c',{inner!r}],env)\n"
+    )
+    return cpu_gateway_launch(launcher.encode())
+
+
 def cpu_bootstrap_failure(line):
     """Admit only the fixed, sanitized CPU bootstrap failure envelope."""
     prefix = "ANVIL_CPU_BOOTSTRAP_FAILURE="
