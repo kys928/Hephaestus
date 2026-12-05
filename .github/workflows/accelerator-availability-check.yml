@@ -1,0 +1,60 @@
+name: Bounded accelerator availability check
+on:
+  push:
+    branches: [ops/isolated-gpu-preflight-20261202]
+    paths: ['.github/workflows/accelerator-availability-check.yml']
+permissions: {contents: read}
+jobs:
+  check:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+      RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      RUNPOD_S3_ENDPOINT_URL: ${{ vars.RUNPOD_S3_ENDPOINT_URL }}
+      RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+      RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+      RUNPOD_API_BASE_URL: https://api.runpod.io/v2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q -e '.[s3]'
+      - name: Read-only provider preflight
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, tempfile
+          from pathlib import Path
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          from hephaestus.providers.runpod.execution import RunPodExecutionAdapter
+          from hephaestus.providers.runpod.config import RunPodConfig
+          from hephaestus.policy.storage_admission import admit_storage
+          from urllib.parse import quote, urlsplit
+          import boto3
+          from botocore.config import Config
+          try:
+              cfg = RunPodConfig.from_env()
+              root = Path(tempfile.mkdtemp())
+              admit_storage(root/"runpod-operations.sqlite3")
+              adapter = RunPodExecutionAdapter(cfg, EnvironmentSecretsProvider(), state_root=root)
+              status, data = adapter._request("GET", "catalog/datacenters/"+quote(cfg.datacenter_id,safe="")+"?include=GPU_AVAILABILITY")
+              if status != 200 or data.get("id") != cfg.datacenter_id:
+                  raise RuntimeError("catalog unavailable")
+              print("PROVIDER_AUTHENTICATED=true")
+              matches = [x for x in data.get("gpuAvailability",[]) if x.get("id")=="NVIDIA L40S"]
+              print("L40S_CATALOG_STATUS="+str(matches[0].get("availability","unknown") if matches else "not_listed"))
+              endpoint = os.environ["RUNPOD_S3_ENDPOINT_URL"]
+              parsed = urlsplit(endpoint)
+              if parsed.scheme!="https" or not parsed.hostname or not parsed.hostname.endswith((".runpod.io",".runpod.net")):
+                  raise ValueError("unexpected storage provider")
+              s3 = boto3.client("s3",endpoint_url=endpoint,aws_access_key_id=os.environ["RUNPOD_S3_ACCESS_KEY_ID"],aws_secret_access_key=os.environ["RUNPOD_S3_SECRET_ACCESS_KEY"],region_name=cfg.datacenter_id.lower(),config=Config(signature_version="s3v4",s3={"addressing_style":"path"},connect_timeout=10,read_timeout=15,retries={"max_attempts":0}))
+              s3.list_objects_v2(Bucket=cfg.network_volume_id,MaxKeys=1)
+              print("PRIVATE_VOLUME_READ_ACCESS=true")
+              print("PAID_PODS_CREATED=0")
+          except Exception as e:
+              print("PREFLIGHT_FAILURE_TYPE="+type(e).__name__)
+              raise SystemExit(1)
+          PY
