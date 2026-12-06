@@ -16,7 +16,7 @@ from hephaestus.training.anvil_role_replay import OriginalRoleReplay
 from hephaestus.production.original_cuda_identity import verified_original_roles,registry_digest
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig,global_role_archive_source
 from hephaestus.llm.certified_runtime import VerifiedRoleAdapters
-from anvil_stage_priority_models import MANIFEST_REF,run as verify_base
+from anvil_stage_priority_models import MANIFEST_REF,run as verify_base,open_regular,check_stream,validate_offline_index
 from hephaestus.providers.runpod.anvil_hardware import GPU_NAMES,MIN_BYTES
 from anvil_live_pod_gateway import report_worker_error
 
@@ -57,6 +57,32 @@ def sample_record(actor,role):
     del lp
     return obs,sample,{"sample":asdict(sample),"likelihood_absolute_error":error,"real_cuda":True}
 
+def verify_acquired_cache(volume):
+    """Fresh-mount readback of the three exact bases, without writing or downloading."""
+    manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
+    ref=digest(manifest)
+    if ref!="sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885":
+        raise PermissionError("five-role manifest differs")
+    prefix=volume.mount_path/"anvil-base-models-v1-8733d63099a99228"
+    receipt=(prefix/"CACHE_READY.json").read_bytes()
+    if sha256(receipt).hexdigest()!="88e04d9ca49a851424ac92b310a5630d53dff06d42889119b59222b292dcd504":
+        raise PermissionError("acquisition receipt differs")
+    files=total=0
+    for role in ("controller","evaluator","judge"):
+        entry=manifest[role]
+        snapshot=prefix/("models--"+entry["model_id"].replace("/","--"))/"snapshots"/entry["revision"]
+        if snapshot.resolve(strict=True)!=snapshot:
+            raise PermissionError("acquired snapshot is not canonical")
+        for name,item in sorted(entry["files"].items()):
+            if Path(name).name!=name:raise ValueError("invalid pinned member")
+            with open_regular(snapshot/name,item["bytes"]) as stream:check_stream(stream,item)
+            files+=1;total+=item["bytes"]
+        validate_offline_index(snapshot,entry["files"])
+        stage("acquired_"+role+"_verified")
+    if files!=34 or total!=32101346632:raise ValueError("acquired cache scope differs")
+    return {"manifest_ref":ref,"files":files,"bytes":total,"all_sha256_verified":True,"index_verified":True,
+            "receipt_sha256":sha256(receipt).hexdigest()}
+
 def main():
     if any(key in os.environ for key in ("RUNPOD_API_KEY","RUNPOD_S3_SECRET_ACCESS_KEY","RUNPOD_S3_ACCESS_KEY_ID","GITHUB_TOKEN","HF_TOKEN","ANVIL_POSTGRES_DSN")):
         raise PermissionError("worker received control-plane credentials")
@@ -79,11 +105,15 @@ def main():
         if not os.path.ismount(volume.mount_path):raise PermissionError("Global mount absent")
         cache=volume.mount_path/("anvil-priority-models-v1-"+MANIFEST_REF[:16])
         root=Path("/tmp/ctde-gpu-qualification")
+        acquired=[None]
         if dist.get_rank()==0:
             root.mkdir(mode=0o700,exist_ok=False)
             if disk_usage(root).free<60*1024**3:raise RuntimeError("checkpoint scratch disk insufficient")
             stage("model_manifest")
             verify_base(cache,planner_blobs=None)
+            stage("acquired_cache_readback")
+            acquired[0]=verify_acquired_cache(volume)
+        dist.broadcast_object_list(acquired,src=0)
         dist.barrier()
         stack,contract=verified_original_roles(registry_digest())
         adapters=VerifiedRoleAdapters(global_role_archive_source(volume,stack),GLOBAL,root/"adapters")
@@ -155,7 +185,7 @@ def main():
             gc.collect();torch.cuda.empty_cache();dist.barrier()
         if dist.get_rank()==0:print("CTDE_REAL_GPU_RESULT="+json.dumps({"schema":"anvil.ctde-real-gpu-qualification.v1",
             "pod_id":pod,"backend":dist.get_backend(),"world_size":2,"torch":torch.__version__,"cuda":torch.version.cuda,
-            "roles":receipts,"original_specialist_weights_loaded":True,"scientific_collective_learning":False,
+            "roles":receipts,"acquired_cache":acquired[0],"original_specialist_weights_loaded":True,"scientific_collective_learning":False,
             "production_promotion_authorized":False,"ephemeral_checkpoint_removed":True},sort_keys=True),flush=True)
     finally:dist.destroy_process_group()
 if __name__=="__main__":
