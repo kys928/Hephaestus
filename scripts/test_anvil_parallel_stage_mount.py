@@ -17,10 +17,10 @@ class StageMountTest(unittest.TestCase):
         self.assertEqual(value.id,"MOUNTS")
         self.assertEqual(c.MOUNTS,{"global":[{"volumeId":c.GLOBAL,"path":"/workspace-global"}]})
         selected={"sku":"cpu3c","vcpus":16,"region":"EU-CZ-1","rate":"0.50"}
-        pod={"cpu":{"id":"cpu3c","vcpuCount":16},"dataCenterId":"EU-CZ-1","disk":80,"mounts":copy.deepcopy(c.MOUNTS),"cost":0.48}
+        pod={"cloud":"SECURE","cpu":{"id":"cpu3c","vcpuCount":16},"dataCenterId":"EU-CZ-1","disk":80,"mounts":copy.deepcopy(c.MOUNTS),"cost":0.48}
         identity=Mock()
         self.assertIs(c.check(identity,pod,selected),pod)
-        for key,bad in (("mounts",{"global":[]}),("disk",79),("dataCenterId","EU-NL-1"),("cost",0.51)):
+        for key,bad in (("cloud","COMMUNITY"),("mounts",{"global":[]}),("disk",79),("dataCenterId","EU-NL-1"),("cost",0.51)):
             altered=copy.deepcopy(pod);altered[key]=bad
             with self.assertRaises(PermissionError):c.check(identity,altered,selected)
 if __name__=="__main__":unittest.main()
