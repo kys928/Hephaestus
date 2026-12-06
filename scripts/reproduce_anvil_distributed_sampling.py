@@ -58,5 +58,17 @@ def verify(root):
         # Baseline is an observation, not a requirement that random miniature
         # weights reproduce a real GPU numerical failure.
         assert math.isfinite(error)
+        actor.likelihood_execution="matched_cached"
+        with torch.no_grad():matched=actor.logprob(obs,sample)
+        matched_error=abs(float(matched)-sample.old_logprob)
+        assert math.isfinite(matched_error) and matched_error<=tolerance
+        # Real differentiable cache replay, not an overwritten or detached score.
+        short=actor.sample(obs,271828,max_tokens=24)
+        lp=actor.logprob(obs,short)
+        assert lp.requires_grad and abs(float(lp.detach())-short.old_logprob)<=max(.1,.002*short.tokens)
+        lp.backward()
+        gradients=[p.grad for p in model.parameters() if p.grad is not None]
+        assert gradients and all(torch.isfinite(g).all() for g in gradients) and any(torch.count_nonzero(g)>0 for g in gradients)
+        print("SAMPLING_MATCHED="+json.dumps({"role":role,"error":matched_error,"tolerance":tolerance,"gradient_replay_passed":True,"generated_tokens":sample.tokens,"original_weights":False},sort_keys=True),flush=True)
 if __name__=="__main__":
     {"download":download,"verify":verify}[sys.argv[1]](Path(sys.argv[2]))
