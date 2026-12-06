@@ -1,5 +1,6 @@
 """Exercise the actual embedded worker bootstrap and report parser without a paid Pod."""
-import json,os,subprocess,sys,tempfile,time,unittest
+import json,os,subprocess,sys,tempfile,time,unittest,ssl
+from datetime import timedelta
 from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request,urlopen
@@ -16,12 +17,15 @@ class TestStageTelemetry(unittest.TestCase):
         env={k:v for k,v in os.environ.items() if k not in ("RUNPOD_API_KEY","RUNPOD_S3_SECRET_ACCESS_KEY","HF_TOKEN","GITHUB_TOKEN")}
         env["ANVIL_STAGE_TOKEN"]=token
         env["ANVIL_LIVE_ACTIVATION"]="a"*40
+        cert,tls=c.new_session_tls(c.now()+timedelta(minutes=5));env.update(tls)
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT);context.check_hostname=False;context.verify_mode=ssl.CERT_REQUIRED
+        context.load_verify_locations(cadata=cert.decode("ascii"))
         with tempfile.TemporaryFile() as logs:
             p=subprocess.Popen([sys.executable,"-c"]+cmd,env=env,stdout=logs,stderr=logs)
             try:
                 for _ in range(50):
                     try:
-                        with urlopen(Request("http://127.0.0.1:8787/report",headers={"Authorization":"Bearer "+token}),timeout=1) as stream:
+                        with urlopen(Request("https://127.0.0.1:8787/report",headers={"Authorization":"Bearer "+token}),timeout=1,context=context) as stream:
                             doc=json.load(stream)
                         if doc["status"]=="failed":break
                     except URLError:pass
