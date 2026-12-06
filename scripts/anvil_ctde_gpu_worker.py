@@ -1,7 +1,7 @@
 """Disposable real-model FSDP2 qualification. Not scientific CTDE training."""
 from dataclasses import asdict
 from hashlib import sha256
-import gc,json,os,re,sys
+import gc,json,os,re,sys,traceback,math
 from pathlib import Path
 from shutil import disk_usage,rmtree
 from copy import deepcopy
@@ -41,19 +41,30 @@ def load_role(spec,adapter,cache,*,full):
     model.eval()
     return model,MistralCommonBackend.from_pretrained(snap)
 
-def sample_record(actor,role):
+def qualification_observation(role):
     # Role-local fixture observation; not a claimed team trajectory.
-    obs={"role":role,"objective":"Inspect the reported data and propose the most useful read-only action.",
+    return {"role":role,"objective":"Inspect the reported data and propose the most useful read-only action.",
          "phase":"discussion","turn":1,"remaining_turns":12,"remaining_tokens":1024,
          "remaining_experiments":2,"reported_metrics":{"reported_nll":2.4,"reported_accuracy":.18},
          "visible_evidence":{"tokenizer_audit":{"roundtrip_sample_agreement":0.0}},
          "public_history":[],"pending_intervention":None,"declared_causes":[],
          "allowed_options":["pass","hypothesis:tokenizer_mismatch","request:data_audit"] if role=="diagnosis" else ["pass","propose:align_tokenizer","request:data_audit"]}
+
+def sample_record(actor,role):
+    obs=qualification_observation(role)
+    stage(role+"_rollout")
     sample=actor.sample(obs,271828,max_tokens=192)
+    stage(role+"_consensus")
     consensus(digest({"prompt":sample.prompt_ids,"generation":sample.generated_ids,"action":sample.action}))
+    stage(role+"_likelihood")
     with torch.no_grad():lp=actor.logprob(obs,sample)
     error=abs(float(lp.detach())-sample.old_logprob)
-    if error>max(.1,.002*sample.tokens):raise ValueError("masked likelihood replay differs")
+    tolerance=max(.1,.002*sample.tokens)
+    # Fixed scalar diagnostics only. Never substitute the replay likelihood for
+    # the true probability used to sample the original trajectory.
+    if not math.isfinite(error) or error>tolerance:
+        print("ANVIL_LIKELIHOOD_MISMATCH="+json.dumps({"role":role,"tokens":sample.tokens,"error":error if math.isfinite(error) else None,"tolerance":tolerance},separators=(",",":")),file=sys.stderr,flush=True)
+        raise ValueError("masked likelihood replay differs")
     del lp
     return obs,sample,{"sample":asdict(sample),"likelihood_absolute_error":error,"real_cuda":True}
 
@@ -192,4 +203,8 @@ if __name__=="__main__":
     try:main()
     except Exception as e:
         report_worker_error(e)
-        raise
+        for frame in traceback.extract_tb(e.__traceback__)[-12:]:
+            name=Path(frame.filename).name
+            if re.fullmatch(r"[A-Za-z0-9_]{1,80}\.py",name) and re.fullmatch(r"[A-Za-z0-9_<>]{1,80}",frame.name):
+                print(f"ANVIL_WORKER_FRAME={name}:{frame.lineno}:{frame.name}",file=sys.stderr,flush=True)
+        sys.exit(1)
