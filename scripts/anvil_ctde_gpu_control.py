@@ -37,7 +37,7 @@ SOURCE_PATHS=("src","scripts","configs/models","configs/research/anvil_runtime_i
               "configs/research/anvil_ctde_acceptance.json","requirements-anvil-live.lock",
               "requirements-anvil-constrained-cpu.lock","docs/evidence/role-model-stack-v1/certification.json")
 WATCHDOG="anvil-ctde-gpu-watchdog.yml"
-PRIOR_POD="olthatsslcrsh4"
+PRIOR_PODS=("olthatsslcrsh4","u77x59gzj3tcjh","6rlg2wzs10vgcu")
 
 def now():return datetime.now(timezone.utc)
 def load_launch():
@@ -48,7 +48,7 @@ def load_launch():
     x=json.loads(LAUNCH.read_bytes())
     if (x.get("schema")!="anvil.ctde-gpu-qualification-launch.v1"
         or x.get("scope")!="disposable_diagnosis_full_and_planner_frozen"
-        or x.get("campaign")!="20261206-post-cache-distributed-01"
+        or x.get("campaign")!="20261206-post-cache-distributed-02"
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
         or x.get("sku")!=GPU_SKU or x.get("lease_seconds")!=LEASE_SECONDS
         or Decimal(x["maximum_usd"])!=MAX_COST or x.get("disk_gb")!=DISK_GB
@@ -94,10 +94,13 @@ def source_archive():
     return gzip.compress(out.getvalue(),mtime=0)
 
 def no_previous_pod(provider):
-    try:provider.get_pod(PRIOR_POD)
-    except RunPodApiError as e:
-        if e.status_code!=404:raise
-    else:raise PermissionError("previous Anvil Pod remains active")
+    for pod_id in PRIOR_PODS:
+        try:provider.get_pod(pod_id)
+        except RunPodApiError as e:
+            if e.status_code!=404:raise
+        else:raise PermissionError("previous Anvil Pod remains active")
+    if any(str(row.get("name","")).startswith(BASE_NAME+"-") for row in provider.list_pods()):
+        raise PermissionError("another CTDE qualification Pod remains active")
 
 def placement():
     pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
