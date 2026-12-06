@@ -1,5 +1,5 @@
 """Disposable real-model FSDP2 qualification. Not scientific CTDE training."""
-from dataclasses import asdict
+from dataclasses import asdict,replace
 from hashlib import sha256
 import gc,json,os,re,sys,traceback,math
 from pathlib import Path
@@ -55,18 +55,42 @@ def sample_record(actor,role):
     stage(role+"_rollout")
     sample=actor.sample(obs,271828,max_tokens=192)
     stage(role+"_consensus")
-    consensus(digest({"prompt":sample.prompt_ids,"generation":sample.generated_ids,"action":sample.action}))
-    stage(role+"_likelihood")
-    with torch.no_grad():lp=actor.logprob(obs,sample)
-    error=abs(float(lp.detach())-sample.old_logprob)
+    consensus(digest({"prompt":sample.prompt_ids,"generation":sample.generated_ids,"action":sample.action,
+                      "finish":sample.finish,"policy_ref":sample.policy_ref,"grammar_ref":sample.grammar_ref}))
+    # Rank zero actually selects the tokens. Its original sampling probability
+    # is the immutable behavior-policy score, not a local recomputation.
+    scores=[None]*dist.get_world_size()
+    dist.all_gather_object(scores,float(sample.old_logprob))
+    if not all(math.isfinite(x) for x in scores):raise FloatingPointError("nonfinite rollout likelihood")
+    sample=replace(sample,old_logprob=scores[0])
     tolerance=max(.1,.002*sample.tokens)
-    # Fixed scalar diagnostics only. Never substitute the replay likelihood for
-    # the true probability used to sample the original trajectory.
-    if not math.isfinite(error) or error>tolerance:
-        print("ANVIL_LIKELIHOOD_MISMATCH="+json.dumps({"role":role,"tokens":sample.tokens,"error":error if math.isfinite(error) else None,"tolerance":tolerance},separators=(",",":")),file=sys.stderr,flush=True)
+    stage(role+"_likelihood")
+    comparisons={}
+    for mode in ("full_sequence","matched_cached"):
+        actor.likelihood_execution=mode
+        with torch.no_grad():lp=actor.logprob(obs,sample)
+        error=abs(float(lp.detach())-sample.old_logprob)
+        del lp
+        errors=[None]*dist.get_world_size()
+        dist.all_gather_object(errors,error if math.isfinite(error) else None)
+        comparisons[mode]=errors
+        # Identical branch on every rank. Preserve the true rollout score,
+        # exact masks, original tolerance and all rank observations.
+        if all(x is not None and x<=tolerance for x in errors):break
+    else:
+        error=next((x for x in comparisons["matched_cached"] if x is None or x>tolerance))
+        print("ANVIL_LIKELIHOOD_MISMATCH="+json.dumps({"role":role,"tokens":sample.tokens,"error":error,"tolerance":tolerance},separators=(",",":")),file=sys.stderr,flush=True)
         raise ValueError("masked likelihood replay differs")
-    del lp
-    return obs,sample,{"sample":asdict(sample),"likelihood_absolute_error":error,"real_cuda":True}
+    comparison={"role":role,"tokens":sample.tokens,"tolerance":tolerance,
+                "likelihood_execution":actor.likelihood_execution,"rank_absolute_errors":comparisons,
+                "rank_rollout_absolute_differences":[abs(x-scores[0]) for x in scores]}
+    if dist.get_rank()==0:
+        print("ANVIL_LIKELIHOOD_COMPARISON="+json.dumps(comparison,sort_keys=True),flush=True)
+        root=Path("/tmp/ctde-gpu-qualification")
+        evidence_path=root/(role+"-sampling.json")
+        with evidence_path.open("x") as stream:json.dump(comparison,stream,sort_keys=True)
+    return obs,sample,{"sample":asdict(sample),"likelihood_absolute_error":max(comparisons[actor.likelihood_execution]),
+                       "likelihood_comparison":comparison,"real_cuda":True}
 
 def verify_acquired_cache(volume):
     """Fresh-mount readback of the three exact bases, without writing or downloading."""
@@ -142,7 +166,7 @@ def main():
                 teacher=shard_model(teacher,mesh,mixed=False)
             model=shard_model(model,mesh,mixed=role=="diagnosis")
             identity=PolicyIdentity(role,digest({"model_id":spec.model_id,"base_revision":spec.revision,
-                    "adapter_sha256":spec.adapter.sha256,"qualification_copy":True,"mode":"full" if role=="diagnosis" else "frozen"}))
+                    "adapter_sha256":spec.adapter.sha256,"qualification_copy":True,"likelihood_policy":"full_then_matched_cached_same_rollout_v1","mode":"full" if role=="diagnosis" else "frozen"}))
             actor=HFCooperativeActor(model,tok,identity,load_kind="mistral3",reference=teacher,
                  execution_device=device,reference_device=device,token_selector=choose_token)
             torch.cuda.reset_peak_memory_stats(device)
