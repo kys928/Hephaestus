@@ -1,0 +1,44 @@
+name: Anvil exact native sampling diagnostic
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-distributed-sampling-diagnostic.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q pytest
+      - run: PYTHONPATH=src python -m pytest -q tests/test_anvil_ctde_distributed_diagnostics.py tests/test_anvil_ctde_sequential_diagnostics.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: anvil-ctde-qualified-overlay
+          run-id: 47649955945
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ctde-overlay
+      - name: Fetch and verify exact native tokenizer metadata
+        run: |
+          echo "4b7043bccd015f2496a32d8dc9f466af0e720aebec3fcd2747960146f4196909  $RUNNER_TEMP/ctde-overlay/overlay.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/ctde-overlay/expanded"
+          tar -xzf "$RUNNER_TEMP/ctde-overlay/overlay.tar.gz" -C "$RUNNER_TEMP/ctde-overlay/expanded"
+          python scripts/reproduce_anvil_distributed_sampling.py download "$RUNNER_TEMP/native"
+      - name: Reproduce actual native Mistral3 sampling path in pinned CPU image
+        run: |
+          image="runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851"
+          docker pull "$image"
+          docker run --rm --network none --platform linux/amd64 --user "$(id -u):$(id -g)" --workdir /repo --entrypoint python -e HOME=/tmp -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e PYTHONNOUSERSITE=1 -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/repo/src:/overlay -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/ctde-overlay/expanded:/overlay:ro" -v "$RUNNER_TEMP/native:/native:ro" "$image" -u scripts/reproduce_anvil_distributed_sampling.py verify /native
+
+      - name: Real two-rank matched replay and optimizer checkpoint recovery
+        run: |
+          image="runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851"
+          mkdir -p "$RUNNER_TEMP/matched-qualification"
+          docker run --rm --network none --platform linux/amd64 --user "$(id -u):$(id -g)" --workdir /repo --entrypoint python -e HOME=/tmp -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e PYTHONNOUSERSITE=1 -e PYTHONDONTWRITEBYTECODE=1 -e OMP_NUM_THREADS=1 -e GLOO_SOCKET_IFNAME=lo -e PYTHONPATH=/repo/src:/overlay -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/ctde-overlay/expanded:/overlay:ro" -v "$RUNNER_TEMP/matched-qualification:/out" "$image" -m torch.distributed.run --nnodes=1 --node-rank=0 --rdzv-backend=static --master-addr=127.0.0.1 --master-port=29500 --nproc-per-node=2 --max-restarts=0 scripts/qualify_anvil_ctde_distributed.py --cpu-fixture --likelihood-execution matched_cached --root /out/distributed
