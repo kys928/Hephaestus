@@ -116,6 +116,7 @@ def valid_report(doc):
 def completed_report(doc):
     r=doc.get("receipt",{})
     return (doc.get("status")=="complete" and doc.get("published_bytes")==SCOPE["max_base_bytes"]
+        and r.get("schema")=="anvil.global-base-cache.v1" and r.get("files")==34
         and r.get("payload_bytes")==SCOPE["max_base_bytes"]
         and r.get("roles")==["controller","evaluator","judge"]
         and r.get("manifest_ref")=="sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885"
@@ -124,35 +125,35 @@ def completed_report(doc):
         and doc.get("receipt_sha256")==sha256(json.dumps(r,sort_keys=True,separators=(",",":")).encode()).hexdigest())
 
 def observe_worker(client,pid,read,deadline):
-    from hephaestus.providers.runpod.anvil_live_startup import health_probe,provider_state,startup_log_signals
-    last=None
+    from hephaestus.providers.runpod.anvil_live_startup import startup_log_signals
     last_report_at=time.monotonic()
-    last_elapsed=-1
+    elapsed={"native":-1,"direct":-1}
+    terminal={}
     while now()<deadline:
-        pod=read()
-        # Prefer provider log channel; optional proxy is independent fallback.
+        read()
         observed=observe_worker_logs(pid,deadline)
-        report=observed.pop("report")
+        native=observed.pop("report")
         print("CPU_STAGE_LOG_OBSERVATION="+json.dumps(observed,sort_keys=True),flush=True)
         if observed.get("bootstrap_failure") is not None:
             return {"status":"failed","phase":"startup","source":"native_bootstrap_failure","bootstrap_failure":observed["bootstrap_failure"]}
-        if report is None:
-            health=health_probe(client)
-            print("CPU_STAGE_PROXY_HEALTH="+json.dumps({"provider":provider_state(pod),"health":health},sort_keys=True),flush=True)
-            if health["reason"]=="ready":
-                try:
-                    candidate=client.request("/report")
-                    if valid_report(candidate):report=candidate
-                except (OSError,ValueError) as e:
-                    print("CPU_STAGE_REPORT_ERROR="+json.dumps({"type":type(e).__name__,"http_status":getattr(e,"code",None)}),flush=True)
-        if report is not None and report["elapsed_seconds"]>last_elapsed:
-            last=report;last_elapsed=report["elapsed_seconds"];last_report_at=time.monotonic()
-            print("CPU_STAGE_PROGRESS="+json.dumps(report,sort_keys=True),flush=True)
+        direct=None
+        try:
+            candidate=client.request("/report")
+            if valid_report(candidate):direct=candidate
+        except (OSError,ValueError) as e:
+            print("CPU_STAGE_DIRECT_ERROR="+json.dumps({"type":type(e).__name__,"http_status":getattr(e,"code",None)}),flush=True)
+        for channel,report in (("native",native),("direct",direct)):
+            if not valid_report(report) or report["elapsed_seconds"]<=elapsed[channel]:continue
+            elapsed[channel]=report["elapsed_seconds"];last_report_at=time.monotonic()
+            print("CPU_STAGE_PROGRESS="+json.dumps({"channel":channel,**report},sort_keys=True),flush=True)
             if report["status"]=="failed":return report
             if report["status"]=="complete":
                 if not completed_report(report):raise RuntimeError("incomplete cache receipt")
-                return report
-        # Not a download-speed benchmark. Fence loss of observability.
+                terminal[channel]=report
+        if set(terminal)=={"native","direct"}:
+            if terminal["native"]["receipt"]!=terminal["direct"]["receipt"] or terminal["native"]["receipt_sha256"]!=terminal["direct"]["receipt_sha256"]:
+                raise RuntimeError("independent terminal cache receipts differ")
+            return {**terminal["native"],"terminal_channels":["native","direct"]}
         if time.monotonic()-last_report_at>=180:
             print("CPU_STAGE_STARTUP_DIAGNOSTICS="+json.dumps(startup_log_signals(pid,os.environ["RUNPOD_API_KEY"],deadline),sort_keys=True),flush=True)
             raise TimeoutError("no fresh worker progress for 180 seconds")
