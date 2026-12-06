@@ -48,6 +48,7 @@ def load_launch():
     x=json.loads(LAUNCH.read_bytes())
     if (x.get("schema")!="anvil.ctde-gpu-qualification-launch.v1"
         or x.get("scope")!="disposable_diagnosis_full_and_planner_frozen"
+        or x.get("campaign")!="20261206-post-cache-distributed-01"
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
         or x.get("sku")!=GPU_SKU or x.get("lease_seconds")!=LEASE_SECONDS
         or Decimal(x["maximum_usd"])!=MAX_COST or x.get("disk_gb")!=DISK_GB
@@ -118,11 +119,19 @@ def placement():
         candidates=[q for q in pool.map(observe,sorted({r["id"] for r in rows if valid_region(r.get("id"))})) if q]
     if not candidates:raise RuntimeError("no catalog candidate; no allocation")
     candidates.sort(key=lambda q:({"HIGH":0,"MEDIUM":1,"LOW":2}[q["stock"]],q["region"]))
-    chosen=candidates[0];quote=pricing.quote_gpu(gpu_id=GPU_SKU,datacenter_id=chosen["region"])
-    hourly=GPU_COUNT*quote.price_usd_per_hour+DISK_ALLOWANCE
-    if quote.gpu_memory_gb<48 or not fundable(pricing.account(),hourly,LEASE_SECONDS,budget=MAX_COST):
-        raise PermissionError("fresh funding or exact quote failed")
-    return dict(chosen,sku=GPU_SKU,maximum_rate=str(hourly),vram_per_gpu_gb=quote.gpu_memory_gb)
+    account=pricing.account()
+    eligible=[]
+    for chosen in candidates:
+        try:
+            quote=pricing.quote_gpu(gpu_id=GPU_SKU,datacenter_id=chosen["region"],cloud="SECURE")
+            hourly=GPU_COUNT*quote.price_usd_per_hour+DISK_ALLOWANCE
+            if quote.gpu_memory_gb>=48 and fundable(account,hourly,LEASE_SECONDS,budget=MAX_COST):
+                eligible.append(dict(chosen,sku=GPU_SKU,maximum_rate=str(hourly),vram_per_gpu_gb=quote.gpu_memory_gb))
+        except Exception as exc:
+            print("CTDE_QUOTE_REJECTED="+json.dumps({"region":chosen["region"],"type":type(exc).__name__}),flush=True)
+    print("CTDE_ELIGIBLE_PLACEMENTS="+json.dumps(eligible,sort_keys=True),flush=True)
+    if not eligible:raise PermissionError("fresh funding or exact quote failed")
+    return eligible[0]
 
 def validate_intent(intent,identity,plan):
     if (not intent or intent.get("activation")!=identity.marker or intent.get("operation_id")!=identity.operation_id
@@ -140,7 +149,7 @@ def retain(box,artifacts,doc):
 def controller(x,identity,box,root):
     plan=digest(x);provider=provider_for("EU-CZ-1",root/"provider")
     artifacts=FileSystemArtifactStore(root/"objects")
-    known=set();receipt_ref=None;failure=None;start=now();selected=None
+    known=set();receipt_ref=None;failure=None;start=now();selected=None;stage="source_verification"
     try:
         require_source(x)
         overlay=Path(os.environ["CTDE_OVERLAY"]).read_bytes()
@@ -154,6 +163,7 @@ def controller(x,identity,box,root):
         no_previous_pod(provider)
         if box.allocation_intent(plan) is not None or identity.discover(provider):
             raise PermissionError("one-use allocation already consumed")
+        stage="placement"
         selected=placement()
         provider=provider_for(selected["region"],root/"provider")
         if now()+timedelta(minutes=30)>=deadline:raise PermissionError("insufficient lease after quote")
@@ -175,6 +185,7 @@ def controller(x,identity,box,root):
                   "ANVIL_SOURCE_SHA256":intent["source_sha256"],"ANVIL_PACKAGE_LOCK_SHA256":lock_hash,
                   "ANVIL_SETUP_PAYLOAD_SHA256":intent["setup_payload_sha256"]}}
         # Never retry this call, even on an HTTP/provider acknowledgement failure.
+        stage="provider_create"
         pod=provider._create_pod(body,operation_id=identity.marker,gpu_type_ids=[GPU_SKU])
         pod_id=pod["id"]
         if not re.fullmatch(r"[A-Za-z0-9]{4,40}",pod_id):raise PermissionError("invalid created Pod ID")
@@ -183,6 +194,7 @@ def controller(x,identity,box,root):
             observed=provider.get_pod(pod_id)
             if not identity.qualified(observed,**validate_intent(intent,identity,plan)):raise PermissionError("provider resource differs")
             return observed
+        stage="provider_admission"
         check()
         box.publish_message("runtime",{"pod_id":pod_id,"activation":identity.marker,"plan_ref":plan})
         client=DirectAnvilGatewayClient(pod_id,token,deadline,certificate,check)
@@ -194,10 +206,12 @@ def controller(x,identity,box,root):
             if h["reason"]=="ready":break
             time.sleep(3)
         else:raise TimeoutError("GPU gateway health unavailable")
+        stage="worker_setup"
         setup=client.execute("setup",payload)
         if setup!={"source_sha256":intent["source_sha256"],"lock_sha256":lock_hash,"setup_payload_sha256":intent["setup_payload_sha256"]}:
             raise PermissionError("worker setup differs")
         print("CTDE_WORKER_SETUP_VERIFIED=true",flush=True)
+        stage="real_model_qualification"
         result=client.execute("qualify",b"{}")
         if result.get("pod_id")!=pod_id:raise PermissionError("worker result Pod identity differs")
         receipt_ref=retain(box,artifacts,result)
@@ -206,7 +220,9 @@ def controller(x,identity,box,root):
         if (result.get("schema")!="anvil.ctde-real-gpu-qualification.v1" or result.get("world_size")!=2
             or result.get("backend")!="nccl" or [r["role"] for r in result["roles"]]!=["diagnosis","planner"]
             or result["roles"][0].get("full_weight_update") is not True
-            or result["roles"][0].get("checkpoint_restore_verified") is not True):
+            or result["roles"][0].get("checkpoint_restore_verified") is not True
+            or result.get("acquired_cache",{}).get("all_sha256_verified") is not True
+            or result.get("acquired_cache",{}).get("files")!=34):
             raise RuntimeError("real qualification incomplete")
     except Exception as e:
         chain=[];cause=e
@@ -215,7 +231,7 @@ def controller(x,identity,box,root):
             chain.append({"type":type(cause).__name__,
                           "http_status":status if type(status) is int and 100<=status<=599 else None})
             cause=cause.__cause__
-        failure={"type":type(e).__name__,"detail":getattr(e,"diagnostic",{}),"cause_chain":chain}
+        failure={"stage":stage,"type":type(e).__name__,"detail":getattr(e,"diagnostic",{}),"cause_chain":chain}
         print("CTDE_CONTROLLER_FAILURE="+json.dumps(failure,sort_keys=True),flush=True)
     finally:
         cleanup=identity.cleanup(provider,known_ids=known)
@@ -227,7 +243,7 @@ def controller(x,identity,box,root):
         output=Path(os.environ["CTDE_RESULT_DIR"]);output.mkdir(parents=True,exist_ok=True)
         (output/"terminal.json").write_bytes(canonical_bytes(terminal))
         if receipt_ref:(output/"receipt.json").write_bytes(canonical_bytes(read_verified_json(box,receipt_ref)))
-    if failure:raise SystemExit(1)
+    if failure or not cleanup:raise SystemExit(1)
 
 def watchdog(x,identity,box,root,mode):
     plan=digest(x);provider=provider_for("EU-CZ-1",root/"provider")
