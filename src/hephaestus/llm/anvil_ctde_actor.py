@@ -117,7 +117,7 @@ class HFCooperativeActor:
     object never downloads weights, mutates frozen artifacts, provisions GPUs,
     or performs automatic promotion.
     """
-    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None,autocast_bf16=False):
+    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None,autocast_bf16=False,likelihood_execution="full_sequence"):
         self.model=model;self.tokenizer=tokenizer;self.identity=identity;self.load_kind=load_kind
         self.reference=reference
         self.reference_logits={}
@@ -132,6 +132,9 @@ class HFCooperativeActor:
         self.reference_device=torch.device(reference_device) if reference_device is not None else None
         self.token_selector=token_selector
         self.autocast_bf16=autocast_bf16
+        if likelihood_execution not in ("full_sequence","matched_cached"):
+            raise ValueError("unknown likelihood execution mode")
+        self.likelihood_execution=likelihood_execution
         self.eos=tokenizer.eos_token_id
         configured=model.generation_config.eos_token_id
         if self.eos not in (configured if isinstance(configured,list) else [configured]):
@@ -155,6 +158,18 @@ class HFCooperativeActor:
         with torch.autocast(device_type=device.type,dtype=torch.bfloat16,
                             enabled=self.autocast_bf16 and device.type=="cuda",cache_enabled=False):
             return model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0].float()
+    def _rollout_step(self,prompt,generated,past):
+        """One shared causal forward for sampling and matched differentiable replay."""
+        import torch
+        ids=prompt if past is None and not generated else ((generated[-1],) if past is not None else prompt+tuple(generated))
+        x=torch.tensor([ids],device=self.device,dtype=torch.long)
+        total=len(prompt)+len(generated)
+        with torch.autocast(device_type=self.device.type,dtype=torch.bfloat16,
+                            enabled=self.autocast_bf16 and self.device.type=="cuda",cache_enabled=False):
+            out=self.model(input_ids=x,attention_mask=torch.ones((1,total),device=self.device,dtype=torch.long),
+                           past_key_values=past,use_cache=True)
+        return out.logits[0,-1].float(),out.past_key_values
+
     def sample(self,observation,seed,max_tokens=MAX_NEW_TOKENS):
         import torch
         if self.dirty:raise PermissionError("updated actor must be checkpointed before rollout")
@@ -171,15 +186,7 @@ class HFCooperativeActor:
         with torch.no_grad():
             past=None
             for _ in range(limit):
-                ids=prompt if past is None and not generated else ((generated[-1],) if past is not None else prompt+tuple(generated))
-                x=torch.tensor([ids],device=self.device,dtype=torch.long)
-                total=len(prompt)+len(generated)
-                with torch.autocast(device_type=self.device.type,dtype=torch.bfloat16,
-                                    enabled=self.autocast_bf16 and self.device.type=="cuda",cache_enabled=False):
-                    out=self.model(input_ids=x,attention_mask=torch.ones((1,total),device=self.device,dtype=torch.long),
-                                   past_key_values=past,use_cache=True)
-                past=out.past_key_values
-                logits=out.logits[0,-1].float()
+                logits,past=self._rollout_step(prompt,generated,past)
                 allowed=self.grammar.mask(matcher,logits.device)
                 lp=torch.log_softmax(logits.masked_fill(~allowed,float("-inf")),dim=-1)
                 if not torch.isfinite(lp[allowed]).all():raise FloatingPointError("invalid masked rollout logits")
@@ -208,14 +215,22 @@ class HFCooperativeActor:
             raise PermissionError("off-policy or grammar identity mismatch")
         if tuple(sample.prompt_ids)!=self.prompt_ids(observation):
             raise PermissionError("retained actor prompt differs")
-        ids=sample.prompt_ids+sample.generated_ids
-        logits=self._logits(ids)
         matcher=self.grammar.matcher(observation)
         terms=[]
+        past=None
+        if self.likelihood_execution=="full_sequence":
+            logits=self._logits(sample.prompt_ids+sample.generated_ids)
         for i,tok in enumerate(sample.generated_ids):
-            allowed=self.grammar.mask(matcher,logits.device)
+            if self.likelihood_execution=="matched_cached":
+                # Keep the cache attached to the autograd graph. Detaching it
+                # would drop gradients through earlier keys and values.
+                row,past=self._rollout_step(sample.prompt_ids,sample.generated_ids[:i],past)
+            else:
+                row=logits[len(sample.prompt_ids)+i-1]
+            allowed=self.grammar.mask(matcher,row.device)
             if not bool(allowed[tok]):raise ValueError("retained token violates mask")
-            lp=torch.log_softmax(logits[len(sample.prompt_ids)+i-1].masked_fill(~allowed,float("-inf")),dim=-1)
+            lp=torch.log_softmax(row.masked_fill(~allowed,float("-inf")),dim=-1)
+            if not torch.isfinite(lp[allowed]).all():raise FloatingPointError("invalid masked replay logits")
             terms.append(lp[tok])
             self.grammar.consume(matcher,tok)
         if not terms:raise ValueError("empty sampled trajectory")
