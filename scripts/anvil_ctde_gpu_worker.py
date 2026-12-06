@@ -148,6 +148,8 @@ def main():
             verify_base(cache,planner_blobs=None)
             stage("acquired_cache_readback")
             acquired[0]=verify_acquired_cache(volume)
+            with (root/"startup-evidence.json").open("x") as stream:
+                json.dump({"schema":"anvil.ctde-distributed-startup.v1","pod_id":pod,"backend":dist.get_backend(),"world_size":dist.get_world_size(),"collective_sum":x.item(),"acquired_cache":acquired[0]},stream,sort_keys=True)
         dist.broadcast_object_list(acquired,src=0)
         dist.barrier()
         stack,contract=verified_original_roles(registry_digest())
