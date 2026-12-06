@@ -50,4 +50,16 @@ class TestStageTelemetry(unittest.TestCase):
             self.assertEqual(c.observe_worker_logs("fixture",c.now()+timedelta(seconds=30))["report"],doc)
         self.assertFalse(c.valid_report(dict(doc,published_bytes=-1)))
         self.assertFalse(c.completed_report(doc))
+    def test_controller_requires_two_matching_terminal_receipts(self):
+        from unittest.mock import Mock
+        from hashlib import sha256
+        r={"schema":"anvil.global-base-cache.v1","manifest_ref":"sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885","roles":["controller","evaluator","judge"],"payload_bytes":32101346632,"files":34,"all_sha256_verified":True,"index_verified":True,"prefix":"anvil-base-models-v1-8733d63099a99228"}
+        doc={"status":"complete","phase":"complete","expected_bytes":32101346632,"published_bytes":32101346632,"elapsed_seconds":12,"receipt":r,"receipt_sha256":sha256(json.dumps(r,sort_keys=True,separators=(",",":")).encode()).hexdigest()}
+        client=Mock();client.request.return_value=doc
+        with patch.object(c,"observe_worker_logs",return_value={"report":doc,"bootstrap_failure":None}):
+            self.assertEqual(c.observe_worker(client,"fixture",lambda:{},c.now()+timedelta(seconds=30))["terminal_channels"],["native","direct"])
+        self.assertFalse(c.completed_report(dict(doc,receipt=dict(r,files=33))))
+        client.request.return_value=dict(doc,receipt_sha256="bad")
+        with patch.object(c,"observe_worker_logs",return_value={"report":doc,"bootstrap_failure":None}):
+            with self.assertRaises(RuntimeError):c.observe_worker(client,"fixture",lambda:{},c.now()+timedelta(seconds=30))
 if __name__=="__main__":unittest.main()
