@@ -64,3 +64,5 @@ jobs:
 # Read persistent publication progress after full local acquisition.
 
 # Inspect final persistent publication and readback phase.
+
+# Inspect final full verification progress after all 34 files were published.
