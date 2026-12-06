@@ -13,7 +13,7 @@ from hephaestus.llm.anvil_ctde_actor import HFCooperativeActor
 from hephaestus.schemas.anvil_ctde import PolicyIdentity,digest
 from hephaestus.training.anvil_ctde import Transition
 
-def fixture(device,mesh):
+def fixture(device,mesh,likelihood_execution="full_sequence"):
     from tokenizers import Tokenizer,models,pre_tokenizers,decoders,trainers
     from transformers import PreTrainedTokenizerFast,GPT2LMHeadModel,GPT2Config
     tok=Tokenizer(models.BPE(unk_token="[UNK]"))
@@ -30,18 +30,19 @@ def fixture(device,mesh):
     teacher=deepcopy(model).requires_grad_(False)
     model=shard_model(model,mesh,mixed=device.type=="cuda")
     actor=HFCooperativeActor(model,tokenizer,PolicyIdentity("planner","sha256:"+"c"*64),
-        reference=teacher,execution_device=device,reference_device="cpu",token_selector=choose_token)
+        reference=teacher,execution_device=device,reference_device="cpu",token_selector=choose_token,likelihood_execution=likelihood_execution)
     return actor,[{"input_ids":[tokenizer.bos_token_id,10,11,tokenizer.eos_token_id],"assistant_start":2}]
 
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--root",type=Path,required=True)
     parser.add_argument("--cpu-fixture",action="store_true")
+    parser.add_argument("--likelihood-execution",choices=("full_sequence","matched_cached"),default="full_sequence")
     args=parser.parse_args()
     torch.set_num_threads(1)
     device,mesh=init_group(cpu_fixture=args.cpu_fixture)
     try:
-        actor,replay=fixture(device,mesh)
+        actor,replay=fixture(device,mesh,args.likelihood_execution)
         optimizer=torch.optim.AdamW(actor.model.parameters(),lr=1e-4,foreach=False)
         obs={"role":"planner","allowed_options":["pass","propose:align_tokenizer"],"visible_evidence":{}}
         sample=actor.sample(obs,17,max_tokens=48)
@@ -62,7 +63,7 @@ def main():
         next_t=Transition({},obs,"planner",step_sample,[0.])
         optimize_sharded(actor,optimizer,[(next_t,-.3)],replay,replay_admission=lambda x:x==replay)
         uninterrupted=gathered_stats(actor.model)
-        restored,_=fixture(device,mesh)
+        restored,_=fixture(device,mesh,args.likelihood_execution)
         restored_opt=torch.optim.AdamW(restored.model.parameters(),lr=1e-4,foreach=False)
         restore_sharded(args.root,restored.model,restored_opt,expected_ref=ref,identity=ident)
         if gathered_stats(restored.model)!=before:raise ValueError("cold checkpoint state differs")
@@ -72,7 +73,7 @@ def main():
         optimize_sharded(restored,restored_opt,[(t2,-.3)],replay,replay_admission=lambda x:x==replay)
         if gathered_stats(restored.model)!=uninterrupted:raise ValueError("resumed optimizer update differs")
         if dist.get_rank()==0:print("CTDE_DISTRIBUTED_QUALIFICATION="+json.dumps({
-            "backend":dist.get_backend(),"world_size":dist.get_world_size(),"torch":torch.__version__,
+            "backend":dist.get_backend(),"world_size":dist.get_world_size(),"torch":torch.__version__,"likelihood_execution":args.likelihood_execution,
             "checkpoint_ref":ref,"shards":before,"masked_likelihood_replayed":True,
             "optimizer_resume_exact":True,"actual_transformer_optimizer_updates":3,
             "original_specialist_weights_loaded":False,"scientific_collective_learning":False},sort_keys=True),flush=True)
