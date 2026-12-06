@@ -1,4 +1,4 @@
-name: Anvil GPU qualification read-only evidence
+name: Anvil GPU qualification final reconciliation
 on:
   push:
     branches: [feature/anvil-integration]
@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -q -e '.[s3,independent-certification]'
-      - name: Inspect exact GPU allocation and authenticated worker state
+      - name: Reconcile exact terminal receipts and consumed allocation
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
@@ -37,38 +37,21 @@ jobs:
           launch=json.loads(g.LAUNCH.read_bytes())
           plan=g.digest(launch)
           box=g.mailbox(activation)
+          terminal=box.read_message("terminal-request")
+          review=box.read_message("terminal-review")
+          pid="u77x59gzj3tcjh"
+          assert terminal["primary_cleanup_confirmed"] and review["independent_cleanup_confirmed"]
+          assert terminal["plan_ref"]==review["plan_ref"]==plan
+          assert pid in terminal["known_pod_ids"] and pid in review["known_pod_ids"]
+          assert box.allocation_intent(plan)
+          receipt=g.read_verified_json(box,terminal["receipt_ref"])
+          assert receipt["pod_id"]==pid and receipt["schema"]=="anvil.ctde-real-gpu-incomplete.v1"
           with TemporaryDirectory() as tmp:
               p=g.provider_for("EU-CZ-1",Path(tmp))
               identity=g.CTDEPodIdentity(activation)
-              rows=identity.discover(p)
-              if len(rows)>1:raise RuntimeError("unexpected duplicate GPU Pod")
-              if rows:
-                  intent=box.allocation_intent(plan)
-                  scope=g.validate_intent(intent,identity,plan)
-                  pod=rows[0];pid=identity.owned(pod)
-                  assert identity.qualified(pod,**scope)
-                  def check():
-                      live=p.get_pod(pid)
-                      assert identity.qualified(live,**scope)
-                      return live
-                  deadline=g.now()+timedelta(seconds=30)
-                  env=pod["env"]
-                  result={}
-                  try:
-                      client=DirectAnvilGatewayClient(pid,env["ANVIL_LIVE_TOKEN"],deadline,b64decode(env["ANVIL_TLS_CERT_B64"]),check)
-                      for path in ("/health","/result/setup","/result/qualify"):
-                          try:
-                              answer=client.request(path)
-                              result[path]={"status":answer.get("status"),"failure":answer.get("failure")}
-                          except Exception as e:
-                              result[path]={"error_type":type(e).__name__,"code":getattr(e,"code",None)}
-                  except Exception as e:result["connection"]={"error_type":type(e).__name__}
-                  signals=startup_log_signals(pid,os.environ["RUNPOD_API_KEY"],g.now()+timedelta(seconds=20))
-                  print("CTDE_LIVE_READBACK="+json.dumps({"pod":pid,"region":pod["dataCenterId"],"gpu":pod["gpu"]["id"],"gpu_count":pod["gpu"]["count"],"worker":result,"startup":signals},sort_keys=True))
-              else:
-                  receipts={}
-                  for key in ("terminal-request","terminal-review"):
-                      try:receipts[key]=box.read_message(key)
-                      except FileNotFoundError:receipts[key]=None
-                  print("CTDE_LIVE_READBACK="+json.dumps({"pod":None,"intent_consumed":bool(box.allocation_intent(plan)),"receipts":receipts},sort_keys=True))
+              assert not identity.discover(p)
+              try:p.get_pod(pid)
+              except Exception as e:assert getattr(e,"status_code",None)==404
+              else:raise RuntimeError("exact GPU Pod remains")
+          print("CTDE_FINAL_RECONCILIATION="+json.dumps({"pod":pid,"provider_status":404,"owned_pods":0,"consumed":True,"controller_cleanup":True,"watchdog_cleanup":True,"receipt":receipt},sort_keys=True))
           PY
