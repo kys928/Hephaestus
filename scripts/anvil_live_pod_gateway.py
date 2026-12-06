@@ -445,10 +445,19 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
                         "--master-addr=127.0.0.1","--master-port=29500","--nproc-per-node=2","--max-restarts=0",
                         "scripts/anvil_ctde_gpu_worker.py"],maximum_seconds=2700,step="cuda_qualification")
                 except WorkerStepFailure as exc:
-                    progress=Path("/tmp/ctde-gpu-qualification/progress.json")
+                    evidence_root=Path("/tmp/ctde-gpu-qualification")
+                    progress=evidence_root/"progress.json"
                     retained=json.loads(progress.read_bytes()) if progress.is_file() and progress.stat().st_size<=MAX_CAPSULE else {"roles":[]}
+                    evidence={}
+                    for key in ("startup-evidence","diagnosis-sampling","planner-sampling"):
+                        path=evidence_root/(key+".json")
+                        if path.is_file() and not path.is_symlink() and path.stat().st_size<=8192:
+                            try:
+                                doc=json.loads(path.read_bytes())
+                                if isinstance(doc,dict):evidence[key]=doc
+                            except (OSError,ValueError):pass
                     return {"schema":"anvil.ctde-real-gpu-incomplete.v1","pod_id":os.environ["RUNPOD_POD_ID"],
-                            "roles":retained["roles"],"failure":exc.detail,
+                            "roles":retained["roles"],"failure":exc.detail,"partial_evidence":evidence,
                             "scientific_collective_learning":False,"production_promotion_authorized":False}
                 rows=[json.loads(line.removeprefix("CTDE_REAL_GPU_RESULT=")) for line in out.splitlines() if line.startswith("CTDE_REAL_GPU_RESULT=")]
                 if len(rows)!=1:raise RuntimeError("missing unique distributed real GPU result")
