@@ -60,3 +60,5 @@ jobs:
                       except FileNotFoundError:receipts[key]=None
                   print("ACQUISITION_READBACK="+json.dumps({"pod":None,"receipts":receipts},sort_keys=True))
           PY
+
+# Read persistent publication progress after full local acquisition.
