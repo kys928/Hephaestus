@@ -242,6 +242,9 @@ def diagnostic_reason(raw, default):
         ("package_conflict",(b"has requirement",b"not installed",b"incompatible")),
         ("replay_manifest_mismatch",(b"role replay differs",)),
         ("replay_token_boundary",(b"original role replay token boundary differs",)),
+        ("likelihood_replay_mismatch",(b"masked likelihood replay differs",b"rollout and differentiable masked likelihood disagree")),
+        ("grammar_mask_mismatch",(b"sampled token outside grammar",b"retained token violates mask",b"token after completed grammar")),
+        ("actor_prompt_invalid",(b"actor prompt exceeds bound",b"one actor prompt required",b"no room for completion")),
         ("permission_denied",(b"permission denied",)),
     ]
     return next((label for label, needles in categories if any(n in data for n in needles)), default)
@@ -274,6 +277,17 @@ def command_failure(step, result):
     if mismatch:
         role,expected,actual=(v.decode("ascii") for v in mismatch[-1])
         observations["replay_mismatch"]={"role":role,"expected":expected,"actual":actual}
+    # Retain only validated numeric observations for the known likelihood gate.
+    for raw in re.findall(rb"^ANVIL_LIKELIHOOD_MISMATCH=(\{[^\r\n]{1,512}\})\r?$",result.stderr,re.MULTILINE):
+        try:
+            row=json.loads(raw)
+            import math
+            if (set(row)=={"role","tokens","error","tolerance"} and row["role"] in ("diagnosis","planner")
+                and type(row["tokens"]) is int and 1<=row["tokens"]<=384
+                and type(row["tolerance"]) in (int,float) and row["tolerance"]==max(.1,.002*row["tokens"])
+                and (row["error"] is None or (type(row["error"]) in (int,float) and math.isfinite(row["error"]) and row["error"]>row["tolerance"]))):
+                observations["likelihood_mismatch"]=row
+        except (ValueError,TypeError,KeyError):pass
     return WorkerStepFailure(step, reason, result.returncode, **observations)
 
 
