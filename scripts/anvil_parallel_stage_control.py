@@ -11,7 +11,7 @@ from anvil_ctde_sequential_control import provider_for,mailbox
 from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity,GLOBAL
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
 from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing,usd
-from hephaestus.providers.runpod.anvil_live_transport import AnvilGatewayClient
+from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient,new_session_tls
 from hephaestus.providers.runpod.anvil_live_startup import gateway_launch, cpu_gateway_launch, cpu_bootstrap_failure, cpu_isolated_gateway_launch, CPU_CONTROL_ENV_KEYS
 from hephaestus.schemas.anvil_ctde import digest
 from hephaestus.storage.verified import canonical_bytes
@@ -23,7 +23,7 @@ DISK_COST=Decimal(".02")
 BASE="hephaestus-cpu-stage"
 # Single source of truth for the exact accepted Global-only storage shape.
 MOUNTS=GlobalVolumeConfig(GLOBAL).mounts()
-SCOPE={"schema":"anvil.cpu-base-stage.v1","campaign":"20261205-czech-04","max_usd":"1.00","seconds":LEASE,"disk":DISK,"max_pods":1,"max_base_bytes":32101346632,"target_mib_s":250,"region":"EU-CZ-1","cpu":"cpu3c","vcpus":16}
+SCOPE={"schema":"anvil.cpu-base-stage.v1","campaign":"20261206-czech-05","max_usd":"1.00","seconds":LEASE,"disk":DISK,"max_pods":1,"max_base_bytes":32101346632,"target_mib_s":250,"region":"EU-CZ-1","cpu":"cpu3c","vcpus":16,"transport":"native_and_direct_tls","isolated_reexec":True}
 PLAN=digest(SCOPE)
 def now():return datetime.now(timezone.utc)
 class Identity(AnvilPodIdentity):
@@ -62,7 +62,7 @@ def select(provider):
 def check(identity,pod,s):
     identity.owned(pod)
     cpu=pod.get("cpu") or {}
-    fields={"cpu_sku":cpu.get("id")==s["sku"],"vcpus":cpu.get("vcpuCount")==s["vcpus"],"cpu_only":not pod.get("gpu"),"region":pod.get("dataCenterId")==s["region"],"mounts":pod.get("mounts")==MOUNTS,"disk":pod.get("disk")==DISK,"price":0<usd(pod.get("costPerHr",pod.get("cost")))<=Decimal(s["rate"])-DISK_COST}
+    fields={"secure":pod.get("cloud")=="SECURE","cpu_sku":cpu.get("id")==s["sku"],"vcpus":cpu.get("vcpuCount")==s["vcpus"],"cpu_only":not pod.get("gpu"),"region":pod.get("dataCenterId")==s["region"],"mounts":pod.get("mounts")==MOUNTS,"disk":pod.get("disk")==DISK,"price":0<usd(pod.get("costPerHr",pod.get("cost")))<=Decimal(s["rate"])-DISK_COST}
     failed=[k for k,v in fields.items() if not v]
     if failed:
         print("CPU_STAGE_READBACK_MISMATCH="+json.dumps({"fields":failed,"observed_cpu":{k:cpu.get(k) for k in ("id","vcpuCount","memory")},"region":pod.get("dataCenterId"),"disk":pod.get("disk"),"price":str(pod.get("costPerHr",pod.get("cost"))),"mounts_match":fields["mounts"]}),flush=True)
@@ -205,10 +205,11 @@ def main():
             if 'M=json.loads(os.environ["ANVIL_STAGE_MANIFEST"])' in source:raise RuntimeError("manifest embedding failed")
             compile(source,"stage-worker","exec")
             entry,cmd=cpu_isolated_gateway_launch(source.encode())
-            # Known working CPU command form; no direct TCP mapping prerequisite.
+            certificate,tls=new_session_tls(deadline);print("::add-mask::"+tls["ANVIL_TLS_KEY_B64"],flush=True)
+            # Exact command and direct TLS form qualified on the live diagnostic.
             cmd=["python","-c"]+cmd;entry=[]
             box.consume_allocation(PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":PLAN,"activation":marker,"placement":selected,"deadline":deadline.isoformat()})
-            body={"name":BASE,"cpu":{"id":selected["sku"],"vcpuCount":selected["vcpus"]},"cloud":"SECURE","dataCenterIds":[selected["region"]],"image":"python:3.12-slim","disk":DISK,"mounts":MOUNTS,"ports":["8787/http"],"entrypoint":entry,"cmd":cmd,"env":{"ANVIL_LIVE_ACTIVATION":marker,"ANVIL_STAGE_TOKEN":token,**{k:"" for k in CPU_CONTROL_ENV_KEYS}}}
+            body={"name":BASE,"cpu":{"id":selected["sku"],"vcpuCount":selected["vcpus"]},"cloud":"SECURE","dataCenterIds":[selected["region"]],"image":"python:3.12-slim","disk":DISK,"mounts":MOUNTS,"ports":["8787/tcp"],"entrypoint":entry,"cmd":cmd,"env":{"ANVIL_LIVE_ACTIVATION":marker,"ANVIL_STAGE_TOKEN":token,**tls,**{k:"" for k in CPU_CONTROL_ENV_KEYS}}}
             stage="provider_create"
             print("CPU_STAGE_REQUEST_SHAPE="+json.dumps({"cmd_bytes":sum(len(x.encode()) for x in cmd),"env_keys":sorted(body["env"]),"mounts":body["mounts"],"disk":DISK,"cpu":body["cpu"],"ports":body["ports"]}),flush=True)
             provider=provider_for(selected["region"],Path(tmp)/"provider")
@@ -220,7 +221,7 @@ def main():
             env=admitted.get("env") or {}
             if any(env.get(k) and env.get(k)==os.environ.get(k) for k in CPU_CONTROL_ENV_KEYS):raise PermissionError("controller credential present in provider metadata")
             stage="worker_report"
-            client=AnvilGatewayClient(pid,token,deadline)
+            client=DirectAnvilGatewayClient(pid,token,deadline,certificate,read)
             result=observe_worker(client,pid,read,deadline)
             if result["status"]=="failed":raise RuntimeError("parallel staging worker failed")
         except Exception as e:
@@ -245,5 +246,5 @@ def main():
             box.publish_message("terminal-request",report)
             print("CPU_STAGE_TERMINAL="+json.dumps(report,sort_keys=True),flush=True)
             output=Path(os.environ["RUNNER_TEMP"])/"cpu-stage-result.json";output.write_bytes(canonical_bytes(report))
-        if failure:raise SystemExit(1)
+        if failure or not clean:raise SystemExit(1)
 if __name__=="__main__":main()
