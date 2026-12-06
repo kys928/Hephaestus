@@ -1,5 +1,5 @@
 """Parallel public base acquisition; only the three pinned models may be published."""
-import os,sys,json,time,hashlib,ssl,subprocess,re,shutil
+import os,sys,json,time,hashlib,ssl,subprocess,re,shutil,tempfile
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from threading import Thread, Lock
@@ -17,8 +17,22 @@ REPORT={"status":"running","phase":"startup","expected_bytes":TOTAL,"target_mib_
 started=time.monotonic()
 EMIT_LOCK=Lock()
 
-def emit():
+def snapshot_report():
     doc=dict(REPORT)
+    # File sizes are only observations: Xet can preallocate sparse files.
+    observed=0
+    try:
+        for p in LOCAL.rglob("*"):
+            if p.is_file() and (p.name.endswith(".incomplete") or p.name.endswith(".safetensors")):
+                try:observed+=p.stat().st_size
+                except FileNotFoundError:pass
+    except OSError:pass
+    doc["local_observed_file_bytes"]=observed
+    doc["elapsed_seconds"]=round(time.monotonic()-started,2)
+    return doc
+
+def emit():
+    doc=snapshot_report()
     doc["elapsed_seconds"]=round(time.monotonic()-started,2)
     with EMIT_LOCK:
         sys.stdout.write("ANVIL_CPU_STAGE_EVENT="+json.dumps(doc,sort_keys=True,separators=(",",":"))+"\n");sys.stdout.flush()
@@ -57,9 +71,7 @@ class Handler(BaseHTTPRequestHandler):
         if not compare_digest(self.headers.get("Authorization",""),"Bearer "+TOKEN):self.send_error(404);return
         if self.path=="/health":doc={"status":"ready"}
         elif self.path=="/report":
-            doc=dict(REPORT)
-            doc["elapsed_seconds"]=round(time.monotonic()-started,2)
-            doc["local_download_bytes"]=sum(p.stat().st_size for p in LOCAL.rglob("*") if p.is_file() and (p.name.endswith(".incomplete") or p.name.endswith(".safetensors"))) if LOCAL.exists() else 0
+            doc=snapshot_report()
         else:self.send_error(404);return
         raw=json.dumps(doc,sort_keys=True).encode();self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
 def run():
@@ -72,7 +84,7 @@ def run():
     REPORT["phase"]="dependency_setup";emit()
     env=dict(os.environ,HF_XET_HIGH_PERFORMANCE="1",HF_HUB_DISABLE_TELEMETRY="1",HF_HUB_DISABLE_IMPLICIT_TOKEN="1",HF_HUB_DISABLE_PROGRESS_BARS="1",HF_HOME=str(LOCAL/"hf-home"),HF_XET_CHUNK_CACHE_SIZE_BYTES="0")
     os.environ.update({k:v for k,v in env.items() if k.startswith("HF_")})
-    subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","--no-cache-dir","huggingface-hub==1.33.0","hf-xet==1.8.0"],check=True,timeout=240)
+    subprocess.run([sys.executable,"-I","-m","pip","--isolated","install","--disable-pip-version-check","--no-cache-dir","--only-binary=:all:","--index-url","https://pypi.org/simple","huggingface-hub==1.33.0","hf-xet==1.8.0"],check=True,timeout=240)
     from huggingface_hub import hf_hub_download
     from importlib.metadata import version
     REPORT["hf_xet_version"]=version("hf-xet")
@@ -133,17 +145,22 @@ def run():
     if marker.read_bytes()!=raw:raise RuntimeError("receipt readback differs")
     REPORT.update(status="complete",phase="complete",receipt=receipt,receipt_sha256=hashlib.sha256(raw).hexdigest());emit()
 def main():
-    # Only public-model staging aggregates are served, via the previously
-    # qualified CPU HTTP proxy. Token never grants file or command access.
+    # Only public-model staging aggregates over the qualified direct TLS channel.
+    # Token never grants file or command access.
     print("ANVIL_GATEWAY_EVENT=bootstrap_entered",flush=True)
-    # Provider container logs are the primary independent evidence channel.
-    # Failure to bind the optional proxy listener does not stop acquisition.
-    try:
-        server=ThreadingHTTPServer(("0.0.0.0",8787),Handler)
-        Thread(target=server.serve_forever,daemon=True).start()
-        print("ANVIL_GATEWAY_EVENT=listener_bound",flush=True)
-    except OSError as e:
-        REPORT["proxy_listener_error"]=type(e).__name__
+    # Fail closed before any download if the qualified TLS listener cannot start.
+    server=ThreadingHTTPServer(("0.0.0.0",8787),Handler)
+    with tempfile.TemporaryDirectory(prefix="anvil-tls-") as directory:
+        cert,key=Path(directory)/"cert.pem",Path(directory)/"key.pem"
+        cert.write_bytes(b64decode(os.environ["ANVIL_TLS_CERT_B64"],validate=True))
+        key.touch(mode=0o600);key.write_bytes(b64decode(os.environ["ANVIL_TLS_KEY_B64"],validate=True))
+        context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version=ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cert,key)
+        server.socket=context.wrap_socket(server.socket,server_side=True)
+    del os.environ["ANVIL_TLS_KEY_B64"]
+    Thread(target=server.serve_forever,daemon=True).start()
+    print("ANVIL_GATEWAY_EVENT=listener_bound",flush=True)
     Thread(target=progress,daemon=True).start()
     try:run()
     except Exception as e:
