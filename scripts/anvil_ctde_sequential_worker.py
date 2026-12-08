@@ -12,6 +12,7 @@ from hephaestus.production.original_cuda_identity import verified_original_roles
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig,global_role_archive_source
 from hephaestus.production.anvil_ctde_sequential import SequentialSpecialists
 from hephaestus.training.anvil_sequential import SequentialRuntime
+from hephaestus.training.anvil_ctde_checkpoint import PrivateCheckpointVerifier
 from hephaestus.training.anvil_ctde_sequential_campaign import SequentialCTDECampaign
 from hephaestus.training.anvil_ctde_campaign import CTDEPlan
 from hephaestus.training.anvil_ctde import CentralCritic
@@ -120,6 +121,8 @@ def run(plan,expected_ref,root):
     if digest([s.identity for s in specs])!=plan["train_scenarios_ref"]:
         raise PermissionError("training corpus differs")
     stack,contract=verified_original_roles(plan["registry_ref"])
+    (root/"weights").mkdir(mode=0o700,exist_ok=False)
+    checkpoint_verifier=PrivateCheckpointVerifier(root/"weights")
     specialists=SequentialSpecialists(registry_ref=plan["registry_ref"],
         adapter_source=global_role_archive_source(volume,stack),bucket=GLOBAL,
         adapter_cache=root/"adapters",hf_cache=roots,checkpoint_root=root/"weights",
@@ -127,6 +130,7 @@ def run(plan,expected_ref,root):
             and stage["local_index_verified"] is True and manifest[r]["model_id"]==s.model_id
             and manifest[r]["revision"]==s.revision
             and p==local_cache/("models--"+s.model_id.replace("/","--"))/"snapshots"/s.revision),
+        checkpoint_verifier=checkpoint_verifier,
         progress=lambda role,phase,done,total:telemetry_emit("progress",rank=0,stage=role+"_"+phase,done=done,total=total))
     replay={r:admit_replay(r,specialists.snapshots[r],contract,plan["replay_refs"][r]) for r in ROLES}
     torch.manual_seed(campaign.seed)
@@ -135,7 +139,7 @@ def run(plan,expected_ref,root):
                           "evaluator_prompt_date":EVALUATOR_REPLAY_DATE})
     runtime=SequentialRuntime(root/"weights",load_actor=specialists,execution_ref=execution_ref,
                              activation_checkpointing=True,verify_reload=True,
-                             report=lambda role,phase:report_stage(role+"_"+phase))
+                             report=lambda role,phase:report_stage(role+"_"+phase),checkpoint_verifier=checkpoint_verifier)
     journal=CooperativeJournal(SQLiteStateRepository(root/"state.sqlite"),FileSystemArtifactStore(root/"objects"))
     critic=CentralCritic(len(CooperativeEpisode(NeuralSandbox(specs[0])).critic_features()))
     study=SequentialCTDECampaign(campaign,initial=specialists.initial,runtime=runtime,critic=critic,
