@@ -162,7 +162,7 @@ def controller():
         options=[]
         for x in c["cpus"]:
             if x.get("availability") not in ("LOW","MEDIUM","HIGH") or not x["vcpu"]["min"]<=8<=x["vcpu"]["max"] or not x.get("dataCenters") or not x["id"].lower().startswith(("cpu3c","cpu3g","cpu5c")):continue
-            try:p=usd(x["price"]["secure"])*8
+            try:p=usd(x["price"]["securePerVcpu"])*8
             except (KeyError,TypeError,ValueError,RuntimeError,decimal.InvalidOperation):continue
             if 0<p<=MAX_CPU_RATE:options.append((p,-x["ramGbPerVcpu"],x["id"]))
         require(bool(options),"no_bounded_cpu")
