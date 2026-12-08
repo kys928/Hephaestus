@@ -175,7 +175,23 @@ def validate_intent(intent,identity,plan,*,lease_seconds=LEASE_SECONDS,image=IMA
     if intent.get("image",IMAGE)!=image:raise PermissionError("watchdog runtime image differs")
     if image!=IMAGE and (not dedicated_image(image) or not re.fullmatch(r"[a-f0-9]{64}",intent.get("setup_payload_sha256",""))):
         raise PermissionError("invalid baked image commitment")
+    started=datetime.fromisoformat(intent["startup_started"]);end=datetime.fromisoformat(intent["startup_deadline"])
+    if started.tzinfo is None or end.tzinfo is None or not 0<(end-started).total_seconds()<=STARTUP_SECONDS or end>datetime.fromisoformat(intent["deadline"]):
+        raise PermissionError("startup fence exceeds approved window")
     return {"region":intent["region"],"sku":intent["sku"],"maximum_rate":Decimal(intent["maximum_rate"]),"image":image}
+
+def startup_expired(intent,ready,*,identity,plan,image,known,at):
+    """Watchdog admission depends on an exact successful setup receipt, never GPU heartbeat."""
+    end=datetime.fromisoformat(intent["startup_deadline"])
+    if ready is not None:
+        verified=datetime.fromisoformat(ready["verified_at"])
+        if (ready.get("activation")!=identity.marker or ready.get("plan_ref")!=plan
+            or ready.get("pod_id") not in known or ready.get("image")!=image
+            or ready.get("setup_payload_sha256")!=intent["setup_payload_sha256"]
+            or not datetime.fromisoformat(intent["startup_started"])<=verified<end):
+            raise PermissionError("startup receipt differs")
+        return False
+    return at>=end
 
 def retain(box,artifacts,doc):
     raw=canonical_bytes(doc);ref=artifacts.put_bytes(raw,media_type="application/json").artifact_ref
@@ -219,13 +235,13 @@ def controller(x,identity,box,root):
         certificate,tls=new_session_tls(deadline);print("::add-mask::"+tls["ANVIL_TLS_KEY_B64"],flush=True)
         if retained:entry,cmd=["python","-u"],["/opt/anvil-runtime/source/scripts/anvil_live_pod_gateway.py"]
         else:entry,cmd=gateway_launch((ROOT/"scripts/anvil_live_pod_gateway.py").read_bytes())
-        startup_deadline=min(deadline,now()+timedelta(seconds=STARTUP_SECONDS))
+        startup_started=now();startup_deadline=min(deadline,startup_started+timedelta(seconds=STARTUP_SECONDS))
         intent={"schema":"anvil.first-live-allocation-intent.v1","plan_ref":plan,"activation":identity.marker,
                 "operation_id":identity.operation_id,"gpu_count":GPU_COUNT,"sku":GPU_SKU,"region":selected["region"],
                 "maximum_rate":selected["maximum_rate"],"maximum_usd":str(MAX_COST),
                 "lease_seconds":x["lease_seconds"],"disk_gb":DISK_GB,"deadline":deadline.isoformat(),
                 "source_sha256":source_hash,"setup_payload_sha256":payload_hash,"image":image,
-                "startup_deadline":startup_deadline.isoformat()}
+                "startup_started":startup_started.isoformat(),"startup_deadline":startup_deadline.isoformat()}
         stage="consume_intent"
         box.consume_allocation(plan,intent)
         worker=canonical_bytes(x["worker"])
@@ -241,6 +257,7 @@ def controller(x,identity,box,root):
         if retained:body["env"].update(ANVIL_PREBUILT_RUNTIME="1",ANVIL_SETUP_DEADLINE_UTC=startup_deadline.isoformat())
         # Never retry this call, even on an HTTP/provider acknowledgement failure.
         stage="provider_create"
+        if now()>=startup_deadline:raise TimeoutError("startup expired before allocation")
         pod=provider._create_pod(body,operation_id=identity.marker,gpu_type_ids=[GPU_SKU])
         pod_id=pod["id"]
         if not re.fullmatch(r"[A-Za-z0-9]{4,40}",pod_id):raise PermissionError("invalid created Pod ID")
@@ -375,18 +392,6 @@ def watchdog(x,identity,box,root,mode):
                 scope=validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image)
                 if len(rows)!=1 or not identity.qualified(rows[0],**scope):
                     raise PermissionError("unexpected exact qualification allocation")
-            if intent is not None:
-                validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image)
-                startup_end=datetime.fromisoformat(intent["startup_deadline"])
-                try:ready=box.read_message("setup-ready")
-                except FileNotFoundError:ready=None
-                if ready is not None and (ready.get("activation")!=identity.marker or ready.get("plan_ref")!=plan
-                    or ready.get("pod_id") not in known or ready.get("image")!=image
-                    or ready.get("setup_payload_sha256")!=intent["setup_payload_sha256"]
-                    or datetime.fromisoformat(ready["verified_at"])>=startup_end):
-                    raise PermissionError("startup receipt differs")
-                if ready is None and now()>=startup_end:
-                    startup_abort=True;print("CTDE_WATCHDOG_STARTUP_TIMEOUT=true",flush=True);break
             try:
                 terminal=box.read_message("terminal-request")
             except FileNotFoundError:pass
@@ -395,6 +400,16 @@ def watchdog(x,identity,box,root,mode):
                     raise PermissionError("terminal scope differs")
                 known.update(terminal["known_pod_ids"])
                 if terminal["primary_cleanup_confirmed"] is True:break
+            if intent is not None:
+                validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image)
+                try:ready=box.read_message("setup-ready")
+                except FileNotFoundError:ready=None
+                if startup_expired(intent,ready,identity=identity,plan=plan,image=image,known=known,at=now()):
+                    if not startup_abort:print("CTDE_WATCHDOG_STARTUP_TIMEOUT=true",flush=True)
+                    startup_abort=True
+                    # Terminate immediately; continue watching for late create acknowledgements.
+                    if rows and not identity.cleanup(provider,known_ids=known):
+                        print("CTDE_WATCHDOG_STARTUP_CLEANUP_UNCONFIRMED=true",flush=True)
             if known and not rows and terminal is None:
                 # The controller may still be writing its final receipt; keep
                 # supervision until terminal or the hard cleanup reserve.
