@@ -1,0 +1,71 @@
+name: Anvil CPU startup terminal readback and GPU funding gate
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-ctde-gpu-funding-readback.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]'
+      - name: Confirm registry tests collect without ad hoc PYTHONPATH
+        run: python -m pytest -q tests/test_anvil_ctde_registry.py tests/test_runpod_v2_lifecycle.py tests/test_runpod_provider.py tests/test_external_allocation_recovery.py
+      - name: Verify completed CPU startup and inspect GPU affordability (GET only)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: |
+          PYTHONPATH=src:scripts python - <<'PY'
+          import json,os,runpy
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from decimal import Decimal
+          from hephaestus.providers.runpod.execution import RunPodApiError
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from hephaestus.providers.runpod.anvil_ctde_sequential_lease import MAX_RATE,MAX_COST,RETAINED_SHORT_LEASE_SECONDS,LEASE_SECONDS
+          from anvil_ctde_sequential_control import placement
+          ns=runpy.run_path("docs/operations/anvil-ctde-runpod-pull.py")
+          marker="e64c21db96c62754e08dc00615b5ebac9b52598e"
+          plan=ns["STARTUP_PLAN"]
+          box=ns["mailbox"](marker)
+          intent=box.allocation_intent(plan)
+          t=box.read_message("terminal-request")
+          w=box.read_message("terminal-review")
+          result=t["result"]
+          pod="m2jlx6dcgwg9db"
+          assert intent and intent["activation"]==t["activation"]==w["activation"]==marker
+          assert t["plan_ref"]==w["plan_ref"]==plan
+          assert t["failure"] is None and t["cleanup"] is True and w["cleanup"] is True
+          assert t["known"]==w["known"]==[pod]
+          assert result["pod_id"]==pod and result["actual_image_start"] is True and result["setup_verified"] is True
+          assert result["image"]==ns["IMAGE"] and result["amd64"]==ns["CHILD"] and result["gpu"] is False
+          assert result["gateway_ready_seconds"]+result["setup_seconds"]<=300
+          with TemporaryDirectory() as tmp:
+              provider=ns["provider_for"]("EU-CZ-1",Path(tmp))
+              assert not ns["Identity"](marker).discover(provider)
+              try: provider.get_pod(pod)
+              except RunPodApiError as e: assert e.status_code==404
+              else: raise PermissionError("completed CPU pod still exists")
+          print("CTDE_CPU_TERMINAL_READBACK="+json.dumps({"pod":pod,"absent":True,"cleanup":True,"startup_verified":True,"plan_consumed":True}),flush=True)
+          pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+          a=pricing.account()
+          print("CTDE_GPU_ACCOUNT="+json.dumps({"balance_usd":str(a.credit_balance_usd),"existing_hourly_usd":str(a.already_spending_usd_per_hour),"autopay":a.autopay_enabled,"max_rate":str(MAX_RATE),"max_compute_usd":str(MAX_COST),"reserve_usd":"0.05","minimum_at_rate_ceiling_short_usd":str((MAX_RATE+a.already_spending_usd_per_hour)*Decimal(RETAINED_SHORT_LEASE_SECONDS)/3600+Decimal(".05")),"minimum_at_rate_ceiling_full_usd":str((MAX_RATE+a.already_spending_usd_per_hour)*Decimal(LEASE_SECONDS)/3600+Decimal(".05"))}),flush=True)
+          try:
+              candidate=placement(pricing,lease_seconds=RETAINED_SHORT_LEASE_SECONDS)
+          except (PermissionError,RuntimeError) as e:
+              print("CTDE_GPU_ADMISSION="+json.dumps({"fundable":False,"reason":str(e),"allocation":False}),flush=True)
+          else:
+              print("CTDE_GPU_ADMISSION="+json.dumps({"fundable":True,"candidate":candidate,"allocation":False}),flush=True)
+          PY

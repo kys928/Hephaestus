@@ -33,4 +33,5 @@ include = ["hephaestus*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["scripts"]
 markers = ["real_cpu: actual tiny model CPU optimization or inference, no downloaded weights"]
