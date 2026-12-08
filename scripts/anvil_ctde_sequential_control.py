@@ -165,7 +165,7 @@ def controller(x,identity,box,root):
     plan=digest(x);provider=provider_for("EU-CZ-1",root/"provider")
     artifacts=FileSystemArtifactStore(root/"objects")
     known=set();receipt_ref=None;failure=None;start=now();selected=None;stage="source_verification"
-    observer=None;telemetry=None;review=None;retained=x["scope"]=="retained_exploratory_one_round_all_five"
+    observer=None;telemetry=None;review=None;compact_ref=None;retained=x["scope"]=="retained_exploratory_one_round_all_five"
     try:
         require_source(x)
         stage="overlay_verification"
@@ -277,6 +277,17 @@ def controller(x,identity,box,root):
         try:
             if retained and observer and observer.started:
                 check()
+                try:
+                    compact=client.request("/sequential-evidence")
+                    if (digest(compact["document"])!=compact["sha256"]
+                        or len(canonical_bytes(compact["document"]))!=compact["bytes"]
+                        or compact["bytes"]>RETAINED["maximum_evidence_bytes"]):
+                        raise PermissionError("compact readback differs")
+                    compact_ref=retain(box,artifacts,compact)
+                    out=Path(os.environ["CTDE_RESULT_DIR"]);out.mkdir(parents=True,exist_ok=True)
+                    (out/"compact-evidence.json").write_bytes(canonical_bytes(compact))
+                    print("CTDE_COMPACT_EVIDENCE_REF="+compact_ref,flush=True)
+                except Exception as exc:print("CTDE_COMPACT_EVIDENCE_READBACK_ERROR="+type(exc).__name__,flush=True)
                 review_end=min(deadline,now()+timedelta(seconds=RETAINED["review_seconds"]))
                 review={"pod_id":pod_id,"until":review_end.isoformat(),"receipt_ref":receipt_ref,"failed":failure is not None}
                 print("CTDE_OPERATOR_REVIEW="+json.dumps(review,sort_keys=True),flush=True)
@@ -291,7 +302,7 @@ def controller(x,identity,box,root):
             except Exception as exc:telemetry={"complete_through_final_drain":False,"error_type":type(exc).__name__}
         terminal={"plan_ref":plan,"activation":identity.marker,"known_pod_ids":sorted(known),
                   "receipt_ref":receipt_ref,"primary_cleanup_confirmed":cleanup,"failure":failure,
-                  "selected":selected,"elapsed_seconds":(now()-start).total_seconds(),"telemetry":telemetry,"operator_review":review,"scientific_claim":False}
+                  "selected":selected,"elapsed_seconds":(now()-start).total_seconds(),"telemetry":telemetry,"operator_review":review,"compact_evidence_ref":compact_ref,"scientific_claim":False}
         box.publish_message("terminal-request",terminal)
         print("CTDE_GPU_MISSION_TERMINAL="+json.dumps(terminal,sort_keys=True),flush=True)
         output=Path(os.environ["CTDE_RESULT_DIR"]);output.mkdir(parents=True,exist_ok=True)
