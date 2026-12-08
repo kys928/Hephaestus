@@ -5,8 +5,8 @@
   "engineering_evidence_ref": "sha256:788a9b549ad16c5811562563ac5b47d9b12acd54aef347177b2b943f9801a942",
   "engineering_activation": "c865b35d4cbd9da895d2cebf0463445a78b2642e",
   "cpu_validation": {
-    "source": "f46de9abfaeba18fac8cc33edf70f87c2c3e502e",
-    "run_id": 48129881059
+    "source": "da566f3befc01a5a19d190d09a51d43e462d5c65",
+    "run_id": 48131811595
   },
   "worker": {
     "schema": "anvil.ctde-sequential-worker.v1",
