@@ -253,6 +253,167 @@ def diagnostic_reason(raw, default):
     return next((label for label, needles in categories if any(n in data for n in needles)), default)
 
 
+# Fixed, bounded telemetry: no prompts, token IDs, raw exceptions, env or paths.
+TELEMETRY_PATH="/tmp/anvil-private-gateway/telemetry.jsonl"
+MAX_TELEMETRY_BYTES=16*1024*1024
+MAX_EVENT_BYTES=4096
+TELEMETRY_STAGES={"gateway_ready","setup","qualify","acquisition_receipt","active_cache_staging",
+    "cache_preflight_wait","cache_preflight_verified","nccl_initialization","model_manifest",
+    "acquired_cache_readback","acquired_controller_verified","acquired_evaluator_verified",
+    "acquired_judge_verified","environment_imports","cuda_qualification"}
+TELEMETRY_STAGES.update(role+"_"+phase for role in ("diagnosis","planner") for phase in (
+    "load","adapter","load_student","load_teacher","shard","sample","rollout","consensus",
+    "likelihood","optimizer","optimizer_replay","optimizer_backward","optimizer_preservation",
+    "optimizer_clip","optimizer_step","checkpoint","checkpoint_save","checkpoint_restore","complete"))
+TELEMETRY_REASONS={"nonzero_exit","timeout","output_ceiling","process_start_failed","model_integrity",
+    "nccl_collective_timeout","cache_preflight_timeout","worker_signal_exit","cuda_out_of_memory",
+    "cuda_runtime","generation_timeout","native_library","import_failure","effective_environment_mismatch",
+    "disk_exhausted","dependency_hash_mismatch","global_mount","dependency_unavailable","network_or_dns",
+    "tls_certificate","package_conflict","replay_manifest_mismatch","replay_token_boundary",
+    "likelihood_replay_mismatch","grammar_mask_mismatch","actor_prompt_invalid","permission_denied",
+    "externally_managed_environment"}
+def validate_telemetry(row):
+    if not isinstance(row,dict) or not {"kind","rank","ts_ms"}<=row.keys():raise ValueError("telemetry shape")
+    kind=row["kind"];rank=row["rank"];ts=row["ts_ms"]
+    if type(rank) is not int or rank not in (-1,0,1) or type(ts) is not int or not 0<ts<10**14:
+        raise ValueError("telemetry identity")
+    fields=set(row)-{"kind","rank","ts_ms"}
+    def integer(k,lo=0,hi=2**63-1):
+        return type(row.get(k)) is int and lo<=row[k]<=hi
+    def stage():
+        return row.get("stage") in TELEMETRY_STAGES
+    valid=False
+    if kind=="stage":
+        valid=fields=={"stage"} and stage()
+    elif kind=="progress":
+        valid=fields=={"stage","done","total"} and stage() and integer("done") and integer("total",1) and row["done"]<=row["total"]
+    elif kind=="cache":
+        valid=(fields=={"stage","done","total","files","total_files","workers","bytes_per_second"} and stage()
+               and all(integer(k) for k in ("done","total","files","total_files","bytes_per_second"))
+               and integer("workers",1,8) and row["done"]<=row["total"] and row["files"]<=row["total_files"])
+    elif kind in ("failure","native_failure"):
+        valid=(fields in ({"reason"},{"reason","exception"}) and row.get("reason") in TELEMETRY_REASONS
+               and ("exception" not in row or isinstance(row["exception"],str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}",row["exception"])))
+    elif kind=="frame":
+        valid=fields=={"frame"} and isinstance(row["frame"],str) and bool(re.fullmatch(r"[A-Za-z0-9_]{1,80}\.py:[0-9]{1,7}:[A-Za-z0-9_<>]{1,80}",row["frame"]))
+    elif kind=="process_exit":
+        valid=fields=={"stage","returncode"} and stage() and integer("returncode",-255,255)
+    elif kind=="metrics":
+        valid=(rank==-1 and fields=={"cpu_percent","cpu_count","memory_used_bytes","memory_total_bytes","disk_free_bytes","gpus"}
+               and (row["cpu_percent"] is None or integer("cpu_percent",0,100))
+               and integer("cpu_count",1,65536) and all(integer(k) for k in ("memory_used_bytes","memory_total_bytes","disk_free_bytes"))
+               and row["memory_used_bytes"]<=row["memory_total_bytes"]
+               and isinstance(row["gpus"],list) and len(row["gpus"])<=2
+               and all(isinstance(g,list) and len(g)==5 and all(v is None or type(v) is int and 0<=v<=2**31 for v in g) for g in row["gpus"]))
+    if not valid:raise ValueError("invalid bounded telemetry event")
+    return row
+
+def telemetry_line(row):
+    raw=json.dumps(validate_telemetry(row),sort_keys=True,separators=(",",":"),allow_nan=False).encode()+b"\n"
+    if len(raw)>MAX_EVENT_BYTES:raise ValueError("telemetry event exceeds bound")
+    return raw
+
+def telemetry_emit(kind,*,rank=-1,**fields):
+    # No effect on other runtime modes or CPU test fixtures.
+    path=os.environ.get("ANVIL_TELEMETRY_PATH")
+    if not path:return False
+    import time
+    row={"kind":kind,"rank":rank,"ts_ms":time.time_ns()//1000000,**fields}
+    raw=telemetry_line(row)
+    try:
+        fd=os.open(path,os.O_WRONLY|os.O_APPEND|os.O_NOFOLLOW)
+        try:
+            if os.fstat(fd).st_size+len(raw)>MAX_TELEMETRY_BYTES:return False
+            return os.write(fd,raw)==len(raw)
+        finally:os.close(fd)
+    except OSError:return False
+
+def telemetry_batch(path,cursor):
+    if type(cursor) is not int or not 0<=cursor<=MAX_TELEMETRY_BYTES:raise ValueError("telemetry cursor")
+    with Path(path).open("rb") as stream:
+        size=os.fstat(stream.fileno()).st_size
+        if cursor>size:raise ValueError("telemetry cursor beyond stream")
+        if cursor:
+            stream.seek(cursor-1)
+            if stream.read(1)!=b"\n":raise ValueError("telemetry cursor not on record boundary")
+        stream.seek(cursor)
+        rows=[]
+        for _ in range(128):
+            raw=stream.readline(MAX_EVENT_BYTES+1)
+            if not raw or not raw.endswith(b"\n"):break
+            row=json.loads(raw)
+            if telemetry_line(row)!=raw:raise ValueError("telemetry record invalid")
+            rows.append(row);cursor+=len(raw)
+    return {"next_cursor":cursor,"events":rows}
+
+def sample_telemetry(deadline):
+    """Actual one-second target cadence; never fabricate unavailable GPU samples."""
+    import time
+    previous=None
+    while datetime.now(timezone.utc)<deadline:
+        started=time.monotonic();cpu=None;gpus=[]
+        try:
+            values=[int(v) for v in Path("/proc/stat").read_text().splitlines()[0].split()[1:9]]
+            ticks=(sum(values),values[3]+values[4])
+            if previous and ticks[0]>previous[0]:
+                cpu=max(0,min(100,round(100*(1-(ticks[1]-previous[1])/(ticks[0]-previous[0])))))
+            previous=ticks
+            mem={line.split(":")[0]:int(line.split()[1])*1024 for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith(("MemTotal:","MemAvailable:"))}
+            total=mem["MemTotal"];used=total-mem["MemAvailable"]
+            try:
+                result=subprocess.run(["nvidia-smi","--query-gpu=index,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                    "--format=csv,noheader,nounits"],capture_output=True,timeout=.8,check=True)
+                for line in result.stdout.decode("ascii").splitlines()[:2]:
+                    fields=[v.strip() for v in line.split(",")]
+                    if len(fields)==5:gpus.append([int(v) if v.isdigit() else None for v in fields])
+            except (OSError,ValueError,subprocess.SubprocessError):pass
+            telemetry_emit("metrics",cpu_percent=cpu,cpu_count=len(os.sched_getaffinity(0)),
+                memory_used_bytes=used,memory_total_bytes=total,disk_free_bytes=disk_usage("/tmp").free,gpus=gpus)
+        except (OSError,ValueError,KeyError,IndexError):pass
+        time.sleep(max(0,1-(time.monotonic()-started)))
+
+def stream_distributed(args,*,cwd,env,timeout,step):
+    """Drain both pipes live; keep raw bytes only in bounded process memory."""
+    import signal
+    proc=subprocess.Popen(args,cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+    buffers=[bytearray(),bytearray()];overflow=[False,False]
+    def drain(pipe,index):
+        seen=set()
+        try:
+            while True:
+                line=pipe.readline(65536)
+                if not line:break
+                buf=buffers[index]
+                if len(buf)+len(line)<=MAX_CAPSULE:buf.extend(line)
+                else:overflow[index]=True
+                if index==1:
+                    reason=diagnostic_reason(line,"nonzero_exit")
+                    if reason!="nonzero_exit" and reason not in seen:
+                        seen.add(reason)
+                        match=re.search(rb"\[rank([01])\]",line)
+                        telemetry_emit("native_failure",rank=int(match.group(1)) if match else -1,reason=reason)
+        finally:pipe.close()
+    readers=[Thread(target=drain,args=(pipe,i),daemon=True) for i,pipe in enumerate((proc.stdout,proc.stderr))]
+    for thread in readers:thread.start()
+    expired=False
+    try:proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        expired=True
+        try:os.killpg(proc.pid,signal.SIGKILL)
+        except ProcessLookupError:pass
+        proc.wait(timeout=5)
+    for thread in readers:thread.join(timeout=3)
+    telemetry_emit("process_exit",stage=step,returncode=proc.returncode)
+    result=subprocess.CompletedProcess(args,proc.returncode,bytes(buffers[0]),bytes(buffers[1]))
+    if expired:
+        detail=command_failure(step,result).detail
+        raise WorkerStepFailure(step,"timeout",returncode=proc.returncode,
+            **{k:v for k,v in detail.items() if k not in ("step","reason","returncode")})
+    if any(t.is_alive() for t in readers):raise WorkerStepFailure(step,"timeout",returncode=proc.returncode)
+    if any(overflow):raise WorkerStepFailure(step,"output_ceiling",returncode=proc.returncode)
+    return result
+
+
 def report_worker_error(error):
     # Only a type and fixed diagnosis can leave a disposable worker process.
     reason = diagnostic_reason(str(error).encode("utf-8", errors="replace"), "nonzero_exit")
@@ -347,6 +508,7 @@ class Gateway:
             return True
 
     def _run(self, name, raw):
+        telemetry_emit("stage",stage=name) if name in ("setup","qualify") else None
         try:
             result = {"status": "complete", "result": self.executor(name, raw)}
         except Exception as exc:
@@ -384,8 +546,11 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
         if runtime_ref is not None:
             env["ANVIL_RUNTIME_REF"] = runtime_ref
         try:
-            result = subprocess.run(args, cwd=source, env=env, input=raw, capture_output=True,
-                                    timeout=min(remaining, maximum_seconds), check=False)
+            if mode=="distributed-runtime-v1" and step=="cuda_qualification":
+                result=stream_distributed(args,cwd=source,env=env,timeout=min(remaining,maximum_seconds),step=step)
+            else:
+                result = subprocess.run(args, cwd=source, env=env, input=raw, capture_output=True,
+                                        timeout=min(remaining, maximum_seconds), check=False)
         except subprocess.TimeoutExpired as error:
             detail = command_failure(step, subprocess.CompletedProcess(
                 args, 0, error.stdout or b"", error.stderr or b""
@@ -522,6 +687,9 @@ def serve(gateway):
                 return
             if self.path == "/health":
                 self.reply(200, {"status": "ready"})
+            elif os.environ.get("ANVIL_TELEMETRY_PATH") and re.fullmatch(r"/telemetry/[0-9]{1,9}",self.path):
+                try:self.reply(200,telemetry_batch(gateway.root/"telemetry.jsonl",int(self.path.rsplit("/",1)[1])))
+                except (OSError,ValueError):self.reply(400,{"status":"invalid_telemetry_cursor"})
             elif self.path.startswith("/result/") and self.path[8:] in ACTIONS:
                 self.reply(200, gateway.status(self.path[8:]))
             else:
@@ -597,6 +765,11 @@ if __name__ == "__main__":
                           command_executor(root, deadline, os.environ["ANVIL_SOURCE_SHA256"],
                                            os.environ["ANVIL_PACKAGE_LOCK_SHA256"],
                                            os.environ["ANVIL_SETUP_PAYLOAD_SHA256"]))
+        if os.environ.get("ANVIL_CTDE_QUALIFICATION")=="distributed-runtime-v1":
+            fd=os.open(root/"telemetry.jsonl",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
+            os.environ["ANVIL_TELEMETRY_PATH"]=str(root/"telemetry.jsonl")
+            telemetry_emit("stage",stage="gateway_ready")
+            Thread(target=sample_telemetry,args=(deadline,),daemon=True).start()
         print("ANVIL_GATEWAY_EVENT=env_validated", flush=True)
         serve(gateway)
     except Exception as exc:
