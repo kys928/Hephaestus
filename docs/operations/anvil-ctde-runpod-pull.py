@@ -29,6 +29,11 @@ SCOPE={"schema":"anvil.cpu.image-pull.v1","campaign":"20261208-dedicated-pull-01
        "disk":5,"lease_seconds":LEASE,"maximum_usd":"0.025","maximum_pods":1,
        "gpu":False,"global_mount":False,"training":False}
 PLAN=digest(SCOPE)
+# Original plan and activation remain immutable forensic references.
+PRIOR_ACTIVATION="041041cd23366d76dc362d7c027919d2b074ce05"
+STARTUP_SCOPE={**SCOPE,"campaign":"20261208-dedicated-startup-02"}
+STARTUP_PLAN=digest(STARTUP_SCOPE)
+STARTUP_WORKFLOW="anvil-ctde-cpu-startup-02.yml"
 def now():return datetime.now(timezone.utc)
 class Identity(AnvilPodIdentity):
     @property
@@ -44,7 +49,7 @@ def check(identity,pod):
     return pod
 
 def preflight(provider):
-    no_previous_pod(provider)
+    require_previous_cleanup(provider)
     registry=verify_public_image(IMAGE)
     if registry["amd64_manifest_digest"]!=CHILD:raise PermissionError("AMD64 manifest differs")
     price=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
@@ -60,7 +65,24 @@ def preflight(provider):
     if not (not account.autopay_enabled and 0<rate<=MAX_RATE
         and account.credit_balance_usd>=(rate+account.already_spending_usd_per_hour)*Decimal(LEASE)/3600+Decimal(".05")):
         raise PermissionError("prepaid pull-only funding gate failed")
-    print("CTDE_CPU_PULL_PREFLIGHT="+json.dumps({"rate":str(rate),"balance":str(account.credit_balance_usd),"scope":SCOPE}),flush=True)
+    print("CTDE_CPU_PULL_PREFLIGHT="+json.dumps({"rate":str(rate),"balance":str(account.credit_balance_usd),"scope":STARTUP_SCOPE}),flush=True)
+
+def require_previous_cleanup(provider):
+    no_previous_pod(provider)
+    previous=mailbox(PRIOR_ACTIVATION)
+    intent=previous.allocation_intent(PLAN)
+    terminal=previous.read_message("terminal-request")
+    review=previous.read_message("terminal-review")
+    if not (intent and intent.get("activation")==PRIOR_ACTIVATION
+            and terminal.get("activation")==review.get("activation")==PRIOR_ACTIVATION
+            and terminal.get("plan_ref")==review.get("plan_ref")==PLAN
+            and terminal.get("cleanup") is True and review.get("cleanup") is True
+            and not terminal.get("known") and not review.get("known")):
+        raise PermissionError("prior rejected allocation not reconciled")
+    if Identity(PRIOR_ACTIVATION).discover(provider) or any(
+        str(row.get("name","")).startswith(BASE+"-") for row in provider.list_pods()
+    ):
+        raise PermissionError("previous or competing image-pull Pod exists")
 
 def main(mode):
     for k,v in {"GITHUB_REPOSITORY":"kys928/Hephaestus","GITHUB_REF":"refs/heads/feature/anvil-integration",
@@ -70,8 +92,8 @@ def main(mode):
     with TemporaryDirectory() as tmp:
         provider=provider_for(REGION,Path(tmp));known=set()
         if mode=="prime":
-            no_previous_pod(provider)
-            if identity.discover(provider) or box.allocation_intent(PLAN):raise PermissionError("pull intent consumed")
+            require_previous_cleanup(provider)
+            if identity.discover(provider) or box.allocation_intent(STARTUP_PLAN):raise PermissionError("pull intent consumed")
             print("CTDE_PULL_WATCHDOG_READY=true",flush=True);return
         if mode=="watch":
             jobs=audit.read_json(audit.GITHUB+"/actions/runs/"+os.environ["GITHUB_RUN_ID"]+"/jobs",os.environ["GITHUB_TOKEN"])["jobs"]
@@ -80,29 +102,29 @@ def main(mode):
                 while now()<start+timedelta(seconds=LEASE-60):
                     rows=identity._known_live(provider,known)
                     if rows:
-                        if len(rows)!=1 or not box.allocation_intent(PLAN):raise PermissionError("unexpected pull-only resource")
+                        if len(rows)!=1 or not box.allocation_intent(STARTUP_PLAN):raise PermissionError("unexpected pull-only resource")
                         check(identity,rows[0])
                     try:terminal=box.read_message("terminal-request")
                     except FileNotFoundError:terminal=None
                     if terminal and terminal.get("cleanup") is True:
                         known.update(terminal["known"]);break
-                    intent=box.allocation_intent(PLAN)
+                    intent=box.allocation_intent(STARTUP_PLAN)
                     if intent and now()>=datetime.fromisoformat(intent["deadline"]) and rows:
                         identity.cleanup(provider,known_ids=known)
                     time.sleep(3)
             finally:
                 clean=identity.cleanup(provider,known_ids=known)
-                result={"activation":marker,"plan_ref":PLAN,"cleanup":clean,"known":sorted(known)}
+                result={"activation":marker,"plan_ref":STARTUP_PLAN,"cleanup":clean,"known":sorted(known)}
                 box.publish_message("terminal-review",result)
                 print("CTDE_CPU_PULL_WATCHDOG="+json.dumps(result,sort_keys=True),flush=True)
             return
         if mode!="controller":raise ValueError("unknown mode")
         failure=None;result=None;stage="preflight";started=now()
         try:
-            audit.WATCHDOG_FILE="anvil-ctde-runpod-pull.yml"
+            audit.WATCHDOG_FILE=STARTUP_WORKFLOW
             hard=audit.active_watchdog(marker,lease_seconds=LEASE)
             preflight(provider)
-            if identity.discover(provider) or box.allocation_intent(PLAN):raise PermissionError("pull intent consumed")
+            if identity.discover(provider) or box.allocation_intent(STARTUP_PLAN):raise PermissionError("pull intent consumed")
             deadline=min(hard-timedelta(seconds=90),now()+timedelta(seconds=300))
             if (deadline-now()).total_seconds()<180:raise TimeoutError("insufficient pull window")
             token=token_hex(32);print("::add-mask::"+token,flush=True)
@@ -115,8 +137,8 @@ def main(mode):
                 "ANVIL_DEADLINE_UTC":deadline.isoformat(),"ANVIL_SETUP_DEADLINE_UTC":deadline.isoformat(),
                 "ANVIL_SOURCE_SHA256":SOURCE,"ANVIL_PACKAGE_LOCK_SHA256":LOCK,"ANVIL_SETUP_PAYLOAD_SHA256":MANIFEST}}
             validate_create_mounts(body)
-            box.consume_allocation(PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":PLAN,"activation":marker,
-                "placement":SCOPE,"deadline":deadline.isoformat()})
+            box.consume_allocation(STARTUP_PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":STARTUP_PLAN,"activation":marker,
+                "placement":STARTUP_SCOPE,"deadline":deadline.isoformat()})
             stage="create";allocated=now()
             response=provider._create_pod(body,operation_id=marker)
             pid=response["id"]
@@ -149,8 +171,8 @@ def main(mode):
             print("CTDE_CPU_PULL_FAILURE="+json.dumps(failure),flush=True)
         finally:
             clean=identity.cleanup(provider,known_ids=known)
-            terminal={"activation":marker,"plan_ref":PLAN,"known":sorted(known),"cleanup":clean,
-                "failure":failure,"result":result,"elapsed_seconds":(now()-started).total_seconds(),"scope":SCOPE}
+            terminal={"activation":marker,"plan_ref":STARTUP_PLAN,"known":sorted(known),"cleanup":clean,
+                "failure":failure,"result":result,"elapsed_seconds":(now()-started).total_seconds(),"scope":STARTUP_SCOPE}
             box.publish_message("terminal-request",terminal)
             print("CTDE_CPU_PULL_TERMINAL="+json.dumps(terminal,sort_keys=True),flush=True)
             (Path(os.environ["RUNNER_TEMP"])/"runpod-image-pull.json").write_bytes(canonical_bytes(terminal))

@@ -1,0 +1,92 @@
+# Fresh one-use CPU startup qualification, following verified allocation repair.
+# No GPU, training, model loading, persistent volume mount, or old intent reuse.
+name: Anvil repaired CPU container startup qualification
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-ctde-cpu-startup-02.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: hephaestus-ctde-disposable-gpu-single-writer
+  cancel-in-progress: false
+jobs:
+  watchdog:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]'
+      - name: Prime exact audit watchdog
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: PYTHONPATH=src:scripts python docs/operations/anvil-ctde-runpod-pull.py prime
+      - name: Watch for exact audit Pod
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: PYTHONPATH=src:scripts python docs/operations/anvil-ctde-runpod-pull.py watch
+  controller:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]' pytest jsonschema
+      - name: Requalify controller offline and live request schema without credentials
+        run: |
+          python -m py_compile docs/operations/anvil-ctde-runpod-pull.py
+          PYTHONPATH=src:scripts python -m pytest -q tests/test_runpod_v2_lifecycle.py tests/test_runpod_provider.py tests/test_external_allocation_recovery.py tests/test_anvil_ctde_registry.py tests/test_anvil_ctde_startup.py tests/test_anvil_ctde_sequential_lease.py
+          PYTHONPATH=src:scripts python - <<'PY'
+          import ast,json,runpy
+          from pathlib import Path
+          from datetime import datetime,timezone
+          from urllib.request import urlopen
+          from jsonschema import Draft202012Validator
+          p=Path("docs/operations/anvil-ctde-runpod-pull.py")
+          ns=runpy.run_path(str(p))
+          assert ns["PLAN"]!=ns["STARTUP_PLAN"]
+          assert {k:v for k,v in ns["SCOPE"].items() if k!="campaign"}=={k:v for k,v in ns["STARTUP_SCOPE"].items() if k!="campaign"}
+          body_expr=[n.value for n in ast.walk(ast.parse(p.read_text())) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="body" for t in n.targets)]
+          assert len(body_expr)==1
+          env={**ns,"tls":{"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"},"marker":"a"*40,"token":"b"*64,"deadline":datetime.now(timezone.utc)}
+          body=eval(compile(ast.Expression(body_expr[0]),"<request-fixture>","eval"),env)
+          body["name"]+="-"+"c"*32
+          body["env"].update(HEPHAESTUS_OPERATION_ID="c"*64,HEPHAESTUS_REQUEST_SHA256="d"*64)
+          with urlopen("https://api.runpod.io/v2/openapi.json",timeout=20) as stream: spec=json.load(stream)
+          route=next(p for p in ("/v2/pods","/pods") if p in spec["paths"])
+          schema=spec["paths"][route]["post"]["requestBody"]["content"]["application/json"]["schema"]
+          errors=list(Draft202012Validator({"components":spec["components"],"allOf":[schema]}).iter_errors(body))
+          assert not errors and "mounts" not in body, [(list(e.absolute_path),e.validator) for e in errors]
+          print("CTDE_STARTUP_REQUEST_SCHEMA_VALID=true")
+          PY
+      - name: Execute fresh bounded CPU-only RunPod startup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: PYTHONPATH=src:scripts python docs/operations/anvil-ctde-runpod-pull.py controller
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anvil-runpod-cpu-startup-02
+          path: ${{ runner.temp }}/runpod-image-pull.json
+          if-no-files-found: warn
+          retention-days: 30
