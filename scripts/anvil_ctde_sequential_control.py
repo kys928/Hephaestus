@@ -96,7 +96,7 @@ def load_image_receipt(x):
     if path.stat().st_size>16384:raise PermissionError("runtime image receipt exceeds bound")
     row=json.loads(path.read_bytes());manifest=row["runtime_manifest"]
     if (row.get("schema")!="anvil.ctde-runtime-image-receipt.v1" or row.get("image")!=x["runtime_image"]
-        or row.get("source_commit")!=x["qualified_source"] or row.get("anonymous_registry_verified") is not True
+        or row.get("source_commit")!=x["qualified_source"] or row.get("registry_digest_verified") is not True
         or not dedicated_image(row["image"]) or row.get("runtime_manifest_sha256")!=x["runtime_manifest_sha256"]
         or sha256(canonical_bytes(manifest)).hexdigest()!=x["runtime_manifest_sha256"]
         or manifest.get("schema")!="anvil.ctde-baked-runtime.v1"
@@ -122,7 +122,7 @@ def source_archive():
     return gzip.compress(out.getvalue(),mtime=0)
 
 def no_previous_pod(provider):
-    for pod in (PRIOR_POD,"u77x59gzj3tcjh","6rlg2wzs10vgcu","ofzane1k6mck13","xmzzprccgi43z0"):
+    for pod in (PRIOR_POD,"u77x59gzj3tcjh","6rlg2wzs10vgcu","ofzane1k6mck13","xmzzprccgi43z0","933ztk9tqrbdsh"):
         try:provider.get_pod(pod)
         except RunPodApiError as e:
             if e.status_code!=404:raise
@@ -210,6 +210,8 @@ def controller(x,identity,box,root):
         image=x["runtime_image"] if retained else IMAGE
         if retained:
             image_receipt=load_image_receipt(x)
+            from anvil_ctde_registry import verify_public_image
+            print("CTDE_PUBLIC_RUNTIME_VERIFIED="+json.dumps(verify_public_image(image),sort_keys=True),flush=True)
             source_hash=image_receipt["runtime_manifest"]["source_sha256"]
             payload_hash=x["runtime_manifest_sha256"];payload=b"{}"
         else:
