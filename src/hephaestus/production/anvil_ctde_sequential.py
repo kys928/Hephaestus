@@ -12,7 +12,7 @@ class SequentialSpecialists:
     The original BF16 teacher is loaded only for admitted replay logits and released before gradient computation.
     """
     def __init__(self,*,registry_ref,adapter_source,bucket,adapter_cache,hf_cache,
-                 checkpoint_root,verify_snapshot,device="cuda:0",reference_device="cuda:0",progress=None):
+                 checkpoint_root,verify_snapshot,device="cuda:0",reference_device="cuda:0",progress=None,checkpoint_verifier=verify_checkpoint):
         import torch
         if not str(device).startswith("cuda") or not torch.cuda.is_available():
             raise PermissionError("production sequential composition requires CUDA")
@@ -25,7 +25,7 @@ class SequentialSpecialists:
         if set(roots)!=set(ROLES):raise ValueError("exact five cache roots required")
         self.cache={role:Path(roots[role]).resolve(strict=True) for role in ROLES}
         self.root=Path(checkpoint_root).resolve()
-        self.device=device;self.reference_device=reference_device;self.progress=progress
+        self.device=device;self.reference_device=reference_device;self.progress=progress;self.checkpoint_verifier=checkpoint_verifier
         self.initial={}
         self.snapshots={}
         for role in ROLES:
@@ -49,7 +49,7 @@ class SequentialSpecialists:
         else:
             from hephaestus.llm.anvil_ctde_actor import HFCooperativeActor
             path=self.root/("policy-"+identity.checkpoint_ref[7:])
-            manifest=verify_checkpoint(path)
+            manifest=self.checkpoint_verifier(path)
             if manifest["role"]!=role or digest(manifest)!=identity.checkpoint_ref:
                 raise PermissionError("role checkpoint identity differs")
             profile=self.contract.profile(role)
