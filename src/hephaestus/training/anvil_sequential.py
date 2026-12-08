@@ -113,7 +113,7 @@ class LazyPolicy:
         return self.runtime.sample(self.identity,observation,seed,max_tokens)
 
 class SequentialRuntime:
-    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True,verify_reload=False,report=None):
+    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True,verify_reload=False,report=None,checkpoint_verifier=verify_checkpoint):
         self.root=Path(root).resolve()
         self.root.mkdir(parents=True,exist_ok=True)
         self.load_actor=load_actor
@@ -123,7 +123,7 @@ class SequentialRuntime:
         self.ref=digest({"schema":"anvil.ctde-sequential-runtime.v1","execution_ref":execution_ref,
                          "adamw":self.adamw,"activation_checkpointing":self.activation_checkpointing,
                          "verify_reload":self.verify_reload})
-        self._active=None;self.report=report or (lambda role,phase:None)
+        self._active=None;self.report=report or (lambda role,phase:None);self.checkpoint_verifier=checkpoint_verifier
 
     def policy(self,role,ref):
         return LazyPolicy(self,PolicyIdentity(role,ref))
@@ -132,7 +132,7 @@ class SequentialRuntime:
         return self.root/("policy-"+identity.checkpoint_ref[7:])
 
     def verify(self,identity):
-        manifest=verify_checkpoint(self.path(identity))
+        manifest=self.checkpoint_verifier(self.path(identity))
         if manifest["role"]!=identity.role or digest(manifest)!=identity.checkpoint_ref:
             raise PermissionError("checkpoint role or identity differs")
         return manifest
