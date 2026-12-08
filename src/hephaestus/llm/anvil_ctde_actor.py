@@ -117,7 +117,7 @@ class HFCooperativeActor:
     object never downloads weights, mutates frozen artifacts, provisions GPUs,
     or performs automatic promotion.
     """
-    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None,autocast_bf16=False,likelihood_execution="full_sequence"):
+    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None,autocast_bf16=False,likelihood_execution="full_sequence",progress=None):
         self.model=model;self.tokenizer=tokenizer;self.identity=identity;self.load_kind=load_kind
         self.reference=reference
         self.reference_logits={}
@@ -135,6 +135,7 @@ class HFCooperativeActor:
         if likelihood_execution not in ("full_sequence","matched_cached"):
             raise ValueError("unknown likelihood execution mode")
         self.likelihood_execution=likelihood_execution
+        self.progress=progress
         self.eos=tokenizer.eos_token_id
         configured=model.generation_config.eos_token_id
         if self.eos not in (configured if isinstance(configured,list) else [configured]):
@@ -194,6 +195,7 @@ class HFCooperativeActor:
                      int(torch.multinomial(lp.exp(),1,generator=generator).item()))
                 logprob+=float(lp[tok])
                 self.grammar.consume(matcher,tok);generated.append(tok)
+                if self.progress:self.progress("rollout",len(generated),limit)
                 if tok==self.eos:
                     finish="eos";break
         action={}
@@ -233,6 +235,7 @@ class HFCooperativeActor:
             if not torch.isfinite(lp[allowed]).all():raise FloatingPointError("invalid masked replay logits")
             terms.append(lp[tok])
             self.grammar.consume(matcher,tok)
+            if self.progress:self.progress("likelihood",i+1,len(sample.generated_ids))
         if not terms:raise ValueError("empty sampled trajectory")
         return torch.stack(terms).sum()
     def cache_reference_rows(self,replay_rows):
