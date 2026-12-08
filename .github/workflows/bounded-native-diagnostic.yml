@@ -1,4 +1,4 @@
-name: Bounded private native GPU diagnostic (verified CPU price schema)
+name: Bounded private native GPU diagnostic (owner-approved transfer repair)
 on:
   push:
     branches: [ops/exp006-native-run-20261208]
