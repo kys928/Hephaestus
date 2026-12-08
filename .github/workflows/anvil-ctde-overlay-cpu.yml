@@ -1,4 +1,5 @@
 name: Anvil CTDE pinned image and grammar overlay qualification
+# Fresh funding recheck after operator restored balance; no allocation in this workflow.
 on:
   push:
     branches: [feature/anvil-integration]
