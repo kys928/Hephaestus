@@ -27,3 +27,33 @@ class CTDEPodIdentity(AnvilPodIdentity):
                 and pod.get("image")==IMAGE and pod.get("mounts")==GlobalVolumeConfig(GLOBAL).mounts()
                 and pod.get("disk")==DISK_GB
                 and 0<usd(pod.get("costPerHr",pod.get("cost")))<=maximum_rate-DISK_ALLOWANCE)
+
+
+def count_qualified_regions(catalog):
+    """Filter the exact count=GPU_COUNT, SECURE, POD availability response.
+
+    The caller must request the count explicitly; maxCount is a catalog
+    configuration limit, not a reservation or live contiguous capacity.
+    """
+    if not isinstance(catalog,dict) or catalog.get("id")!=GPU_SKU:
+        raise PermissionError("exact GPU catalog identity differs")
+    rows=catalog.get("dataCenters")
+    if catalog.get("availability")=="NONE" and rows in (None,[]):
+        return []
+    if not isinstance(rows,list):
+        raise PermissionError("count-aware datacenter availability absent")
+    seen=set()
+    candidates=[]
+    for row in rows:
+        if not isinstance(row,dict) or not valid_region(row.get("id")):
+            raise PermissionError("invalid count-aware region identity")
+        region=row["id"]
+        if region in seen:raise PermissionError("duplicate count-aware region")
+        seen.add(region)
+        stock=row.get("availability")
+        if stock in ("HIGH","MEDIUM","LOW"):
+            candidates.append({"region":region,"stock":stock})
+        elif stock!="NONE":
+            raise PermissionError("unknown count-aware stock status")
+    # Prefer the previously successful two-A40 site only on equal stock.
+    return sorted(candidates,key=lambda q:({"HIGH":0,"MEDIUM":1,"LOW":2}[q["stock"]],q["region"]!="EU-SE-1",q["region"]))
