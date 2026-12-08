@@ -11,7 +11,19 @@ DISK_GB=100
 DISK_ALLOWANCE=Decimal(".02")
 LEASE_SECONDS=3600
 MAX_COST=Decimal("1.30")
-GPU_SKU="NVIDIA A40"
+GPU_SKU="NVIDIA A40"  # historical exact-SKU baseline, not a deployment constraint
+MIN_NOMINAL_GB=48
+SUPPORTED_COMPUTE_CAPABILITIES=((8,0),(8,6),(8,9))
+
+
+def hardware_policy():
+    """Candidate admission, not GPU certification. Preserve single-node two-rank topology."""
+    return {"schema":"anvil.ctde-hardware-policy.v1","gpu_count":GPU_COUNT,
+            "min_nominal_vram_gb":MIN_NOMINAL_GB,"min_actual_vram_bytes":44*1024**3,
+            "compute_capabilities":[list(x) for x in SUPPORTED_COMPUTE_CAPABILITIES],
+            "bf16_required":True,"single_node":True,"homogeneous":True,
+            "cloud":"SECURE","allowed_skus":sorted(GPU_NAMES),"disk_gb":DISK_GB}
+
 
 class CTDEPodIdentity(AnvilPodIdentity):
     @property
@@ -21,7 +33,7 @@ class CTDEPodIdentity(AnvilPodIdentity):
     def qualified(self,pod,*,region,sku,maximum_rate):
         self.owned(pod)
         gpu=pod.get("gpu") or {}
-        return (sku==GPU_SKU and sku in GPU_NAMES and valid_region(region)
+        return (sku in hardware_policy()["allowed_skus"] and valid_region(region)
                 and pod.get("cloud")=="SECURE" and pod.get("dataCenterId")==region
                 and gpu.get("id")==sku and gpu.get("count")==GPU_COUNT
                 and pod.get("image")==IMAGE and pod.get("mounts")==GlobalVolumeConfig(GLOBAL).mounts()
@@ -29,13 +41,13 @@ class CTDEPodIdentity(AnvilPodIdentity):
                 and 0<usd(pod.get("costPerHr",pod.get("cost")))<=maximum_rate-DISK_ALLOWANCE)
 
 
-def count_qualified_regions(catalog):
+def count_qualified_regions(catalog,sku=GPU_SKU):
     """Filter the exact count=GPU_COUNT, SECURE, POD availability response.
 
     The caller must request the count explicitly; maxCount is a catalog
     configuration limit, not a reservation or live contiguous capacity.
     """
-    if not isinstance(catalog,dict) or catalog.get("id")!=GPU_SKU:
+    if not isinstance(catalog,dict) or sku not in hardware_policy()["allowed_skus"] or catalog.get("id")!=sku:
         raise PermissionError("exact GPU catalog identity differs")
     rows=catalog.get("dataCenters")
     if catalog.get("availability")=="NONE" and rows in (None,[]):
