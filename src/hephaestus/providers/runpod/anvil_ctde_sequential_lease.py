@@ -10,14 +10,18 @@ GPU_COUNT=1
 DISK_GB=500
 DISK_ALLOWANCE=Decimal("0.08")
 LEASE_SECONDS=7200
+RETAINED_SHORT_LEASE_SECONDS=6300
 MAX_COST=Decimal("5.60")
 MAX_RATE=MAX_COST*Decimal(3600)/LEASE_SECONDS
 GPU_SKU="NVIDIA RTX PRO 6000 Blackwell Server Edition"
 REGION_POLICY="any_compatible_secure_region"
 
-def fundable(account,rate):
-    return (not account.autopay_enabled and 0<rate<=MAX_RATE
-        and account.credit_balance_usd>=(rate+account.already_spending_usd_per_hour)*2+Decimal(".05"))
+def fundable(account,rate,*,lease_seconds=LEASE_SECONDS):
+    if type(lease_seconds) is not int or lease_seconds not in (LEASE_SECONDS,RETAINED_SHORT_LEASE_SECONDS):
+        raise ValueError("lease outside admitted scope")
+    hours=Decimal(lease_seconds)/Decimal(3600)
+    return (not account.autopay_enabled and 0<rate<=MAX_RATE and rate*hours<=MAX_COST
+        and account.credit_balance_usd>=(rate+account.already_spending_usd_per_hour)*hours+Decimal(".05"))
 
 class SequentialPodIdentity(AnvilPodIdentity):
     @property
