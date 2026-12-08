@@ -1,0 +1,66 @@
+# Scoped CPU-only pinned-image validation. No RunPod credentials or allocations.
+name: Anvil retained population exact-image preparation
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-ctde-sequential-image-cpu.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pinned-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v4
+        with:
+          name: anvil-ctde-qualified-overlay
+          run-id: 48122560282
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ctde-overlay
+      - name: Verify and extract exact previously qualified overlay
+        run: |
+          echo "4b7043bccd015f2496a32d8dc9f466af0e720aebec3fcd2747960146f4196909  $RUNNER_TEMP/ctde-overlay/overlay.tar.gz" | sha256sum --check
+          PYTHONPATH=scripts python -c 'from pathlib import Path; import os; from anvil_live_pod_gateway import extract_overlay; p=Path(os.environ["RUNNER_TEMP"])/"ctde-overlay"; extract_overlay((p/"overlay.tar.gz").read_bytes(),p/"overlay")'
+      - name: Verify region policy on host
+        run: |
+          python -m pip install -q pytest 'boto3>=1.35,<2' 'cryptography>=44,<47'
+          PYTHONPATH=src python -m pytest -q tests/test_anvil_ctde_sequential_lease.py tests/test_anvil_ctde_sequential_diagnostics.py tests/test_anvil_ctde_prompt_date.py tests/test_anvil_ctde_sequential_export.py tests/test_anvil_ctde_retained_campaign.py tests/test_anvil_ctde_live_observability.py tests/test_anvil_ctde_cache_preflight.py tests/test_anvil_live_retention.py
+      - name: Verify frozen evidence identity and complete telemetry
+        run: |
+          PYTHONPATH=src python - <<'PY'
+          import json
+          from pathlib import Path
+          from hephaestus.schemas.anvil_ctde import digest
+          root=Path("docs/evidence/anvil-ctde-gpu-20261208")
+          result=json.loads((root/"frozen-result.json").read_bytes())
+          terminal=result["terminal"];review=result["independent_review"]
+          assert digest(result["receipt"])==terminal["receipt_ref"]==review["receipt_ref"]
+          assert terminal["primary_cleanup_confirmed"] and review["independent_cleanup_confirmed"] and review["receipt_hash_verified"]
+          raw=(root/"telemetry.jsonl").read_bytes()
+          assert len(raw)==terminal["telemetry"]["cursor"]==237866
+          assert len(raw.splitlines())==1538
+          print("FROZEN_GPU_EVIDENCE_VERIFIED=true")
+          PY
+      - name: Stage exact five tokenizer metadata sets
+        run: python scripts/qualify_anvil_sequential_replay_repair.py stage "$RUNNER_TEMP/role-tokenizers"
+      - name: Run exact image and new sequential source in network isolation
+        run: |
+          docker pull --platform linux/amd64 runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851
+          docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)" --workdir /repo --entrypoint python -e HOME=/tmp -e PYTHONNOUSERSITE=1 -e PYTHONDONTWRITEBYTECODE=1 -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e PYTHONPATH=/overlay:/repo/src -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/ctde-overlay/overlay:/overlay:ro" runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851 /repo/scripts/qualify_anvil_ctde_sequential_image.py /overlay
+          docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)" --workdir /repo --entrypoint python -e HOME=/tmp -e PYTHONNOUSERSITE=1 -e PYTHONDONTWRITEBYTECODE=1 -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e PYTHONPATH=/overlay:/repo/src -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/ctde-overlay/overlay:/overlay:ro" -v "$RUNNER_TEMP/role-tokenizers:/tokenizers:ro" runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851 /repo/scripts/qualify_anvil_sequential_replay_repair.py verify /tokenizers
+      - name: Exercise actual five-role campaign and export fixture in the pinned image
+        run: |
+          docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)" --workdir /repo --entrypoint python -e HOME=/tmp -e PYTHONNOUSERSITE=1 -e PYTHONDONTWRITEBYTECODE=1 -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -e PYTHONPATH=/overlay:/repo/src -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/ctde-overlay/overlay:/overlay:ro" runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851 -m pytest -q -p no:cacheprovider tests/test_anvil_ctde_sequential.py tests/test_anvil_ctde_retained_campaign.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-ctde-qualified-overlay
+          path: ${{ runner.temp }}/ctde-overlay/overlay.tar.gz
+          if-no-files-found: error
+          retention-days: 7
