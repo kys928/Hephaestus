@@ -166,7 +166,9 @@ def run(plan,expected_ref,root):
         destination=volume.mount_path/"anvil-ctde-population-exports-v1"/activation
         frontier_ref=compact["document"]["frontier_ref"]
         export=export_population(root=root,journal=journal,frontier_ref=frontier_ref,
-            destination=destination,maximum_bytes=retention["maximum_export_bytes"])
+            destination=destination,maximum_bytes=retention["maximum_export_bytes"],
+            deadline=deadline-timedelta(seconds=retention["review_seconds"]),
+            progress=lambda **row:telemetry_emit("cache",rank=0,stage="population_export",**row))
         validate_export_receipt(export,frontier_ref=frontier_ref,activation=activation,maximum_bytes=retention["maximum_export_bytes"])
     report_stage("evidence_ready")
     return {"schema":"anvil.ctde-sequential-real-result.v1","plan_ref":expected_ref,
