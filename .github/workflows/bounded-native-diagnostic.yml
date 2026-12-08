@@ -1,15 +1,14 @@
 name: Bounded private native GPU diagnostic (owner-approved transfer repair)
-on:
-  push:
-    branches: [ops/exp006-native-run-20261208]
-    paths: ['.github/workflows/bounded-native-diagnostic.yml']
+# Funding hold: no push trigger; manual dispatch cannot allocate either.
+on: workflow_dispatch
 permissions: {contents: read, actions: read}
 concurrency:
   group: bounded-native-diagnostic-one-shot
   cancel-in-progress: false
 jobs:
   validate:
-    if: github.repository == 'kys928/Hephaestus' && github.run_attempt == 1
+    # Owner withdrew spending authorization; explicit reauthorization required.
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 54
     strategy:
