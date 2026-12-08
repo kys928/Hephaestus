@@ -13,7 +13,7 @@ GPU_NAMES = {
 MIN_BYTES = 44 * 1024**3  # Allow ECC/driver reservation on nominal 48GB devices.
 
 def valid_region(region):
-    return isinstance(region,str) and re.fullmatch(r"[A-Z]{2}-[A-Z0-9]+-[0-9]+",region) is not None
+    return isinstance(region,str) and re.fullmatch(r"(?:[A-Z]{2}|EUR)-[A-Z0-9]+-[0-9]+",region) is not None
 
 def check_cuda(torch, sku):
     if (sku not in GPU_NAMES or not torch.cuda.is_available() or torch.cuda.device_count()!=1
