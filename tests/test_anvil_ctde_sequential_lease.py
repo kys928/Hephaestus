@@ -20,3 +20,15 @@ def test_scope_and_two_hour_funding():
 
     assert identity.qualified(dict(pod,dataCenterId="EU-SE-1"),region="EU-SE-1",sku=GPU_SKU,maximum_rate=Decimal("2.77"))
     assert not identity.qualified(dict(pod,dataCenterId="invalid"),region="invalid",sku=GPU_SKU,maximum_rate=Decimal("2.77"))
+
+
+def test_retained_short_lease_requires_full_funding_and_preserves_rate_cap():
+    account=RunPodAccountObservation(Decimal("5.142239337"),Decimal(".07"),False)
+    assert not fundable(account,Decimal("2.77"))
+    assert fundable(account,Decimal("2.77"),lease_seconds=RETAINED_SHORT_LEASE_SECONDS)
+    assert not fundable(RunPodAccountObservation(Decimal("5.00"),Decimal(".07"),False),Decimal("2.77"),lease_seconds=RETAINED_SHORT_LEASE_SECONDS)
+    assert not fundable(account,Decimal("2.81"),lease_seconds=RETAINED_SHORT_LEASE_SECONDS)
+    assert not fundable(RunPodAccountObservation(Decimal("100"),Decimal(".07"),True),Decimal("2.77"),lease_seconds=RETAINED_SHORT_LEASE_SECONDS)
+    import pytest
+    with pytest.raises(ValueError):fundable(account,Decimal("2.77"),lease_seconds=7201)
+    assert MAX_RATE*Decimal(RETAINED_SHORT_LEASE_SECONDS)/3600==Decimal("4.90")
