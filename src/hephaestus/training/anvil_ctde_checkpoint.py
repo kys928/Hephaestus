@@ -2,6 +2,7 @@
 from hashlib import sha256
 from pathlib import Path
 import os,json,tempfile,shutil
+from concurrent.futures import ThreadPoolExecutor
 from hephaestus.schemas.anvil_ctde import canonical,digest,PolicyIdentity
 
 def _file_hash(path):
@@ -10,17 +11,35 @@ def _file_hash(path):
         for chunk in iter(lambda:f.read(1024*1024),b""):h.update(chunk)
     return h.hexdigest()
 
-def verify_checkpoint(path):
+def io_workers():
+    cores=len(os.sched_getaffinity(0)) if hasattr(os,"sched_getaffinity") else (os.cpu_count() or 1)
+    return max(1,min(8,cores-2))
+
+def checkpoint_inventory(path):
+    """Read manifest and exact file roster/lengths, without rereading payloads.
+    Not a standalone integrity proof; caller must verify bytes at use/export.
+    """
     path=Path(path)
     if path.is_symlink() or not path.is_dir():raise ValueError("invalid private checkpoint directory")
-    manifest=json.loads((path/"manifest.json").read_bytes())
+    mp=path/"manifest.json"
+    if mp.is_symlink() or not mp.is_file():raise PermissionError("checkpoint manifest absent or linked")
+    manifest=json.loads(mp.read_bytes())
     if path.name!="policy-"+digest(manifest)[7:]:raise ValueError("checkpoint manifest identity mismatch")
     actual={}
     for f in path.rglob("*"):
         if f.is_symlink():raise PermissionError("checkpoint contains link")
-        if f.is_file() and f!=path/"manifest.json":
-            actual[f.relative_to(path).as_posix()]={"bytes":f.stat().st_size,"sha256":_file_hash(f)}
-    if actual!=manifest["files"]:raise ValueError("checkpoint file bytes differ")
+        if f.is_file() and f!=mp:actual[f.relative_to(path).as_posix()]=f.stat().st_size
+    if actual!={n:v["bytes"] for n,v in manifest["files"].items()}:raise ValueError("checkpoint roster or size differs")
+    return manifest
+
+def verify_checkpoint(path):
+    path=Path(path)
+    manifest=checkpoint_inventory(path)
+    def verify(item):
+        name,expected=item
+        if _file_hash(path/name)!=expected["sha256"]:raise ValueError("checkpoint file bytes differ")
+    with ThreadPoolExecutor(max_workers=io_workers()) as pool:
+        list(pool.map(verify,sorted(manifest["files"].items(),key=lambda x:-x[1]["bytes"])))
     return manifest
 
 def save_role_checkpoint(root,actor,optimizer,update_receipt,*,reuse_identical=False):
@@ -39,12 +58,15 @@ def save_role_checkpoint(root,actor,optimizer,update_receipt,*,reuse_identical=F
         torch.save(torch.random.get_rng_state(),tmp/"cpu_rng.pt")
         if actor.device.type=="cuda":
             torch.save(torch.cuda.get_rng_state(actor.device),tmp/"cuda_rng.pt")
-        files={}
+        payload=[]
         for f in sorted(tmp.rglob("*")):
             if f.is_symlink():raise ValueError("unexpected checkpoint link")
-            if f.is_file():
-                files[f.relative_to(tmp).as_posix()]={"bytes":f.stat().st_size,"sha256":_file_hash(f)}
-                with f.open("rb") as stream:os.fsync(stream.fileno())
+            if f.is_file():payload.append(f)
+        def seal(f):
+            with f.open("rb") as stream:os.fsync(stream.fileno())
+            return f.relative_to(tmp).as_posix(),{"bytes":f.stat().st_size,"sha256":_file_hash(f)}
+        with ThreadPoolExecutor(max_workers=io_workers()) as pool:
+            files=dict(pool.map(seal,sorted(payload,key=lambda f:-f.stat().st_size)))
         manifest={"schema":"anvil.ctde-role-checkpoint.v1","role":old.role,
                   "parent_policy_ref":old.checkpoint_ref,"optimizer_receipt":update_receipt,
                   "files":files,"production_promotion_authorized":False}
@@ -64,7 +86,9 @@ def save_role_checkpoint(root,actor,optimizer,update_receipt,*,reuse_identical=F
             fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
             try:os.fsync(fd)
             finally:os.close(fd)
-        verify_checkpoint(target)
+        # Fresh files were hashed and fsynced before atomic publication. Existing
+        # target reuse above performs a full verification. No duplicate scan here.
+        if checkpoint_inventory(target)!=manifest:raise ValueError("published checkpoint identity differs")
         actor.identity=PolicyIdentity(old.role,ref)
         actor.dirty=False
         return {"policy_ref":ref,"path":str(target),"manifest":manifest}
