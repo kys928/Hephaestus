@@ -1,0 +1,22 @@
+name: Native diagnostic CPU catalog read-only
+on:
+  push:
+    branches: [ops/exp006-native-run-20261208]
+    paths: ['.github/workflows/native-cpu-catalog-readonly.yml']
+permissions: {contents: read}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+    steps:
+      - run: |
+          python - <<'PY'
+          import json,os,urllib.request
+          u="https://api.runpod.io/v2/catalog/cpus?include=AVAILABILITY&product=POD&vcpuCount=8"
+          r=urllib.request.Request(u,headers={"Authorization":"Bearer "+os.environ["RUNPOD_API_KEY"]})
+          with urllib.request.urlopen(r,timeout=20) as f:d=json.load(f)
+          for x in d["cpus"]:
+              print(json.dumps({k:x.get(k) for k in ("id","availability","vcpu","price","ramGbPerVcpu")}|{"dc_count":len(x.get("dataCenters") or []),"fields":sorted(x)},sort_keys=True))
+          PY
