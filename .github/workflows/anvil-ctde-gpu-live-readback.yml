@@ -1,4 +1,4 @@
-name: Anvil GPU qualification read-only evidence
+name: Anvil frozen result readback and retained population preflight
 on:
   push:
     branches: [feature/anvil-integration]
@@ -6,10 +6,10 @@ on:
 permissions:
   contents: read
 jobs:
-  readback:
+  verify:
     if: github.actor == 'kys928'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,8 +17,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -q -e '.[s3,independent-certification]'
-      - name: Inspect exact GPU allocation and authenticated worker state
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]'
+      - name: Reconcile exact successful qualification and inspect next hardware without allocation
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
@@ -28,47 +28,51 @@ jobs:
           import json,os
           from pathlib import Path
           from tempfile import TemporaryDirectory
-          from datetime import timedelta
-          from base64 import b64decode
+          from urllib.parse import quote
+          from decimal import Decimal
+          from hashlib import sha256
           import anvil_ctde_gpu_control as g
-          from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient
-          from hephaestus.providers.runpod.anvil_live_startup import startup_log_signals
-          activation="c865b35d4cbd9da895d2cebf0463445a78b2642e"
-          launch=json.loads(g.LAUNCH.read_bytes())
-          plan=g.digest(launch)
-          box=g.mailbox(activation)
+          import anvil_ctde_sequential_control as s
+          from anvil_live_pod_gateway import telemetry_line
+          from hephaestus.schemas.anvil_ctde import digest
+          from hephaestus.storage.verified import canonical_bytes
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from hephaestus.providers.runpod.anvil_ctde_sequential_lease import GPU_SKU,MAX_RATE,DISK_ALLOWANCE,fundable
+          from hephaestus.providers.runpod.anvil_hardware import valid_region
+          root=Path("docs/evidence/anvil-ctde-gpu-20261208")
+          frozen=json.loads((root/"frozen-result.json").read_bytes())
+          t=frozen["terminal"];w=frozen["independent_review"]
+          box=g.mailbox(t["activation"])
+          assert box.read_message("terminal-request")==t and box.read_message("terminal-review")==w
+          assert box.allocation_intent(t["plan_ref"])
+          assert t["primary_cleanup_confirmed"] and w["independent_cleanup_confirmed"] and w["receipt_hash_verified"]
+          assert g.read_verified_json(box,t["receipt_ref"])==frozen["receipt"] and digest(frozen["receipt"])==t["receipt_ref"]
+          cursor=0;previous=None;events=[]
+          for i in range(t["telemetry"]["chunks_retained"]):
+              chunk=box.read_message(f"telemetry-{i:06d}")
+              assert chunk["sequence"]==i and chunk["cursor"]==cursor and chunk["previous_ref"]==previous
+              assert chunk["activation"]==t["activation"] and chunk["pod_id"]==t["known_pod_ids"][0] and chunk["plan_ref"]==t["plan_ref"]
+              raw=b"".join(telemetry_line(row) for row in chunk["events"])
+              events.append(raw);cursor+=len(raw);assert chunk["next_cursor"]==cursor
+              previous="sha256:"+sha256(canonical_bytes(chunk)).hexdigest()
+          assert previous==t["telemetry"]["last_chunk_ref"]
+          assert cursor==237866 and b"".join(events)==(root/"telemetry.jsonl").read_bytes()
           with TemporaryDirectory() as tmp:
-              p=g.provider_for("EU-CZ-1",Path(tmp))
-              identity=g.CTDEPodIdentity(activation)
-              rows=identity.discover(p)
-              if len(rows)>1:raise RuntimeError("unexpected duplicate GPU Pod")
-              if rows:
-                  intent=box.allocation_intent(plan)
-                  scope=g.validate_intent(intent,identity,plan)
-                  pod=rows[0];pid=identity.owned(pod)
-                  assert identity.qualified(pod,**scope)
-                  def check():
-                      live=p.get_pod(pid)
-                      assert identity.qualified(live,**scope)
-                      return live
-                  deadline=g.now()+timedelta(seconds=30)
-                  env=pod["env"]
-                  result={}
-                  try:
-                      client=DirectAnvilGatewayClient(pid,env["ANVIL_LIVE_TOKEN"],deadline,b64decode(env["ANVIL_TLS_CERT_B64"]),check)
-                      for path in ("/health","/result/setup","/result/qualify","/telemetry/0"):
-                          try:
-                              answer=client.request(path)
-                              result[path]={"status":answer.get("status"),"failure":answer.get("failure")} if path!="/telemetry/0" else {"events":len(answer.get("events",[])),"latest":answer.get("events",[])[-5:]}
-                          except Exception as e:
-                              result[path]={"error_type":type(e).__name__,"code":getattr(e,"code",None)}
-                  except Exception as e:result["connection"]={"error_type":type(e).__name__}
-                  signals=startup_log_signals(pid,os.environ["RUNPOD_API_KEY"],g.now()+timedelta(seconds=20))
-                  print("CTDE_LIVE_READBACK="+json.dumps({"pod":pid,"region":pod["dataCenterId"],"gpu":pod["gpu"]["id"],"gpu_count":pod["gpu"]["count"],"worker":result,"startup":signals},sort_keys=True))
-              else:
-                  receipts={}
-                  for key in ("terminal-request","terminal-review"):
-                      try:receipts[key]=box.read_message(key)
-                      except FileNotFoundError:receipts[key]=None
-                  print("CTDE_LIVE_READBACK="+json.dumps({"pod":None,"intent_consumed":bool(box.allocation_intent(plan)),"receipts":receipts},sort_keys=True))
+              s.no_previous_pod(s.provider_for("EU-CZ-1",Path(tmp)))
+          print("CTDE_FROZEN_READBACK="+json.dumps({"receipt_verified":True,"telemetry_chunks":92,"telemetry_bytes":cursor,"owned_pods":0,"consumed":True,"allocation":False},sort_keys=True),flush=True)
+          q=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+          raw=q._request("https://api.runpod.io/v2/catalog/gpus/"+quote(GPU_SKU,safe="")+"?include=AVAILABILITY&product=POD&cloud=SECURE&count=1","GET",None)
+          assert raw["id"]==GPU_SKU
+          account=q.account()
+          candidates=[]
+          for region in raw.get("dataCenters") or []:
+              if not valid_region(region.get("id")) or region.get("availability") not in ("HIGH","MEDIUM","LOW"):continue
+              try:
+                  price=q.quote_gpu(gpu_id=GPU_SKU,datacenter_id=region["id"],cloud="SECURE")
+                  assert price.gpu_id==GPU_SKU and price.datacenter_id==region["id"] and price.cloud=="SECURE"
+                  rate=price.price_usd_per_hour+DISK_ALLOWANCE
+                  candidates.append({"region":region["id"],"stock":region["availability"],"rate_usd":str(rate),"nominal_vram_gb":price.gpu_memory_gb,"within_historical_two_hour_scope":price.gpu_memory_gb==96 and fundable(account,rate)})
+              except Exception as exc:
+                  candidates.append({"region":region["id"],"quote_error":type(exc).__name__})
+          print("CTDE_RETAINED_PLACEMENT_OBSERVATION="+json.dumps({"sku":GPU_SKU,"stock":raw.get("availability"),"candidates":candidates,"allocation":False,"authorization":False},sort_keys=True),flush=True)
           PY
