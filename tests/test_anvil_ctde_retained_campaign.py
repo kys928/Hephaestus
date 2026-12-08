@@ -79,3 +79,60 @@ def test_five_role_telemetry_admission(monkeypatch):
             assert g.validate_telemetry(row)==row
     for name in ("model_staging","cooperative_round","population_export","evidence_ready"):
         assert g.validate_telemetry({"kind":"stage","rank":0,"ts_ms":1000,"stage":name})
+
+
+def test_parallel_export_reads_each_destination_once_and_rejects_corruption(tmp_path,monkeypatch):
+    modules(monkeypatch)
+    import anvil_ctde_sequential_export as ex
+    from collections import Counter
+    from threading import Lock,Barrier
+    source=tmp_path/"source";source.mkdir()
+    target=tmp_path/"target";target.mkdir()
+    files={}
+    for i in range(4):
+        p=source/f"part-{i}";p.write_bytes(bytes([i])*1024)
+        files[p.name]=ex.hash_file(p)
+    readbacks=Counter();lock=Lock();original=ex.hash_file
+    rendezvous=Barrier(4,timeout=10)
+    def observed(path,**kwargs):
+        with lock:readbacks[Path(path)]+=1
+        rendezvous.wait()
+        return original(path,**kwargs)
+    monkeypatch.setattr(ex,"hash_file",observed)
+    progress=[]
+    result=ex.parallel_transfer(source,target,files,workers=4,progress=lambda **r:progress.append(r))
+    assert result["workers"]==4 and result["source_bytes_read"]==result["destination_bytes_read"]==4096
+    assert readbacks==Counter({target/name:1 for name in files})
+    assert progress[-1]["done"]==progress[-1]["total"]==8192
+    monkeypatch.setattr(ex,"hash_file",original)
+    (source/"part-0").write_bytes(b"x"*1024)
+    bad=tmp_path/"bad";bad.mkdir()
+    with pytest.raises(ValueError,match="readback differs"):
+        ex.parallel_transfer(source,bad,files,workers=4)
+    assert not (bad/"population.json").exists()
+    expired=tmp_path/"expired";expired.mkdir()
+    with pytest.raises(TimeoutError):
+        ex.parallel_transfer(source,expired,files,deadline=datetime.now(timezone.utc)-timedelta(seconds=1))
+
+def test_private_verifier_reuses_hashes_only_until_local_metadata_changes(tmp_path,monkeypatch):
+    import os
+    from hephaestus.training import anvil_ctde_checkpoint as cp
+    from hephaestus.schemas.anvil_ctde import canonical
+    payload=b"original"
+    manifest={"files":{"weights":{"bytes":len(payload),"sha256":hashlib.sha256(payload).hexdigest()}}}
+    path=tmp_path/("policy-"+digest(manifest)[7:]);path.mkdir()
+    (path/"manifest.json").write_bytes(canonical(manifest))
+    weight=path/"weights";weight.write_bytes(payload)
+    calls=[];original=cp._file_hash
+    def counted(p):
+        calls.append(p);return original(p)
+    monkeypatch.setattr(cp,"_file_hash",counted)
+    verify=cp.PrivateCheckpointVerifier(tmp_path)
+    assert verify(path)==manifest and verify(path)==manifest
+    assert calls==[weight]
+    # Same size and restored mtime still changes ctime; no cached admission.
+    st=weight.stat();weight.write_bytes(b"modified")
+    os.utime(weight,ns=(st.st_atime_ns,st.st_mtime_ns))
+    with pytest.raises(ValueError,match="file bytes differ"):verify(path)
+    assert calls==[weight,weight]
+    with pytest.raises(ValueError,match="file bytes differ"):cp.PrivateCheckpointVerifier(tmp_path)(path)
