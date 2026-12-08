@@ -24,7 +24,10 @@ def publish(path,doc):
         os.fsync(stream.fileno())
     os.replace(temporary,path)
 
-def validate_preflight(doc,*,pod,priority_ref):
+def validate_preflight(doc,*,pod,priority_ref,schema="anvil.ctde-cache-preflight.v1"):
+    if schema=="anvil.ctde-cache-preflight.v2":
+        return validate_active_preflight(doc,pod=pod,priority_ref=priority_ref)
+    if schema!="anvil.ctde-cache-preflight.v1":raise ValueError("unknown cache preflight schema")
     if (not isinstance(doc,dict) or set(doc)!={"schema","pod_id","priority_manifest_sha256",
             "priority_verified","acquired_cache","seconds"}
         or doc["schema"]!="anvil.ctde-cache-preflight.v1"
@@ -45,7 +48,7 @@ def validate_preflight(doc,*,pod,priority_ref):
         raise PermissionError("cache preflight acquired integrity evidence differs")
     return doc
 
-def await_preflight(path,*,pod,priority_ref,deadline,now=lambda:datetime.now(timezone.utc),pause=time.sleep):
+def await_preflight(path,*,pod,priority_ref,deadline,schema="anvil.ctde-cache-preflight.v1",now=lambda:datetime.now(timezone.utc),pause=time.sleep):
     if deadline.tzinfo is None:raise ValueError("absolute cache preflight deadline required")
     path=Path(path)
     while now()<deadline:
@@ -56,5 +59,39 @@ def await_preflight(path,*,pod,priority_ref,deadline,now=lambda:datetime.now(tim
             pause(min(1,max(0,(deadline-now()).total_seconds())))
             continue
         if len(raw)>MAX_RECEIPT_BYTES:raise PermissionError("cache preflight receipt exceeds bound")
-        return validate_preflight(json.loads(raw),pod=pod,priority_ref=priority_ref)
+        return validate_preflight(json.loads(raw),pod=pod,priority_ref=priority_ref,schema=schema)
     raise TimeoutError("cache preflight wait deadline reached")
+
+
+def validate_active_preflight(doc,*,pod,priority_ref):
+    """Distinguish current exact active payload admission from historic receipt."""
+    if (not isinstance(doc,dict) or set(doc)!={"schema","pod_id","priority_manifest_sha256",
+            "active_cache","acquired_cache","seconds"}
+        or doc["schema"]!="anvil.ctde-cache-preflight.v2"
+        or not re.fullmatch(r"[A-Za-z0-9]{4,40}",pod)
+        or doc["pod_id"]!=pod or doc["priority_manifest_sha256"]!=priority_ref
+        or not re.fullmatch(r"[a-f0-9]{64}",priority_ref)
+        or type(doc["seconds"]) not in (int,float) or not math.isfinite(doc["seconds"])
+        or not 0<=doc["seconds"]<=3600):
+        raise PermissionError("active cache preflight identity differs")
+    expected={"manifest_ref":ACQUIRED_REF,"receipt_sha256":ACQUIRED_RECEIPT,
+        "historical_files":34,"historical_bytes":32101346632,
+        "verification":"historical_receipt_only","fresh_payload_verification":False,
+        "deferred_roles":["controller","evaluator","judge"]}
+    acquired=doc["acquired_cache"]
+    active=doc["active_cache"]
+    if acquired!=expected or acquired["fresh_payload_verification"] is not False:
+        raise PermissionError("historical acquisition identity differs")
+    if (not isinstance(active,dict) or set(active)!={"manifest_sha256","roles","files","bytes",
+          "source_sha256_verified_during_copy","local_index_verified","local_independent_full_readback","workers","seconds"}
+        or active["manifest_sha256"]!=priority_ref or active["roles"]!=["diagnosis","planner"]
+        or type(active["files"]) is not int or active["files"]!=26
+        or type(active["bytes"]) is not int or active["bytes"]!=25602848544
+        or active["source_sha256_verified_during_copy"] is not True
+        or active["local_index_verified"] is not True
+        or active["local_independent_full_readback"] is not False
+        or type(active["workers"]) is not int or not 1<=active["workers"]<=8
+        or type(active["seconds"]) not in (int,float) or not math.isfinite(active["seconds"])
+        or not 0<=active["seconds"]<=doc["seconds"]):
+        raise PermissionError("active model staging evidence differs")
+    return doc
