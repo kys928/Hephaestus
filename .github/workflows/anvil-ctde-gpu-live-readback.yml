@@ -1,4 +1,4 @@
-name: Anvil RunPod pull feasibility (read only)
+name: Anvil failed CPU allocation forensic readback
 on:
   push:
     branches: [feature/anvil-integration]
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  verify:
+  inspect:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -16,26 +16,49 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -q -e '.[s3,independent-certification]'
-      - name: Read current funds and compatible CPU catalog; no allocation
+      - run: python -m pip install -q -e '.[s3,independent-certification]' jsonschema
+      - name: Validate exact request structure against live OpenAPI and reconcile original intent
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
         run: |
           PYTHONPATH=src:scripts python - <<'PY'
-          import json,os
-          from tempfile import TemporaryDirectory
+          import ast,json,runpy
           from pathlib import Path
+          from datetime import datetime,timezone
+          from tempfile import TemporaryDirectory
+          from urllib.request import urlopen
+          from jsonschema import Draft202012Validator,RefResolver
           from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
-          import anvil_ctde_sequential_control as s
-          q=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
-          a=q.account()
-          print("CTDE_FUNDING="+json.dumps({"balance_usd":str(a.credit_balance_usd),"existing_hourly_usd":str(a.already_spending_usd_per_hour),"autopay":a.autopay_enabled},sort_keys=True),flush=True)
+          import os
+          ns=runpy.run_path("docs/operations/anvil-ctde-runpod-pull.py")
+          tree=ast.parse(Path("docs/operations/anvil-ctde-runpod-pull.py").read_text())
+          bodies=[n.value for n in ast.walk(tree) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="body" for t in n.targets)]
+          assert len(bodies)==1
+          # Only evaluate the known reviewed dictionary expression with dummy session values.
+          env={**ns,"tls":{"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"},"marker":"a"*40,"token":"b"*64,"deadline":datetime.now(timezone.utc)}
+          body=eval(compile(ast.Expression(bodies[0]),"<request-fixture>","eval"),env)
+          body["name"] += "-"+"c"*32
+          body["env"].update(HEPHAESTUS_OPERATION_ID="c"*64,HEPHAESTUS_REQUEST_SHA256="d"*64)
+          with urlopen("https://api.runpod.io/v2/openapi.json",timeout=20) as stream:spec=json.load(stream)
+          route=next(p for p in ("/v2/pods","/pods") if p in spec["paths"])
+          schema=spec["paths"][route]["post"]["requestBody"]["content"]["application/json"]["schema"]
+          validator=Draft202012Validator(schema,resolver=RefResolver.from_schema(spec))
+          def errors(value):
+              return [{"path":list(e.absolute_path),"validator":e.validator,"expected":e.validator_value if e.validator in ("type","minimum","maximum") else None} for e in validator.iter_errors(value)]
+          old=errors(body);fixed=dict(body);fixed.pop("mounts",None)
+          new=errors(fixed)
+          print("CTDE_CREATE_SCHEMA_AUDIT="+json.dumps({"route":route,"original_errors":old,"without_mounts_errors":new},sort_keys=True),flush=True)
+          marker="041041cd23366d76dc362d7c027919d2b074ce05"
+          box=ns["mailbox"](marker);identity=ns["Identity"](marker);plan=ns["PLAN"]
+          intent=box.allocation_intent(plan);t=box.read_message("terminal-request");w=box.read_message("terminal-review")
+          assert intent and t["activation"]==w["activation"]==marker and t["plan_ref"]==w["plan_ref"]==plan
+          assert t["cleanup"] and w["cleanup"] and not t["known"] and not w["known"]
           with TemporaryDirectory() as tmp:
-              p=s.provider_for("EU-CZ-1",Path(tmp))
-              s.no_previous_pod(p)
-              status,catalog=p._request("GET","catalog/cpus?include=AVAILABILITY&product=POD")
-              assert status==200
-              rows=catalog.get("cpus",[]) if isinstance(catalog,dict) else catalog
-              print("CTDE_CPU_CATALOG="+json.dumps([{"id":r.get("id"),"price":r.get("price"),"availability":r.get("availability"),"datacenters":r.get("dataCenters"),"vcpus":r.get("vcpus"),"memory":r.get("memory")} for r in rows],sort_keys=True),flush=True)
-          print("CTDE_PULL_PREFLIGHT="+json.dumps({"allocation":False,"previous_pods_absent":True,"fresh_paid_scope_required":True}),flush=True)
+              provider=ns["provider_for"]("EU-CZ-1",Path(tmp))
+              pods=identity.discover(provider)
+              a=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]).account()
+              print("CTDE_ALLOCATION_RECONCILED="+json.dumps({"owned_pods":len(pods),"intent_consumed":True,"controller_cleanup":True,"watchdog_cleanup":True,"balance_usd":str(a.credit_balance_usd),"existing_hourly_usd":str(a.already_spending_usd_per_hour),"allocation":False},sort_keys=True),flush=True)
+              assert not pods
           PY
