@@ -1,4 +1,4 @@
-name: Anvil GPU qualification read-only evidence
+name: Anvil pre-NCCL cache gate and final A100 reconciliation
 on:
   push:
     branches: [feature/anvil-integration]
@@ -6,10 +6,10 @@ on:
 permissions:
   contents: read
 jobs:
-  readback:
+  verify:
     if: github.actor == 'kys928'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -17,58 +17,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -q -e '.[s3,independent-certification]'
-      - name: Inspect exact GPU allocation and authenticated worker state
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]'
+      - run: python -m pytest -q tests/test_anvil_ctde_cache_preflight.py tests/test_anvil_ctde_lease.py tests/test_anvil_ctde_placement.py tests/test_anvil_placement_diagnostics.py tests/test_anvil_live_mission.py tests/test_anvil_ctde_distributed_diagnostics.py tests/test_anvil_ctde_sequential_diagnostics.py
+      - run: python -m py_compile scripts/anvil_ctde_cache_preflight.py scripts/anvil_ctde_gpu_worker.py scripts/anvil_live_pod_gateway.py
+      - name: Independently reconcile final receipt and exact provider resource
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
           RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
         run: |
           PYTHONPATH=scripts python - <<'PY'
-          import json,os
+          import json
           from pathlib import Path
           from tempfile import TemporaryDirectory
-          from datetime import timedelta
-          from base64 import b64decode
           import anvil_ctde_gpu_control as g
-          from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient
-          from hephaestus.providers.runpod.anvil_live_startup import startup_log_signals
+          from hephaestus.providers.runpod.execution import RunPodApiError
           activation="4f777a149153c6f030a20917bf9adb49e404d108"
-          launch=json.loads(g.LAUNCH.read_bytes())
-          plan=g.digest(launch)
+          pid="ofzane1k6mck13"
           box=g.mailbox(activation)
+          t=box.read_message("terminal-request")
+          w=box.read_message("terminal-review")
+          assert t["primary_cleanup_confirmed"] and w["independent_cleanup_confirmed"]
+          assert t["plan_ref"]==w["plan_ref"]=="sha256:561488643040dc61fddeb452311ac9eed06019846b42a96cb6b9b2733a7aa040"
+          assert t["receipt_ref"]==w["receipt_ref"]=="sha256:45ff22419df00e443da4f488a045f9b91d6389b108279a149a9018d5157edc90"
+          assert t["known_pod_ids"]==w["known_pod_ids"]==[pid] and w["receipt_hash_verified"]
+          assert box.allocation_intent(t["plan_ref"])
+          receipt=g.read_verified_json(box,t["receipt_ref"])
+          assert receipt["pod_id"]==pid and receipt["roles"]==[]
           with TemporaryDirectory() as tmp:
               p=g.provider_for("EU-CZ-1",Path(tmp))
-              identity=g.CTDEPodIdentity(activation)
-              rows=identity.discover(p)
-              if len(rows)>1:raise RuntimeError("unexpected duplicate GPU Pod")
-              if rows:
-                  intent=box.allocation_intent(plan)
-                  scope=g.validate_intent(intent,identity,plan)
-                  pod=rows[0];pid=identity.owned(pod)
-                  assert identity.qualified(pod,**scope)
-                  def check():
-                      live=p.get_pod(pid)
-                      assert identity.qualified(live,**scope)
-                      return live
-                  deadline=g.now()+timedelta(seconds=30)
-                  env=pod["env"]
-                  result={}
-                  try:
-                      client=DirectAnvilGatewayClient(pid,env["ANVIL_LIVE_TOKEN"],deadline,b64decode(env["ANVIL_TLS_CERT_B64"]),check)
-                      for path in ("/health","/result/setup","/result/qualify"):
-                          try:
-                              answer=client.request(path)
-                              result[path]={"status":answer.get("status"),"failure":answer.get("failure")}
-                          except Exception as e:
-                              result[path]={"error_type":type(e).__name__,"code":getattr(e,"code",None)}
-                  except Exception as e:result["connection"]={"error_type":type(e).__name__}
-                  signals=startup_log_signals(pid,os.environ["RUNPOD_API_KEY"],g.now()+timedelta(seconds=20))
-                  print("CTDE_LIVE_READBACK="+json.dumps({"pod":pid,"region":pod["dataCenterId"],"gpu":pod["gpu"]["id"],"gpu_count":pod["gpu"]["count"],"worker":result,"startup":signals},sort_keys=True))
-              else:
-                  receipts={}
-                  for key in ("terminal-request","terminal-review"):
-                      try:receipts[key]=box.read_message(key)
-                      except FileNotFoundError:receipts[key]=None
-                  print("CTDE_LIVE_READBACK="+json.dumps({"pod":None,"intent_consumed":bool(box.allocation_intent(plan)),"receipts":receipts},sort_keys=True))
+              try:p.get_pod(pid)
+              except RunPodApiError as e:assert e.status_code==404
+              else:raise RuntimeError("previous A100 Pod remains")
+              g.no_previous_pod(p)
+          print("CTDE_A100_FINAL_RECONCILIATION="+json.dumps({"pod":pid,"provider_status":404,"controller_cleanup":True,"watchdog_cleanup":True,"owned_pods":0,"consumed":True,"receipt":receipt},sort_keys=True),flush=True)
           PY
