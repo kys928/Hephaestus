@@ -34,6 +34,24 @@ jobs:
           import os,json
           from pathlib import Path
           row=json.loads((Path(os.environ["RUNNER_TEMP"])/"manifest.json").read_bytes())
-          assert row["schemaVersion"]==2 and row.get("layers") and row.get("config")
-          print("CTDE_ANONYMOUS_DOCKER_MANIFEST="+json.dumps({"verified":True,"layers":len(row["layers"])},sort_keys=True),flush=True)
+          print("CTDE_ANONYMOUS_DOCKER_MANIFEST="+json.dumps({"schema":row.get("schemaVersion"),"media_type":row.get("mediaType"),"manifests":row.get("manifests"),"layers":len(row.get("layers",[]))},sort_keys=True),flush=True)
+          from urllib.request import Request,urlopen
+          from urllib.parse import urlencode
+          from hashlib import sha256
+          repository="kys928/hephaestus-anvil-runtime"
+          expected=os.environ["IMAGE"].rsplit("@",1)[1]
+          query=urlencode({"service":"ghcr.io","scope":"repository:"+repository+":pull"})
+          with urlopen("https://ghcr.io/token?"+query,timeout=10) as stream:token=json.load(stream)["token"]
+          accept=", ".join(["application/vnd.oci.image.index.v1+json","application/vnd.docker.distribution.manifest.list.v2+json","application/vnd.oci.image.manifest.v1+json","application/vnd.docker.distribution.manifest.v2+json"])
+          def manifest(ref):
+              req=Request("https://ghcr.io/v2/"+repository+"/manifests/"+ref,headers={"Authorization":"Bearer "+token,"Accept":accept})
+              with urlopen(req,timeout=15) as stream:raw=stream.read(1048577)
+              assert len(raw)<=1048576 and "sha256:"+sha256(raw).hexdigest()==ref
+              return json.loads(raw)
+          doc=manifest(expected)
+          children=[r for r in doc.get("manifests",[]) if r.get("platform",{}).get("os")=="linux" and r.get("platform",{}).get("architecture")=="amd64"]
+          assert len(children)==1
+          child=manifest(children[0]["digest"])
+          assert child.get("layers") and child.get("config")
+          print("CTDE_REGISTRY_INDEX_VERIFIED="+json.dumps({"index":expected,"amd64":children[0]["digest"],"layers":len(child["layers"]),"anonymous":True}),flush=True)
           PY
