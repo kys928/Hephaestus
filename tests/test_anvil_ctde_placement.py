@@ -96,3 +96,22 @@ def test_catalog_eur_region_and_expensive_available_pair():
         "sku":"NVIDIA A100-SXM4-80GB","maximum_rate":"4.40",
         "vram_per_gpu_gb":80,"eligible":False}]
     assert all(r["sku"]!="NVIDIA A100-SXM4-80GB" for r in result["eligible"])
+
+
+def test_approved_a100_campaign_has_separate_ceiling_and_exact_scope():
+    p=Pricing()
+    p.rows["NVIDIA A100-SXM4-80GB"]=("LOW","EUR-IS-1",2.19,80)
+    policy=hardware_policy()
+    scope=("NVIDIA A100-SXM4-80GB",)
+    budget=Decimal("4.50")
+    result=discover(p,policy=policy,budget=budget,sku_scope=scope)
+    assert len(result["inventory"])==1
+    chosen=select(p,policy=policy,budget=budget,sku_scope=scope)
+    assert chosen["sku"]==scope[0] and chosen["maximum_rate"]=="4.40"
+    assert recheck(p,chosen,policy=policy,budget=budget,sku_scope=scope)==chosen
+    for invalid in (None,("NVIDIA L40",)):
+        with pytest.raises(PermissionError):discover(p,policy=policy,budget=budget,sku_scope=invalid)
+    with pytest.raises(PermissionError):discover(p,policy=policy,budget=Decimal("5"),sku_scope=scope)
+    with pytest.raises(PermissionError):recheck(p,chosen,policy=policy,budget=Decimal("1.30"))
+    p.balance=Decimal("4.49")
+    with pytest.raises(PermissionError):recheck(p,chosen,policy=policy,budget=budget,sku_scope=scope)
