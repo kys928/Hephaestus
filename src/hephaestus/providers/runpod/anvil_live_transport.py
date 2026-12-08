@@ -84,7 +84,7 @@ class AnvilGatewayClient:
         req = Request(self.base + path, data=raw, headers={
             "Authorization": "Bearer " + self.token, "Content-Type": "application/octet-stream",
         }, method="GET" if raw is None else "POST")
-        socket_timeout = 90 if path == "/execute/setup" else 20
+        socket_timeout = 3 if path.startswith("/telemetry/") else (90 if path == "/execute/setup" else 20)
         with self.opener.open(req, timeout=min(socket_timeout, remaining)) as response:
             body = response.read(2 * 1024 * 1024 + 1)
             if len(body) > 2 * 1024 * 1024:
