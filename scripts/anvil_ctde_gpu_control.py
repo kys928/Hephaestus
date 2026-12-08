@@ -198,7 +198,10 @@ def controller(x,identity,box,root):
         print("CTDE_REAL_GPU_RECEIPT_REF="+receipt_ref,flush=True)
         print("CTDE_REAL_GPU_RESULT="+json.dumps(result,sort_keys=True),flush=True)
         if (result.get("schema")!="anvil.ctde-real-gpu-qualification.v1" or result.get("world_size")!=2
-            or result.get("backend")!="nccl" or [r["role"] for r in result["roles"]]!=["diagnosis","planner"]
+            or result.get("backend")!="nccl" or result.get("gpu_sku")!=selected["sku"]
+            or result.get("hardware_policy_ref")!=digest(x["hardware_policy"])
+            or not isinstance(result.get("gpu_roster"),list) or len(result["gpu_roster"])!=GPU_COUNT
+            or [r["role"] for r in result["roles"]]!=["diagnosis","planner"]
             or result["roles"][0].get("full_weight_update") is not True
             or result["roles"][0].get("checkpoint_restore_verified") is not True
             or result.get("acquired_cache",{}).get("all_sha256_verified") is not True
