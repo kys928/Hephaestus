@@ -1,4 +1,4 @@
-name: Anvil frozen result readback and retained population preflight
+name: Anvil approved retained training fresh funding and placement preflight
 on:
   push:
     branches: [feature/anvil-integration]
@@ -64,6 +64,7 @@ jobs:
           raw=q._request("https://api.runpod.io/v2/catalog/gpus/"+quote(GPU_SKU,safe="")+"?include=AVAILABILITY&product=POD&cloud=SECURE&count=1","GET",None)
           assert raw["id"]==GPU_SKU
           account=q.account()
+          print("CTDE_FUNDING="+json.dumps({"balance_usd":str(account.credit_balance_usd),"existing_hourly_usd":str(account.already_spending_usd_per_hour),"autopay":account.autopay_enabled,"minimum_at_2_77":str((Decimal("2.77")+account.already_spending_usd_per_hour)*2+Decimal(".05"))},sort_keys=True),flush=True)
           candidates=[]
           for region in raw.get("dataCenters") or []:
               if not valid_region(region.get("id")) or region.get("availability") not in ("HIGH","MEDIUM","LOW"):continue
