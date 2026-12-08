@@ -1,7 +1,9 @@
 """Disposable real-model FSDP2 qualification. Not scientific CTDE training."""
 from dataclasses import asdict,replace
 from hashlib import sha256
-import gc,json,os,re,sys,traceback,math
+import gc,json,os,re,sys,traceback,math,time
+from datetime import datetime,timezone
+from anvil_ctde_cache_preflight import publish,await_preflight,validate_preflight
 from pathlib import Path
 from shutil import disk_usage,rmtree
 from copy import deepcopy
@@ -25,7 +27,7 @@ ROOT=Path(__file__).resolve().parents[1]
 GLOBAL="cmw51pjsk000007l9a0mv1jga"
 DIAG_REPLAY="sha256:5bf7ffd6a3fb234066ba69921d47c8873e82131daf08776f896ed79a64eca7ef"
 def stage(name):
-    if dist.get_rank()==0:print("ANVIL_WORKER_STAGE="+name,flush=True)
+    if int(os.environ["RANK"])==0:print("ANVIL_WORKER_STAGE="+name,flush=True)
 
 def load_role(spec,adapter,cache,*,full):
     from transformers import Mistral3ForConditionalGeneration,MistralCommonBackend
@@ -93,7 +95,7 @@ def sample_record(actor,role):
     return obs,sample,{"sample":asdict(sample),"likelihood_absolute_error":max(comparisons[actor.likelihood_execution]),
                        "likelihood_comparison":comparison,"real_cuda":True}
 
-def verify_acquired_cache(volume):
+def verify_acquired_cache(volume,progress=lambda _:None):
     """Fresh-mount readback of the three exact bases, without writing or downloading."""
     manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
     ref=digest(manifest)
@@ -105,6 +107,7 @@ def verify_acquired_cache(volume):
         raise PermissionError("acquisition receipt differs")
     files=total=0
     for role in ("controller","evaluator","judge"):
+        started=time.monotonic()
         entry=manifest[role]
         snapshot=prefix/("models--"+entry["model_id"].replace("/","--"))/"snapshots"/entry["revision"]
         if snapshot.resolve(strict=True)!=snapshot:
@@ -115,6 +118,7 @@ def verify_acquired_cache(volume):
             files+=1;total+=item["bytes"]
         validate_offline_index(snapshot,entry["files"])
         stage("acquired_"+role+"_verified")
+        progress({"role":role,"files":len(entry["files"]),"bytes":sum(v["bytes"] for v in entry["files"].values()),"seconds":round(time.monotonic()-started,3)})
     if files!=34 or total!=32101346632:raise ValueError("acquired cache scope differs")
     return {"manifest_ref":ref,"files":files,"bytes":total,"all_sha256_verified":True,"index_verified":True,
             "receipt_sha256":sha256(receipt).hexdigest()}
@@ -126,11 +130,41 @@ def main():
     if torch.__version__!="2.8.0+cu128" or torch.version.cuda!="12.8":raise RuntimeError("pinned CUDA Torch differs")
     torch.set_num_threads(2)
     torch.manual_seed(271828)
+    pod=os.environ["RUNPOD_POD_ID"]
+    if not re.fullmatch(r"[A-Za-z0-9]{4,40}",pod):raise ValueError("exact Pod identity absent")
+    rank=int(os.environ["RANK"])
+    if int(os.environ["WORLD_SIZE"])!=GPU_COUNT:raise ValueError("exact two CUDA ranks required")
+    volume=GlobalVolumeConfig(GLOBAL)
+    if not os.path.ismount(volume.mount_path):raise PermissionError("Global mount absent")
+    cache=volume.mount_path/("anvil-priority-models-v1-"+MANIFEST_REF[:16])
+    root=Path("/tmp/ctde-gpu-qualification")
+    deadline=datetime.fromisoformat(os.environ["ANVIL_DEADLINE_UTC"])
+    # The entire checksum preflight precedes NCCL initialization. A slow
+    # filesystem must not consume an idle peer's collective timeout.
+    if rank==0:
+        root.mkdir(mode=0o700,exist_ok=False)
+        if disk_usage(root).free<60*1024**3:raise RuntimeError("checkpoint scratch disk insufficient")
+        started=time.monotonic()
+        progress={"schema":"anvil.ctde-cache-progress.v1","pod_id":pod,"priority_verified":False,"roles":[]}
+        def record(row):
+            progress["roles"].append(row)
+            publish(root/"cache-progress.json",progress)
+        publish(root/"cache-progress.json",progress)
+        stage("model_manifest")
+        verify_base(cache,planner_blobs=None)
+        progress.update(priority_verified=True,priority_seconds=round(time.monotonic()-started,3))
+        publish(root/"cache-progress.json",progress)
+        stage("acquired_cache_readback")
+        acquired=verify_acquired_cache(volume,record)
+        publish(root/"cache-preflight.json",{"schema":"anvil.ctde-cache-preflight.v1","pod_id":pod,
+            "priority_manifest_sha256":MANIFEST_REF,"priority_verified":True,"acquired_cache":acquired,
+            "seconds":round(time.monotonic()-started,3)})
+    preflight=await_preflight(root/"cache-preflight.json",pod=pod,priority_ref=MANIFEST_REF,deadline=deadline)
+    acquired=[preflight["acquired_cache"]]
+    stage("cache_preflight_verified")
     device,mesh=init_group()
     try:
         if dist.get_world_size()!=GPU_COUNT:raise ValueError("exact two CUDA ranks required")
-        pod=os.environ["RUNPOD_POD_ID"]
-        if not re.fullmatch(r"[A-Za-z0-9]{4,40}",pod):raise ValueError("exact Pod identity absent")
         sku=os.environ["ANVIL_GPU_SKU"]
         policy=hardware_policy()
         if (sku not in policy["allowed_skus"] or torch.cuda.get_device_name(device) not in GPU_NAMES[sku]
@@ -148,22 +182,12 @@ def main():
         x=torch.tensor([dist.get_rank()+1.],device=device)
         dist.all_reduce(x)
         if x.item()!=3.:raise RuntimeError("NCCL collective failed")
-        volume=GlobalVolumeConfig(GLOBAL)
-        if not os.path.ismount(volume.mount_path):raise PermissionError("Global mount absent")
-        cache=volume.mount_path/("anvil-priority-models-v1-"+MANIFEST_REF[:16])
-        root=Path("/tmp/ctde-gpu-qualification")
-        acquired=[None]
-        if dist.get_rank()==0:
-            root.mkdir(mode=0o700,exist_ok=False)
-            if disk_usage(root).free<60*1024**3:raise RuntimeError("checkpoint scratch disk insufficient")
-            stage("model_manifest")
-            verify_base(cache,planner_blobs=None)
-            stage("acquired_cache_readback")
-            acquired[0]=verify_acquired_cache(volume)
-            with (root/"startup-evidence.json").open("x") as stream:
-                json.dump({"schema":"anvil.ctde-distributed-startup.v1","pod_id":pod,"backend":dist.get_backend(),"world_size":dist.get_world_size(),"collective_sum":x.item(),"gpu_sku":sku,"hardware_policy_ref":digest(policy),"gpu_roster":roster,"acquired_cache":acquired[0]},stream,sort_keys=True)
-        dist.broadcast_object_list(acquired,src=0)
-        dist.barrier()
+        consensus(digest(preflight))
+        if rank==0:
+            publish(root/"startup-evidence.json",{"schema":"anvil.ctde-distributed-startup.v1","pod_id":pod,
+                "backend":dist.get_backend(),"world_size":dist.get_world_size(),"collective_sum":x.item(),
+                "gpu_sku":sku,"hardware_policy_ref":digest(policy),"gpu_roster":roster,"acquired_cache":acquired[0],
+                "cache_preflight_seconds":preflight["seconds"]})
         stack,contract=verified_original_roles(registry_digest())
         adapters=VerifiedRoleAdapters(global_role_archive_source(volume,stack),GLOBAL,root/"adapters")
         receipts=[]
