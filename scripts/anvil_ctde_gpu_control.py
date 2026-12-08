@@ -16,7 +16,8 @@ import anvil_global_audit_control as audit
 from anvil_live_pod_gateway import make_prebuilt_payload
 from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
 from hephaestus.providers.runpod.anvil_ctde_lease import (
-    CTDEPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,GPU_SKU,count_qualified_regions)
+    CTDEPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,GPU_SKU,hardware_policy)
+from hephaestus.providers.runpod.anvil_ctde_placement import select as select_hardware,recheck as recheck_hardware
 from hephaestus.providers.runpod.anvil_live_lease import GLOBAL,REGIONAL,IMAGE,CLEANUP_RESERVE_SECONDS,fundable
 from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedWriter
 from hephaestus.providers.runpod.anvil_live_startup import gateway_launch,health_probe
@@ -46,11 +47,11 @@ def load_launch():
         "GITHUB_ACTOR":"kys928","GITHUB_EVENT_NAME":"push","GITHUB_RUN_ATTEMPT":"1"}.items()):
         raise PermissionError("fresh operator activation required")
     x=json.loads(LAUNCH.read_bytes())
-    if (x.get("schema")!="anvil.ctde-gpu-qualification-launch.v1"
+    if (x.get("schema")!="anvil.ctde-gpu-qualification-launch.v2"
         or x.get("scope")!="disposable_diagnosis_full_and_planner_frozen"
-        or x.get("campaign")!="20261206-post-cache-distributed-02"
+        or x.get("campaign")!="20261208-capability-distributed-01"
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
-        or x.get("sku")!=GPU_SKU or x.get("lease_seconds")!=LEASE_SECONDS
+        or x.get("hardware_policy")!=hardware_policy() or x.get("lease_seconds")!=LEASE_SECONDS
         or Decimal(x["maximum_usd"])!=MAX_COST or x.get("disk_gb")!=DISK_GB
         or x.get("protected_evaluation") is not False or x.get("production_promotion") is not False
         or not re.fullmatch(r"[a-f0-9]{64}",x["overlay_sha256"])
@@ -102,34 +103,16 @@ def no_previous_pod(provider):
     if any(str(row.get("name","")).startswith(BASE_NAME+"-") for row in provider.list_pods()):
         raise PermissionError("another CTDE qualification Pod remains active")
 
-def placement():
+def placement(policy=None):
     pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
-    base="https://api.runpod.io/v2"
-    if pricing._request(base+"/global-volumes/"+GLOBAL,"GET",None).get("id")!=GLOBAL:
-        raise PermissionError("Global Volume identity differs")
-    from urllib.parse import quote
-    catalog=pricing._request(base+"/catalog/gpus/"+quote(GPU_SKU,safe="")+
-        "?include=AVAILABILITY&product=POD&cloud=SECURE&count="+str(GPU_COUNT),"GET",None)
-    candidates=count_qualified_regions(catalog)
-    print("CTDE_COUNT_AWARE_STOCK="+json.dumps({"gpu_count":GPU_COUNT,"candidates":candidates},sort_keys=True),flush=True)
-    if not candidates:raise RuntimeError("no exact two-GPU capacity; no allocation")
-    account=pricing.account()
-    eligible=[]
-    for chosen in candidates:
-        try:
-            quote=pricing.quote_gpu(gpu_id=GPU_SKU,datacenter_id=chosen["region"],cloud="SECURE")
-            hourly=GPU_COUNT*quote.price_usd_per_hour+DISK_ALLOWANCE
-            if quote.gpu_memory_gb>=48 and fundable(account,hourly,LEASE_SECONDS,budget=MAX_COST):
-                eligible.append(dict(chosen,sku=GPU_SKU,maximum_rate=str(hourly),vram_per_gpu_gb=quote.gpu_memory_gb))
-        except Exception as exc:
-            print("CTDE_QUOTE_REJECTED="+json.dumps({"region":chosen["region"],"type":type(exc).__name__}),flush=True)
-    print("CTDE_ELIGIBLE_PLACEMENTS="+json.dumps(eligible,sort_keys=True),flush=True)
-    if not eligible:raise PermissionError("fresh funding or exact quote failed")
-    return eligible[0]
+    return select_hardware(pricing,policy=hardware_policy() if policy is None else policy,
+        report=lambda r:print("CTDE_HARDWARE_INVENTORY="+json.dumps(r,sort_keys=True),flush=True))
 
-def validate_intent(intent,identity,plan):
+def validate_intent(intent,identity,plan,policy=None):
+    policy=hardware_policy() if policy is None else policy
+    if policy!=hardware_policy():raise PermissionError("watchdog hardware policy differs")
     if (not intent or intent.get("activation")!=identity.marker or intent.get("operation_id")!=identity.operation_id
-        or intent.get("plan_ref")!=plan or intent.get("gpu_count")!=GPU_COUNT or intent.get("sku")!=GPU_SKU
+        or intent.get("plan_ref")!=plan or intent.get("gpu_count")!=GPU_COUNT or intent.get("sku") not in policy["allowed_skus"] or intent.get("hardware_policy_ref")!=digest(policy)
         or intent.get("maximum_usd")!=str(MAX_COST) or intent.get("lease_seconds")!=LEASE_SECONDS
         or intent.get("disk_gb")!=DISK_GB or not 0<Decimal(intent["maximum_rate"])<=MAX_COST):
         raise PermissionError("watchdog intent scope differs")
@@ -158,35 +141,38 @@ def controller(x,identity,box,root):
         if box.allocation_intent(plan) is not None or identity.discover(provider):
             raise PermissionError("one-use allocation already consumed")
         stage="placement"
-        selected=placement()
+        selected=placement(x["hardware_policy"])
         provider=provider_for(selected["region"],root/"provider")
         if now()+timedelta(minutes=30)>=deadline:raise PermissionError("insufficient lease after quote")
         print("CTDE_SELECTED_PLACEMENT="+json.dumps(selected,sort_keys=True),flush=True)
         token=token_hex(32);print("::add-mask::"+token,flush=True)
         certificate,tls=new_session_tls(deadline);print("::add-mask::"+tls["ANVIL_TLS_KEY_B64"],flush=True)
         entry,cmd=gateway_launch((ROOT/"scripts/anvil_live_pod_gateway.py").read_bytes())
+        selected=recheck_hardware(ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]),selected,policy=x["hardware_policy"])
+        print("CTDE_FINAL_SELECTED_PLACEMENT="+json.dumps(selected,sort_keys=True),flush=True)
+        if now()+timedelta(minutes=30)>=deadline:raise PermissionError("insufficient lease after final recheck")
         intent={"schema":"anvil.first-live-allocation-intent.v1","plan_ref":plan,"activation":identity.marker,
-                "operation_id":identity.operation_id,"gpu_count":GPU_COUNT,"sku":GPU_SKU,"region":selected["region"],
+                "operation_id":identity.operation_id,"gpu_count":GPU_COUNT,"sku":selected["sku"],"hardware_policy_ref":digest(x["hardware_policy"]),"region":selected["region"],
                 "maximum_rate":selected["maximum_rate"],"maximum_usd":str(MAX_COST),
                 "lease_seconds":LEASE_SECONDS,"disk_gb":DISK_GB,"deadline":deadline.isoformat(),
                 "source_sha256":sha256(source).hexdigest(),"setup_payload_sha256":sha256(payload).hexdigest()}
         box.consume_allocation(plan,intent)
-        body={"name":BASE_NAME,"gpu":{"id":GPU_SKU,"count":GPU_COUNT},"cloud":"SECURE","dataCenterIds":[selected["region"]],
+        body={"name":BASE_NAME,"gpu":{"id":selected["sku"],"count":GPU_COUNT},"cloud":"SECURE","dataCenterIds":[selected["region"]],
               "image":IMAGE,"disk":DISK_GB,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/tcp"],
               "entrypoint":entry,"cmd":cmd,"env":{**tls,"ANVIL_LIVE_ACTIVATION":identity.marker,
                   "ANVIL_CTDE_QUALIFICATION":"distributed-runtime-v1","ANVIL_LIVE_TOKEN":token,
-                  "ANVIL_GPU_SKU":GPU_SKU,"ANVIL_DEADLINE_UTC":deadline.isoformat(),
+                  "ANVIL_GPU_SKU":selected["sku"],"ANVIL_DEADLINE_UTC":deadline.isoformat(),
                   "ANVIL_SOURCE_SHA256":intent["source_sha256"],"ANVIL_PACKAGE_LOCK_SHA256":lock_hash,
                   "ANVIL_SETUP_PAYLOAD_SHA256":intent["setup_payload_sha256"]}}
         # Never retry this call, even on an HTTP/provider acknowledgement failure.
         stage="provider_create"
-        pod=provider._create_pod(body,operation_id=identity.marker,gpu_type_ids=[GPU_SKU])
+        pod=provider._create_pod(body,operation_id=identity.marker,gpu_type_ids=[selected["sku"]])
         pod_id=pod["id"]
         if not re.fullmatch(r"[A-Za-z0-9]{4,40}",pod_id):raise PermissionError("invalid created Pod ID")
         known.add(pod_id);print("CTDE_EXACT_POD="+pod_id,flush=True)
         def check():
             observed=provider.get_pod(pod_id)
-            if not identity.qualified(observed,**validate_intent(intent,identity,plan)):raise PermissionError("provider resource differs")
+            if not identity.qualified(observed,**validate_intent(intent,identity,plan,x["hardware_policy"])):raise PermissionError("provider resource differs")
             return observed
         stage="provider_admission"
         check()
