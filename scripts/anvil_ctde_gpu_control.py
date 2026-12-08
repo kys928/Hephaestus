@@ -38,6 +38,8 @@ SOURCE_PATHS=("src","scripts","configs/models","configs/research/anvil_runtime_i
               "configs/research/anvil_ctde_acceptance.json","requirements-anvil-live.lock",
               "requirements-anvil-constrained-cpu.lock","docs/evidence/role-model-stack-v1/certification.json")
 WATCHDOG="anvil-ctde-gpu-watchdog.yml"
+APPROVED_BUDGET=Decimal("4.50")
+APPROVED_SKUS=("NVIDIA A100-SXM4-80GB",)
 PRIOR_PODS=("olthatsslcrsh4","u77x59gzj3tcjh","6rlg2wzs10vgcu")
 
 def now():return datetime.now(timezone.utc)
@@ -49,10 +51,10 @@ def load_launch():
     x=json.loads(LAUNCH.read_bytes())
     if (x.get("schema")!="anvil.ctde-gpu-qualification-launch.v2"
         or x.get("scope")!="disposable_diagnosis_full_and_planner_frozen"
-        or x.get("campaign")!="20261208-capability-distributed-01"
+        or x.get("campaign")!="20261208-a100-sxm4-distributed-01"
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
         or x.get("hardware_policy")!=hardware_policy() or x.get("lease_seconds")!=LEASE_SECONDS
-        or Decimal(x["maximum_usd"])!=MAX_COST or x.get("disk_gb")!=DISK_GB
+        or x.get("sku_scope")!=list(APPROVED_SKUS) or Decimal(x["maximum_usd"])!=APPROVED_BUDGET or x.get("disk_gb")!=DISK_GB
         or x.get("protected_evaluation") is not False or x.get("production_promotion") is not False
         or not re.fullmatch(r"[a-f0-9]{64}",x["overlay_sha256"])
         or not re.fullmatch(r"[a-f0-9]{40}",x["qualified_source"])
@@ -105,16 +107,16 @@ def no_previous_pod(provider):
 
 def placement(policy=None):
     pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
-    return select_hardware(pricing,policy=hardware_policy() if policy is None else policy,
+    return select_hardware(pricing,policy=hardware_policy() if policy is None else policy,budget=APPROVED_BUDGET,sku_scope=APPROVED_SKUS,
         report=lambda r:print("CTDE_HARDWARE_INVENTORY="+json.dumps(r,sort_keys=True),flush=True))
 
 def validate_intent(intent,identity,plan,policy=None):
     policy=hardware_policy() if policy is None else policy
     if policy!=hardware_policy():raise PermissionError("watchdog hardware policy differs")
     if (not intent or intent.get("activation")!=identity.marker or intent.get("operation_id")!=identity.operation_id
-        or intent.get("plan_ref")!=plan or intent.get("gpu_count")!=GPU_COUNT or intent.get("sku") not in policy["allowed_skus"] or intent.get("hardware_policy_ref")!=digest(policy)
-        or intent.get("maximum_usd")!=str(MAX_COST) or intent.get("lease_seconds")!=LEASE_SECONDS
-        or intent.get("disk_gb")!=DISK_GB or not 0<Decimal(intent["maximum_rate"])<=MAX_COST):
+        or intent.get("plan_ref")!=plan or intent.get("gpu_count")!=GPU_COUNT or intent.get("sku") not in APPROVED_SKUS or intent.get("sku_scope")!=list(APPROVED_SKUS) or intent.get("hardware_policy_ref")!=digest(policy)
+        or intent.get("maximum_usd")!=str(APPROVED_BUDGET) or intent.get("lease_seconds")!=LEASE_SECONDS
+        or intent.get("disk_gb")!=DISK_GB or not 0<Decimal(intent["maximum_rate"])<=APPROVED_BUDGET):
         raise PermissionError("watchdog intent scope differs")
     return {"region":intent["region"],"sku":intent["sku"],"maximum_rate":Decimal(intent["maximum_rate"])}
 
@@ -148,12 +150,12 @@ def controller(x,identity,box,root):
         token=token_hex(32);print("::add-mask::"+token,flush=True)
         certificate,tls=new_session_tls(deadline);print("::add-mask::"+tls["ANVIL_TLS_KEY_B64"],flush=True)
         entry,cmd=gateway_launch((ROOT/"scripts/anvil_live_pod_gateway.py").read_bytes())
-        selected=recheck_hardware(ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]),selected,policy=x["hardware_policy"])
+        selected=recheck_hardware(ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]),selected,policy=x["hardware_policy"],budget=APPROVED_BUDGET,sku_scope=APPROVED_SKUS)
         print("CTDE_FINAL_SELECTED_PLACEMENT="+json.dumps(selected,sort_keys=True),flush=True)
         if now()+timedelta(minutes=30)>=deadline:raise PermissionError("insufficient lease after final recheck")
         intent={"schema":"anvil.first-live-allocation-intent.v1","plan_ref":plan,"activation":identity.marker,
                 "operation_id":identity.operation_id,"gpu_count":GPU_COUNT,"sku":selected["sku"],"hardware_policy_ref":digest(x["hardware_policy"]),"region":selected["region"],
-                "maximum_rate":selected["maximum_rate"],"maximum_usd":str(MAX_COST),
+                "maximum_rate":selected["maximum_rate"],"maximum_usd":str(APPROVED_BUDGET),"sku_scope":list(APPROVED_SKUS),
                 "lease_seconds":LEASE_SECONDS,"disk_gb":DISK_GB,"deadline":deadline.isoformat(),
                 "source_sha256":sha256(source).hexdigest(),"setup_payload_sha256":sha256(payload).hexdigest()}
         box.consume_allocation(plan,intent)
@@ -253,7 +255,7 @@ def watchdog(x,identity,box,root,mode):
                 time.sleep(5);continue
             if rows:
                 intent=box.allocation_intent(plan)
-                scope=validate_intent(intent,identity,plan)
+                scope=validate_intent(intent,identity,plan,x["hardware_policy"])
                 if len(rows)!=1 or not identity.qualified(rows[0],**scope):
                     raise PermissionError("unexpected exact qualification allocation")
             try:
