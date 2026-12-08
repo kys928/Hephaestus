@@ -689,6 +689,15 @@ def serve(gateway):
                 return
             if self.path == "/health":
                 self.reply(200, {"status": "ready"})
+            elif self.path=="/sequential-evidence" and os.environ.get("ANVIL_CTDE_QUALIFICATION")=="sequential-runtime-v1":
+                path=gateway.root/"sequential-work"/"compact-evidence.json"
+                try:
+                    if path.is_symlink():raise ValueError("invalid evidence path")
+                    with path.open("rb") as stream:raw=stream.read(MAX_CAPSULE+1)
+                    if len(raw)>MAX_CAPSULE:raise ValueError("evidence too large")
+                    self.reply(200,json.loads(raw))
+                except FileNotFoundError:self.reply(404,{"status":"not_ready"})
+                except (OSError,ValueError):self.reply(400,{"status":"invalid_evidence"})
             elif os.environ.get("ANVIL_TELEMETRY_PATH") and re.fullmatch(r"/telemetry/[0-9]{1,9}",self.path):
                 try:self.reply(200,telemetry_batch(gateway.root/"telemetry.jsonl",int(self.path.rsplit("/",1)[1])))
                 except (OSError,ValueError):self.reply(400,{"status":"invalid_telemetry_cursor"})
