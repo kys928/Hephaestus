@@ -1,0 +1,19 @@
+name: Native transfer offline regression tests
+on:
+  push:
+    branches: [ops/exp006-native-run-20261208]
+    paths: ['.github/workflows/native-transfer-offline-tests.yml']
+permissions: {contents: read}
+jobs:
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q requests==2.32.3 boto3==1.35.99
+      - name: Execute offline fixtures (no provider credentials or allocation)
+        run: |
+          python -m py_compile ops/bounded_native_diagnostic.py ops/test_bounded_native_transfer.py
+          python ops/test_bounded_native_transfer.py
