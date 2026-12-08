@@ -1,5 +1,15 @@
 # Startup failure 2026-12-08 — bounded repair
 
+**Incident status: CLOSED — engineering startup qualification passed on 2026-12-08.**
+
+## Closure and scope
+
+Operator accepted closure after successful actual Blackwell GPU model-load qualification. The original prolonged setup stall was not reproduced after repair. Closure is based on [CPU startup PASS 48175057860](https://github.com/kys928/Hephaestus/actions/runs/48175057860), [GPU startup PASS 48179141330](https://github.com/kys928/Hephaestus/actions/runs/48179141330), and [independent terminal readback PASS 48180024505](https://github.com/kys928/Hephaestus/actions/runs/48180024505). [Frozen GPU evidence](../evidence/anvil-ctde-blackwell-startup-20261208/README.md) records 190.074897 seconds total startup (300-second limit), 5.796228 seconds baked setup, CUDA/BF16 execution, verified Global Volume model staging and certified Diagnosis load (3,849,090,048 parameters), host RAM and scratch admission, and verified cleanup of pod `d7bltlnxvddk17`. All 49 targeted regression tests passed. The intermediate failed GPU probe and its telemetry-label repair remain documented in [the separate diagnostic record](anvil-ctde-gpu-startup-20261208.md). The exact historical cause of the original stall is not proven; the bounded replacement path is verified.
+
+Paid startup triggers are retired and one-shot intents consumed. No additional allocation or expenditure is authorized by closure. Last authenticated balance USD 0.2167135186 at 22:47:12 UTC; existing account spend USD 0.09/h, autopay false. Remaining work: full five-role training, persistent checkpoint export/restore, scientific evaluation, fresh funding, storage approval, exact-source admission, and reviewed workflow allowlist reconciliation. These remain OPEN and are not part of this incident closure. No production promotion or training success is claimed.
+
+The following historical incident and repair notes are preserved as originally recorded; pending statements describe their original observation time, not the current status.
+
 ## Observed failure
 
 [Controller 48140732841](https://github.com/kys928/Hephaestus/actions/runs/48140732841) allocated Pod `933ztk9tqrbdsh` in EU-RO-1 at 19:20:23 UTC; gateway health became ready at 19:20:43. Controller timed out in gateway_setup at 20:58:46. No worker setup admission, optimizer step, model checkpoint or scientific result. 5,889 retained events (5,888 hardware samples and one gateway_ready event), 979 chunks, 1,225,401 bytes; zero retention errors, three poll errors, final drain incomplete. Maximum sampled GPU utilization 1%, VRAM 563 MiB. Disk use barely changed. Evidence supports setup not having started; exact transport cause is unconfirmed. Ambiguous POST /result polling continued until the whole mission deadline. [Independent watchdog 48140732532](https://github.com/kys928/Hephaestus/actions/runs/48140732532) verified cleanup; controller also confirmed it. Approximate compute/scratch expenditure USD 4.55 at quoted rate, not invoice. The prior approved allocation was consumed; paid triggers and launch config retired.
