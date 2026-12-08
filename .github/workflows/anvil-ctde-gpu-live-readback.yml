@@ -1,4 +1,4 @@
-name: Anvil public runtime registry readback
+name: Anvil RunPod pull feasibility (read only)
 on:
   push:
     branches: [feature/anvil-integration]
@@ -13,45 +13,29 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify anonymous exact digest using both registry API and Docker client
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]'
+      - name: Read current funds and compatible CPU catalog; no allocation
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
         run: |
-          set -euo pipefail
-          export DOCKER_CONFIG="$RUNNER_TEMP/anonymous-docker"
-          mkdir -p "$DOCKER_CONFIG"
-          image="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:4139cb94be35babbc132668338c2f2c37a4e72087fe5e2cfb263e79c9dea4029"
-          export IMAGE="$image"
           PYTHONPATH=src:scripts python - <<'PY'
-          import os,json
-          from urllib.error import HTTPError
-          from anvil_ctde_registry import verify_public_image
-          try:
-              print("CTDE_PUBLIC_RUNTIME_VERIFIED="+json.dumps(verify_public_image(os.environ["IMAGE"]),sort_keys=True),flush=True)
-          except HTTPError as exc:
-              print("CTDE_REGISTRY_HTTP_ERROR="+json.dumps({"status":exc.code,"endpoint": "token" if "/token?" in exc.url else "manifest"},sort_keys=True),flush=True)
-          PY
-          docker manifest inspect "$image" > "$RUNNER_TEMP/manifest.json"
-          python - <<'PY'
-          import os,json
+          import json,os
+          from tempfile import TemporaryDirectory
           from pathlib import Path
-          row=json.loads((Path(os.environ["RUNNER_TEMP"])/"manifest.json").read_bytes())
-          print("CTDE_ANONYMOUS_DOCKER_MANIFEST="+json.dumps({"schema":row.get("schemaVersion"),"media_type":row.get("mediaType"),"manifests":row.get("manifests"),"layers":len(row.get("layers",[]))},sort_keys=True),flush=True)
-          from urllib.request import Request,urlopen
-          from urllib.parse import urlencode
-          from hashlib import sha256
-          repository="kys928/hephaestus-anvil-runtime"
-          expected=os.environ["IMAGE"].rsplit("@",1)[1]
-          query=urlencode({"service":"ghcr.io","scope":"repository:"+repository+":pull"})
-          with urlopen("https://ghcr.io/token?"+query,timeout=10) as stream:token=json.load(stream)["token"]
-          accept=", ".join(["application/vnd.oci.image.index.v1+json","application/vnd.docker.distribution.manifest.list.v2+json","application/vnd.oci.image.manifest.v1+json","application/vnd.docker.distribution.manifest.v2+json"])
-          def manifest(ref):
-              req=Request("https://ghcr.io/v2/"+repository+"/manifests/"+ref,headers={"Authorization":"Bearer "+token,"Accept":accept})
-              with urlopen(req,timeout=15) as stream:raw=stream.read(1048577)
-              assert len(raw)<=1048576 and "sha256:"+sha256(raw).hexdigest()==ref
-              return json.loads(raw)
-          doc=manifest(expected)
-          children=[r for r in doc.get("manifests",[]) if r.get("platform",{}).get("os")=="linux" and r.get("platform",{}).get("architecture")=="amd64"]
-          assert len(children)==1
-          child=manifest(children[0]["digest"])
-          assert child.get("layers") and child.get("config")
-          print("CTDE_REGISTRY_INDEX_VERIFIED="+json.dumps({"index":expected,"amd64":children[0]["digest"],"layers":len(child["layers"]),"anonymous":True}),flush=True)
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          import anvil_ctde_sequential_control as s
+          q=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+          a=q.account()
+          print("CTDE_FUNDING="+json.dumps({"balance_usd":str(a.credit_balance_usd),"existing_hourly_usd":str(a.already_spending_usd_per_hour),"autopay":a.autopay_enabled},sort_keys=True),flush=True)
+          with TemporaryDirectory() as tmp:
+              p=s.provider_for("EU-CZ-1",Path(tmp))
+              s.no_previous_pod(p)
+              status,catalog=p._request("GET","catalog/cpus?include=AVAILABILITY&product=POD")
+              assert status==200
+              rows=catalog.get("cpus",[]) if isinstance(catalog,dict) else catalog
+              print("CTDE_CPU_CATALOG="+json.dumps([{"id":r.get("id"),"price":r.get("price"),"availability":r.get("availability"),"datacenters":r.get("dataCenters"),"vcpus":r.get("vcpus"),"memory":r.get("memory")} for r in rows],sort_keys=True),flush=True)
+          print("CTDE_PULL_PREFLIGHT="+json.dumps({"allocation":False,"previous_pods_absent":True,"fresh_paid_scope_required":True}),flush=True)
           PY
