@@ -10,13 +10,13 @@ D=decimal.Decimal
 CAP=D("2.99")
 MAX_CPU_RATE=D("0.60")
 MAX_GPU_RATE=D("2.90")
-WATCHDOG_SECONDS=46*60
-CONTROLLER_SECONDS=41*60
+WATCHDOG_SECONDS=44*60
+CONTROLLER_SECONDS=39*60
 CPU_SECONDS=8*60
 RESERVE=D("0.60")
-# Previous CPU-only failed attempt: observed compute estimate $0.001783;
-# conservatively reserve $0.05 pending actual billing.
-PRIOR_ATTEMPT_ALLOWANCE=D("0.05")
+# Two allocated failed attempts: observed aggregate compute estimate about $0.038;
+# conservatively reserve $0.10 pending actual billing.
+PRIOR_ATTEMPT_ALLOWANCE=D("0.10")
 assert MAX_GPU_RATE*D(WATCHDOG_SECONDS)/D(3600)+MAX_CPU_RATE*D(CPU_SECONDS)/D(3600)+RESERVE+PRIOR_ATTEMPT_ALLOWANCE < CAP
 tag=os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
 prefix="native-diagnostic-"+tag
@@ -38,8 +38,15 @@ def require(cond,reason):
 def usd(x):
     require(not isinstance(x,bool) and x is not None,"unknown_price")
     v=D(str(x));require(v.is_finite() and v>=0,"invalid_price");return v
+class RateLimited(RuntimeError):
+    def __init__(self,delay):
+        super().__init__("provider_http_429");self.delay=delay
 def call(method,path,body=None,timeout=20):
     r=s.request(method,api+path,json=body,timeout=(8,timeout),allow_redirects=False)
+    if r.status_code==429:
+        try:delay=max(10,min(60,int(r.headers.get("Retry-After","15"))))
+        except (ValueError,TypeError):delay=15
+        raise RateLimited(delay)
     if not 200<=r.status_code<300:raise RuntimeError("provider_http_"+str(r.status_code))
     return r.json() if r.content else None
 def all_items(path,key):
@@ -78,16 +85,18 @@ def watchdog():
     return 0 if ok else 1
 def exec_in(pid,command,deadline,phase="exec"):
     require(time.monotonic()<deadline,"controller_deadline")
-    until=min(deadline,time.monotonic()+45)
+    until=min(deadline-35,time.monotonic()+90)
     while True:
         try:
             r=call("POST","pods/"+pid+"/exec",{"command":command,"timeoutSeconds":25},timeout=35)
             break
         except RuntimeError as e:
-            if str(e) not in ("provider_http_409","provider_http_503") or time.monotonic()>=until:
+            delay=e.delay if isinstance(e,RateLimited) else 5
+            if str(e) not in ("provider_http_409","provider_http_503","provider_http_429") or time.monotonic()+delay>=until:
                 emit(exec_failure_phase=phase,argument_count=len(command),max_argument_bytes=max(len(x.encode()) for x in command),http_status=str(e))
                 raise
-            time.sleep(3)
+            if isinstance(e,RateLimited):emit(rate_limit_backoff_seconds=delay,phase=phase)
+            time.sleep(delay)
     require(not r.get("timedOut") and not r.get("truncated") and r.get("exitCode")==0,"worker_exec_failed")
     return r["stdout"].strip()
 def read_private_payload():
@@ -99,16 +108,55 @@ def read_private_payload():
     require(obj["ContentLength"]==payload_size,"payload_size_mismatch")
     with obj["Body"] as f:raw=f.read(payload_size+1)
     require(len(raw)==payload_size and hashlib.sha256(raw).hexdigest()==payload_sha,"payload_digest_mismatch")
-    return raw
-def transfer(pid,raw,path,deadline):
-    # No private bytes in logs. Each chunk has an exclusive filename; no retry
-    # after ambiguous execution. Assemble only after all chunks succeed.
-    chunks=[raw[i:i+1200] for i in range(0,len(raw),1200)]
-    for i,c in enumerate(chunks):
-        cmd=["python","-c","import sys,base64,pathlib; p=pathlib.Path(sys.argv[1]); f=p.open('xb'); f.write(base64.b64decode(sys.argv[2],validate=True)); f.close(); print('ok')",path+".part"+str(i),base64.b64encode(c).decode()]
-        require(exec_in(pid,cmd,deadline,phase="transfer_chunk")=="ok","payload_chunk_failed")
-    cmd=["python","-c","import sys,pathlib,hashlib; p=pathlib.Path(sys.argv[1]); f=p.open('xb'); [f.write(pathlib.Path(str(p)+'.part'+str(i)).read_bytes()) for i in range(int(sys.argv[2]))]; f.close(); print(hashlib.sha256(p.read_bytes()).hexdigest())",path,str(len(chunks))]
-    require(exec_in(pid,cmd,deadline,phase="transfer_assemble")==hashlib.sha256(raw).hexdigest(),"worker_payload_digest_mismatch")
+    return raw,client
+def stage_private_payload(pid,client,stage,deadline):
+    # Scoped GET only, existing approved provider endpoint; URL is sent solely
+    # to the isolated CPU worker, never printed, persisted, or committed.
+    url=client.generate_presigned_url("get_object",Params={"Bucket":os.environ["RUNPOD_NETWORK_VOLUME_ID"],"Key":payload_key},ExpiresIn=120)
+    u=urlsplit(url)
+    origin=urlsplit(os.environ["RUNPOD_S3_ENDPOINT_URL"])
+    require(u.scheme=="https" and u.netloc==origin.netloc and len(url.encode())<=1900,"invalid_scoped_download")
+    loader="""import hashlib,pathlib,sys,urllib.request,urllib.parse
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*a,**kw): return None
+try:
+    stage=pathlib.Path(sys.argv[1])
+    stage.mkdir(mode=0o700,exist_ok=False)
+    req=urllib.request.Request(sys.argv[2],headers={'Accept-Encoding':'identity'})
+    with urllib.request.build_opener(NoRedirect()).open(req,timeout=15) as f:
+        assert f.status==200
+        data=f.read(int(sys.argv[3])+1)
+    assert len(data)==int(sys.argv[3]) and hashlib.sha256(data).hexdigest()==sys.argv[4]
+    p=stage/'payload.tar.gz'
+    with p.open('xb') as f:f.write(data)
+    assert hashlib.sha256(p.read_bytes()).hexdigest()==sys.argv[4]
+    print('staged')
+except Exception as e:
+    print('stage_failure='+type(e).__name__)
+    sys.exit(1)
+"""
+    require(exec_in(pid,["python","-c",loader,stage,url,str(payload_size),payload_sha],deadline,phase="stage_scoped_payload")=="staged","payload_stage_failed")
+    emit(global_private_payload_verified=True)
+def stage_worker(pid,stage,worker,deadline):
+    digest=hashlib.sha256(worker.encode()).hexdigest()
+    chunks=[worker[i:i+1800] for i in range(0,len(worker),1800)]
+    writer="import pathlib,sys,hashlib; p=pathlib.Path(sys.argv[1]); f=p.open('xb'); f.write(''.join(sys.argv[2:]).encode()); f.close(); print(hashlib.sha256(p.read_bytes()).hexdigest())"
+    actual=exec_in(pid,["python","-c",writer,stage+"/worker.sh",*chunks],deadline,phase="stage_worker_script")
+    require(actual==digest,"worker_stage_digest_mismatch")
+    emit(global_worker_script_verified=True)
+    return digest
+def materialize_worker(pid,stage,worker_sha,deadline):
+    # Copy only the two exact staged files. GPU must independently verify them.
+    code="""import hashlib,pathlib,sys
+s=pathlib.Path(sys.argv[1])
+for name,target,digest in [('payload.tar.gz','/tmp/native-payload.tar.gz',sys.argv[2]),('worker.sh','/tmp/native-worker.sh',sys.argv[3])]:
+    b=(s/name).read_bytes()
+    assert hashlib.sha256(b).hexdigest()==digest
+    with open(target,'xb') as f:f.write(b)
+    assert hashlib.sha256(pathlib.Path(target).read_bytes()).hexdigest()==digest
+print('verified')"""
+    require(exec_in(pid,["python","-c",code,stage,payload_sha,worker_sha],deadline,phase="materialize_staged_worker")=="verified","staged_worker_verification_failed")
+    emit(gpu_staged_payload_and_script_verified=True)
 def check_mount(pid,deadline):
     cmd=["python","-c","import pathlib,sys; assert any(l.split()[4]==sys.argv[1] for l in pathlib.Path('/proc/self/mountinfo').read_text().splitlines()); print('mounted')",mount]
     require(exec_in(pid,cmd,deadline,phase="mount_check")=="mounted","mount_not_present")
@@ -143,8 +191,9 @@ def controller():
         require(os.environ["GITHUB_RUN_ATTEMPT"]=="1","rerun_forbidden")
         from verified_artifact_admission import self_test
         self_test()
-        raw=read_private_payload()
+        raw,storage=read_private_payload()
         emit(private_payload_verified=True,bytes=len(raw))
+        del raw
         vols=all_items("global-volumes","globalVolumes")
         require(len(vols)==1,"global_volume_not_unique")
         volume_id=vols[0]["id"]
@@ -175,48 +224,6 @@ def controller():
         cpu_rate,_,cpu=min(options)
         emit(cpu_quote=float(cpu_rate),owner_cap=float(CAP),watchdog_seconds=WATCHDOG_SECONDS)
         common={"cloud":"SECURE","mounts":{"global":[{"volumeId":volume_id,"path":mount}]},"entrypoint":[],"cmd":["bash","-lc","sleep 3000"]}
-        cpu_deadline=min(deadline,time.monotonic()+CPU_SECONDS-60)
-        attempted=True
-        pid=ready(dict(common,name=prefix+"-cpu",cpu={"id":cpu,"vcpuCount":8},image="python:3.11-slim",disk=60),volume_id,"CPU",MAX_CPU_RATE,cpu_deadline)
-        # Reuse the exact CPU installation method demonstrated in the successful
-        # cache admission probe (47539137728), not the private binary transfer.
-        source=Path("ops/verified_artifact_cache_worker.py").read_text()
-        chunks=[source[i:i+2000] for i in range(0,len(source),2000)]
-        writer="import pathlib,sys,hashlib; p=pathlib.Path('/tmp/cache-worker.py'); p.write_text(''.join(sys.argv[1:])); print(hashlib.sha256(p.read_bytes()).hexdigest())"
-        actual=exec_in(pid,["python","-c",writer,*chunks],cpu_deadline,phase="install_cache_worker")
-        require(actual==hashlib.sha256(source.encode()).hexdigest(),"worker_identity_mismatch")
-        emit(cache_worker_installed=True)
-        start_process(pid,["timeout","--kill-after=10s",str(max(10,int(cpu_deadline-time.monotonic()-10)))+"s","python","-u","/tmp/cache-worker.py","--verify",publication,manifest],cpu_deadline)
-        prior=None
-        while time.monotonic()<cpu_deadline:
-            p=json.loads(exec_in(pid,["python","-c","from pathlib import Path; p=Path('/tmp/verified-artifact-cache-status.json'); print(p.read_text() if p.exists() else '{}')"],cpu_deadline))
-            safe={k:p[k] for k in ("state","phase","artifact","bytes_done","bytes_total","failure_type") if k in p}
-            if safe!=prior:emit(cache_progress=safe);prior=safe
-            require(p.get("state")!="failed","cache_verify_failed")
-            if p.get("state")=="verified":
-                require(p.get("phase")=="fresh_verify" and p.get("manifest_sha256")==manifest and p.get("artifact_count")==3,"cache_identity_mismatch")
-                break
-            time.sleep(5)
-        else:raise RuntimeError("cpu_cache_deadline")
-        verified_at=time.monotonic()
-        require(cleanup(prefix+"-cpu"),"cpu_cleanup_unverified")
-        emit(fresh_cache_verified=True,cpu_absent=True)
-        require(time.monotonic()-verified_at<=300,"stale_cache_receipt")
-        require(any(j["name"]=="validate (watchdog)" and j["status"]=="in_progress" for j in jobs()),"watchdog_not_ready")
-        g=call("GET","catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1")
-        preference=["NVIDIA RTX PRO 6000 Blackwell Server Edition","NVIDIA A100 80GB PCIe","NVIDIA A100-SXM4-80GB","NVIDIA H100 PCIe"]
-        opts=[]
-        for x in g["gpus"]:
-            if x.get("id") not in preference or x.get("secure") is not True or x.get("memory",0)<80 or x.get("availability") not in ("LOW","MEDIUM","HIGH"):continue
-            p=usd(x["price"]["secure"])
-            if 0<p<=D("2.69"):opts.append((preference.index(x["id"]),p,x["id"]))
-        require(bool(opts),"no_bounded_gpu")
-        _,gpu_rate,gpu=min(opts)
-        require(deadline-time.monotonic()>=22*60,"insufficient_gpu_time")
-        emit(gpu_quote=float(gpu_rate),gpu_type=gpu,allocation_authorized_scope="synthetic_only")
-        pid=ready(dict(common,name=prefix+"-gpu",gpu={"id":gpu,"count":1,"minCudaVersion":"12.8","minRamPerGpu":32,"minVcpuCountPerGpu":4},image="runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",disk=60),volume_id,"GPU",MAX_GPU_RATE,deadline)
-        transfer(pid,raw,"/tmp/native-payload.tar.gz",deadline)
-        del raw
         worker=r'''set -Eeuo pipefail
 umask 077
 export PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
@@ -270,7 +277,51 @@ cd Development
 ln -s "$out/result.json" /tmp/native-result.json
 "$PY" -u -m duplex.exp006007 --source "$scratch/source" --scratch "$scratch/work" --receipt "$out/result.json" --cache-dir "$scratch/cache"
 '''
-        transfer(pid,worker.encode(),"/tmp/native-worker.sh",deadline)
+        stage=mount+"/validation/"+prefix+"-stage"
+        cpu_deadline=min(deadline,time.monotonic()+CPU_SECONDS-60)
+        attempted=True
+        pid=ready(dict(common,name=prefix+"-cpu",cpu={"id":cpu,"vcpuCount":8},image="python:3.11-slim",disk=60),volume_id,"CPU",MAX_CPU_RATE,cpu_deadline)
+        # Reuse the exact CPU installation method demonstrated in the successful
+        # cache admission probe (47539137728), not the private binary transfer.
+        source=Path("ops/verified_artifact_cache_worker.py").read_text()
+        chunks=[source[i:i+2000] for i in range(0,len(source),2000)]
+        writer="import pathlib,sys,hashlib; p=pathlib.Path('/tmp/cache-worker.py'); p.write_text(''.join(sys.argv[1:])); print(hashlib.sha256(p.read_bytes()).hexdigest())"
+        actual=exec_in(pid,["python","-c",writer,*chunks],cpu_deadline,phase="install_cache_worker")
+        require(actual==hashlib.sha256(source.encode()).hexdigest(),"worker_identity_mismatch")
+        emit(cache_worker_installed=True)
+        stage_private_payload(pid,storage,stage,cpu_deadline)
+        worker_sha=stage_worker(pid,stage,worker,cpu_deadline)
+        start_process(pid,["timeout","--kill-after=10s",str(max(10,int(cpu_deadline-time.monotonic()-10)))+"s","python","-u","/tmp/cache-worker.py","--verify",publication,manifest],cpu_deadline)
+        prior=None
+        while time.monotonic()<cpu_deadline:
+            p=json.loads(exec_in(pid,["python","-c","from pathlib import Path; p=Path('/tmp/verified-artifact-cache-status.json'); print(p.read_text() if p.exists() else '{}')"],cpu_deadline))
+            safe={k:p[k] for k in ("state","phase","artifact","bytes_done","bytes_total","failure_type") if k in p}
+            if safe!=prior:emit(cache_progress=safe);prior=safe
+            require(p.get("state")!="failed","cache_verify_failed")
+            if p.get("state")=="verified":
+                require(p.get("phase")=="fresh_verify" and p.get("manifest_sha256")==manifest and p.get("artifact_count")==3,"cache_identity_mismatch")
+                break
+            time.sleep(10)
+        else:raise RuntimeError("cpu_cache_deadline")
+        verified_at=time.monotonic()
+        require(cleanup(prefix+"-cpu"),"cpu_cleanup_unverified")
+        emit(fresh_cache_verified=True,cpu_absent=True)
+        require(time.monotonic()-verified_at<=300,"stale_cache_receipt")
+        require(any(j["name"]=="validate (watchdog)" and j["status"]=="in_progress" for j in jobs()),"watchdog_not_ready")
+        g=call("GET","catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1")
+        preference=["NVIDIA RTX PRO 6000 Blackwell Server Edition","NVIDIA A100 80GB PCIe","NVIDIA A100-SXM4-80GB","NVIDIA H100 PCIe"]
+        opts=[]
+        for x in g["gpus"]:
+            if x.get("id") not in preference or x.get("secure") is not True or x.get("memory",0)<80 or x.get("availability") not in ("LOW","MEDIUM","HIGH"):continue
+            p=usd(x["price"]["secure"])
+            if 0<p<=D("2.69"):opts.append((preference.index(x["id"]),p,x["id"]))
+        require(bool(opts),"no_bounded_gpu")
+        _,gpu_rate,gpu=min(opts)
+        require(deadline-time.monotonic()>=22*60,"insufficient_gpu_time")
+        emit(gpu_quote=float(gpu_rate),gpu_type=gpu,allocation_authorized_scope="synthetic_only")
+        pid=ready(dict(common,name=prefix+"-gpu",gpu={"id":gpu,"count":1,"minCudaVersion":"12.8","minRamPerGpu":32,"minVcpuCountPerGpu":4},image="runpod/pytorch:1.0.2-cu1281-torch280-ubuntu2404",disk=60),volume_id,"GPU",MAX_GPU_RATE,deadline)
+
+        materialize_worker(pid,stage,worker_sha,deadline)
         # Unique immutable destination, only evidence retained; no private data in Git.
         dest=mount+"/validation/"+prefix
         seconds=int(deadline-time.monotonic()-90)
@@ -298,7 +349,7 @@ print(json.dumps(v))"""
                 emit(private_archive_verified=True,archive_sha256=digest)
                 success=(f["exit_code"]==0 and p["worker_status"]=="passed" and p["checkpoint_loaded"] and p["parity_pass"] is True and p["causal_pass"] is True and p["decode_recorded"] and p["optimizer_updates"]==0)
                 break
-            time.sleep(8)
+            time.sleep(15)
         else:raise RuntimeError("native_worker_deadline")
     except Exception as e:
         emit(controller_failure_type=type(e).__name__)
