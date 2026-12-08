@@ -1,4 +1,5 @@
-name: Anvil hardware discovery catalog audit
+name: Anvil capability allocation final regression
+# Recheck EUR region identity and expensive live candidates.
 on:
   push:
     branches: [feature/anvil-integration]
