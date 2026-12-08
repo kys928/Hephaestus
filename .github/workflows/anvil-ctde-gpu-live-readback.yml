@@ -1,4 +1,4 @@
-name: Anvil capability-based GPU allocation read-only qualification
+name: Anvil hardware discovery catalog audit
 on:
   push:
     branches: [feature/anvil-integration]
@@ -42,6 +42,12 @@ jobs:
               g.no_previous_pod(g.provider_for("EU-CZ-1",Path(tmp)))
           p=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
           policy=hardware_policy()
+          from urllib.parse import quote
+          raw=p._request("https://api.runpod.io/v2/catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=2","GET",None)
+          print("CTDE_ALL_PAIR_CATALOG="+json.dumps([{"id":r.get("id"),"memory":r.get("memory"),"secure":r.get("secure"),"price":r.get("price",{}).get("secure"),"availability":r.get("availability")} for r in raw["gpus"] if r.get("secure") is True and type(r.get("memory")) is int and r["memory"]>=48],sort_keys=True),flush=True)
+          for sku in policy["allowed_skus"]:
+              data=p._request("https://api.runpod.io/v2/catalog/gpus/"+quote(sku,safe="")+"?include=AVAILABILITY&product=POD&cloud=SECURE&count=2","GET",None)
+              print("CTDE_EXACT_PAIR_RESPONSE="+json.dumps({"requested_sku":sku,"id":data.get("id"),"availability":data.get("availability"),"dataCenters":data.get("dataCenters"),"memory":data.get("memory"),"secure":data.get("secure")},sort_keys=True),flush=True)
           d=discover(p,policy=policy)
           print("CTDE_HARDWARE_INVENTORY="+json.dumps(d,sort_keys=True),flush=True)
           if d["eligible"]:
