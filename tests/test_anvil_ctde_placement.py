@@ -84,3 +84,15 @@ def test_selected_alternative_pod_identity_remains_exact():
     assert not identity.qualified(dict(pod,gpu={"id":"NVIDIA L40S","count":GPU_COUNT}),**args)
     assert not identity.qualified(dict(pod,gpu={"id":sku,"count":1}),**args)
     assert not identity.qualified(dict(pod,costPerHr=1.21),**args)
+
+
+def test_catalog_eur_region_and_expensive_available_pair():
+    p=Pricing()
+    p.rows["NVIDIA A100-SXM4-80GB"]=("LOW","EUR-IS-1",2.19,80)
+    result=discover(p,policy=hardware_policy())
+    observed=next(r for r in result["inventory"] if r["sku"]=="NVIDIA A100-SXM4-80GB")
+    assert observed["status"]=="observed"
+    assert observed["placements"]==[{"region":"EUR-IS-1","stock":"LOW",
+        "sku":"NVIDIA A100-SXM4-80GB","maximum_rate":"4.40",
+        "vram_per_gpu_gb":80,"eligible":False}]
+    assert all(r["sku"]!="NVIDIA A100-SXM4-80GB" for r in result["eligible"])
