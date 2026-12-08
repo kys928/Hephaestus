@@ -1,66 +1,113 @@
-name: Duplex issue7 exact-key S3 evidence recovery (read only)
+name: Duplex issue7 bounded S3 inventory (read only)
 on:
   push:
     branches: [ops/duplex-issue7-s3-readonly-20261208]
     paths: ['.github/workflows/duplex-issue7-s3-readonly.yml']
 permissions: {contents: read}
+concurrency:
+  group: duplex-issue7-s3-readonly
+  cancel-in-progress: false
 jobs:
-  recover:
+  inspect:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      AWS_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
-      AWS_EC2_METADATA_DISABLED: 'true'
-      AWS_MAX_ATTEMPTS: '1'
-      AWS_PAGER: ''
+    timeout-minutes: 8
     steps:
-      - name: Read exact archive keys using the existing regional S3 gateway
+      - name: Inspect configured RunPod S3 storage and known Global Volume
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+          CONFIG_ENDPOINT: ${{ secrets.RUNPOD_S3_ENDPOINT_URL || vars.RUNPOD_S3_ENDPOINT_URL }}
+          CONFIG_REGION: ${{ secrets.RUNPOD_DATACENTER_ID || vars.RUNPOD_DATACENTER_ID }}
+          CONFIG_VOLUME: ${{ secrets.RUNPOD_NETWORK_VOLUME_ID || vars.RUNPOD_NETWORK_VOLUME_ID }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+          AWS_MAX_ATTEMPTS: '1'
+          AWS_PAGER: ''
         shell: bash
         run: |
           python3 - <<'PY'
-          import hashlib,json,os,pathlib,re,subprocess
+          import json,os,re,subprocess,time,urllib.parse
+          def emit(**kw):
+              print(json.dumps(kw,sort_keys=True),flush=True)
+          def safe_endpoint(value):
+              try:
+                  u=urllib.parse.urlsplit(value)
+                  return (u.scheme=="https" and bool(re.fullmatch(r"s3api(?:-[a-z0-9-]+)?[.]runpod[.]io",u.hostname or "")) and u.netloc==u.hostname and u.path in ("","/") and not u.query and not u.fragment)
+              except ValueError:
+                  return False
           if not os.environ.get("AWS_ACCESS_KEY_ID") or not os.environ.get("AWS_SECRET_ACCESS_KEY"):
               raise SystemExit("S3_CREDENTIALS_PRESENT=false")
-          print("S3_CREDENTIALS_PRESENT=true",flush=True)
-          prefix="validation/duplex-issue7/run-20261206T140207Z-jCWYZb/"
-          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"issue7-recovered"
-          root.mkdir()
-          cmd=["aws","--region","EU-CZ-1","--endpoint-url","https://s3api-eu-cz-1.runpod.io/","--cli-connect-timeout","10","--cli-read-timeout","20","s3api"]
-          def call(op,bucket,key,*extra):
-              p=subprocess.run(cmd+[op,"--bucket",bucket,"--key",key,*extra],capture_output=True,text=True,timeout=35)
+          ep=os.environ.get("CONFIG_ENDPOINT","").strip()
+          reg=os.environ.get("CONFIG_REGION","").strip()
+          vol=os.environ.get("CONFIG_VOLUME","").strip()
+          regional=("https://s3api-eu-cz-1.runpod.io/","EU-CZ-1")
+          global_id="cmw51pjsk000007l9a0mv1jga"
+          backup_id="cviwpryzao"
+          configured=bool(safe_endpoint(ep) and re.fullmatch(r"[A-Za-z0-9-]{2,40}",reg) and re.fullmatch(r"[a-z0-9-]{3,80}",vol))
+          emit(credentials_present=True,configured_storage_available=configured,configured_volume_is_known_global=(vol==global_id),mode="LIST_ONLY",pod_allocations=0)
+          targets=[]
+          if configured:
+              targets.extend([("configured_storage",ep,reg,vol),("global_via_configured_gateway",ep,reg,global_id)])
+          targets.extend([("regional_backup",*regional,backup_id),("global_via_regional_gateway",*regional,global_id)])
+          seen=set()
+          deadline=time.monotonic()+360
+          run_id="run-20261206T140207Z-jCWYZb"
+          prefix="validation/duplex-issue7/"+run_id+"/"
+          def call(ep,reg,vol,prefix="",cursor=None):
+              cmd=["aws","--region",reg,"--endpoint-url",ep,"--cli-connect-timeout","8","--cli-read-timeout","15","--output","json","s3api","list-objects-v2","--bucket",vol,"--prefix",prefix,"--max-keys","1000","--no-paginate"]
+              if cursor: cmd.extend(["--continuation-token",cursor])
+              try:
+                  p=subprocess.run(cmd,capture_output=True,text=True,timeout=25)
+              except subprocess.TimeoutExpired:
+                  return None,"TIMEOUT"
               if p.returncode:
                   m=re.search(r"An error occurred \(([A-Za-z0-9_-]+)\)",p.stderr)
                   return None,m.group(1) if m else "CLI_FAILURE"
-              return json.loads(p.stdout),None
-          for label,bucket in [("regional_backup","cviwpryzao"),("global_id_via_regional_gateway","cmw51pjsk000007l9a0mv1jga")]:
-              print("PROBE="+label,flush=True)
-              heads={}
-              for f in ("SHA256SUMS","evidence.tar.gz"):
-                  data,err=call("head-object",bucket,prefix+f)
-                  print(json.dumps({"location":label,"file":f,"head":err or "OK","bytes":data.get("ContentLength") if data else None}),flush=True)
-                  if data: heads[f]=data
-              if len(heads)!=2: continue
-              if not (0 < heads["SHA256SUMS"]["ContentLength"] <= 4096 and 0 < heads["evidence.tar.gz"]["ContentLength"] <= 32*1024*1024):
-                  print("SIZE_GUARD_BLOCKED",flush=True);continue
-              for f in ("SHA256SUMS","evidence.tar.gz"):
-                  data,err=call("get-object",bucket,prefix+f,str(root/f))
-                  if err: raise SystemExit("GET_FAILED="+err)
-                  if (root/f).stat().st_size!=heads[f]["ContentLength"]: raise SystemExit("SIZE_MISMATCH")
-              side=(root/"SHA256SUMS").read_text()
-              m=re.fullmatch(r"([0-9a-f]{64})[ \t]+\*?evidence\.tar\.gz\s*",side)
-              if not m: raise SystemExit("SIDECAR_INVALID")
-              with (root/"evidence.tar.gz").open("rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
-              if digest!=m.group(1): raise SystemExit("ARCHIVE_HASH_MISMATCH")
-              print(json.dumps({"recovered":True,"location":label,"sha256":digest,"bytes":heads["evidence.tar.gz"]["ContentLength"]}),flush=True)
-              break
-          else:
-              print("RECOVERED=false; no supported exact-key S3 access to both objects",flush=True)
+              try:
+                  return json.loads(p.stdout),None
+              except (ValueError,TypeError):
+                  return None,"INVALID_RESPONSE"
+          for label,ep,reg,vol in targets:
+              ident=(ep.rstrip("/"),reg.lower(),vol)
+              if ident in seen:
+                  emit(location=label,status="DUPLICATE_CONFIGURATION_SKIPPED")
+                  continue
+              seen.add(ident)
+              if time.monotonic()>deadline:
+                  emit(location=label,status="TIME_LIMIT")
+                  continue
+              d,err=call(ep,reg,vol,prefix)
+              if err:
+                  emit(location=label,exact_prefix_status=err)
+              else:
+                  emit(location=label,exact_prefix_status="OK",exact_prefix_objects=len(d.get("Contents",[])))
+              pages=objects=bytes_total=run_matches=archive_matches=checksum_matches=issue7_matches=0
+              cursor=None
+              complete=False
+              status="OK"
+              while pages<60 and time.monotonic()<deadline:
+                  d,err=call(ep,reg,vol,cursor=cursor)
+                  if err:
+                      status=err
+                      break
+                  pages+=1
+                  for item in d.get("Contents",[]):
+                      key=item.get("Key","")
+                      objects+=1
+                      bytes_total+=int(item.get("Size",0))
+                      if "duplex-issue7" in key.lower(): issue7_matches+=1
+                      if run_id in key:
+                          run_matches+=1
+                          if key.rsplit("/",1)[-1]=="evidence.tar.gz": archive_matches+=1
+                          if key.rsplit("/",1)[-1]=="SHA256SUMS": checksum_matches+=1
+                  if not d.get("IsTruncated",False):
+                      complete=True
+                      break
+                  next_cursor=d.get("NextContinuationToken")
+                  if not next_cursor or next_cursor==cursor:
+                      status="INVALID_PAGINATION"
+                      break
+                  cursor=next_cursor
+              if not complete and status=="OK": status="BOUNDED_PARTIAL"
+              emit(location=label,listing_status=status,pages=pages,objects=objects,listed_bytes=bytes_total,complete=complete,issue7_key_matches=issue7_matches,exact_run_key_matches=run_matches,archive_matches=archive_matches,checksum_matches=checksum_matches)
+          emit(finished=True,scope="sanitized aggregate metadata only",pod_allocations=0)
           PY
-      - name: Retain verified exact archive only if recovered
-        uses: actions/upload-artifact@v4
-        with:
-          name: duplex-issue7-recovered-archive
-          path: ${{ runner.temp }}/issue7-recovered/
-          if-no-files-found: ignore
-          retention-days: 1
