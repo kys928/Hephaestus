@@ -1,0 +1,73 @@
+name: Anvil GPU startup forensic replay and funding readback
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-ctde-gpu-startup-forensic.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]'
+      - name: Reproduce diagnostic failure against unchanged baked gateway and validate narrow repair
+        run: |
+          git diff --quiet d7d835b001c8ceb2325f0907d27f9ff544a871c1 HEAD -- scripts/anvil_live_pod_gateway.py
+          PYTHONPATH=src:scripts python -m pytest -q tests/test_anvil_ctde_gpu_startup_probe.py tests/test_runpod_v2_lifecycle.py tests/test_anvil_ctde_startup.py tests/test_anvil_ctde_sequential_lease.py
+          PYTHONPATH=src:scripts python - <<'PY'
+          import json,subprocess
+          from pathlib import Path
+          from hephaestus.production.original_cuda_identity import verified_original_roles
+          from hephaestus.schemas.anvil_ctde import digest
+          from anvil_ctde_sequential_models import checkpoint_budget
+          paths=["src/hephaestus/providers/runpod/global_volume.py","src/hephaestus/production/original_cuda_identity.py","src/hephaestus/providers/models/role_stack.py","src/hephaestus/llm/role_contract.py","scripts/anvil_ctde_active_cache.py","scripts/anvil_ctde_sequential_models.py","configs/models/anvil_sequential_model_files.json","configs/models/hephaestus_role_model_stack_v1.json","configs/models/hephaestus_role_mastery_runtime_v1.json","docs/evidence/role-model-stack-v1/certification.json"]
+          subprocess.run(["git","diff","--quiet","d7d835b001c8ceb2325f0907d27f9ff544a871c1","HEAD","--",*paths],check=True)
+          m=json.loads(Path("configs/models/anvil_sequential_model_files.json").read_bytes())
+          assert digest(m)=="sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885"
+          stack,_=verified_original_roles("sha256:b48e3bb7cdc7f397cbdfb99384786c0d4b9c81e5ef0d404df6575f5a34a01b7d")
+          assert stack.resolve("diagnosis").revision==m["diagnosis"]["revision"]
+          assert len(m["diagnosis"]["files"])==12 and sum(x["bytes"] for x in m["diagnosis"]["files"].values())==7732479670
+          print("CTDE_GPU_STARTUP_FORENSIC_OFFLINE="+json.dumps({"baked_source_unchanged":True,"static_manifest_verified":True,"diagnosis_identity_verified":True,"scratch_required_bytes":checkpoint_budget(m,1)+57_704_195_176,"original_label_reproduced":True,"repair_regressions_passed":True}),flush=True)
+          PY
+      - name: Independently read back actual GPU teardown and current balance
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: |
+          PYTHONPATH=src:scripts python - <<'PY'
+          import json,os,runpy
+          from decimal import Decimal
+          from tempfile import TemporaryDirectory
+          from pathlib import Path
+          from hephaestus.providers.runpod.execution import RunPodApiError
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          ns=runpy.run_path("docs/operations/anvil-ctde-gpu-startup.py")
+          marker=ns["PRIOR_GPU_MARKER"];plan=ns["PRIOR_GPU_PLAN"];pod=ns["PRIOR_GPU_ID"]
+          b=ns["mailbox"](marker);intent=b.allocation_intent(plan);t=b.read_message("terminal-request");w=b.read_message("terminal-review")
+          assert intent and intent["activation"]==t["activation"]==w["activation"]==marker
+          assert t["plan_ref"]==w["plan_ref"]==plan and t["known"]==w["known"]==[pod]
+          assert t["cleanup"] and w["cleanup"] and t["baked_setup_verified"] is True
+          assert t["failure"]["worker"]["operation_stage"]=="global_mount" and t["failure"]["worker"]["worker_exception"]=="ValueError"
+          assert t["result"] is None
+          with TemporaryDirectory() as tmp:
+              provider=ns["provider_for"]("EU-CZ-1",Path(tmp))
+              assert not ns["Identity"](marker).discover(provider)
+              try:provider.get_pod(pod)
+              except RunPodApiError as e:assert e.status_code==404
+              else:raise PermissionError("previous GPU pod still exists")
+          pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+          account=pricing.account()
+          quote=pricing.quote_gpu(gpu_id=ns["GPU_SKU"],datacenter_id=ns["REGION"],cloud="SECURE")
+          rate=quote.price_usd_per_hour+ns["DISK_ALLOWANCE"]
+          print("CTDE_GPU_STARTUP_FORENSIC_READBACK="+json.dumps({"pod":pod,"absent":True,"cleanup":True,"intent_consumed":True,"baked_setup_verified":True,"balance_usd":str(account.credit_balance_usd),"existing_hourly_usd":str(account.already_spending_usd_per_hour),"autopay":account.autopay_enabled,"quote_usd_hour":str(rate),"lease_seconds":ns["LEASE"],"required_balance_usd":str((rate+account.already_spending_usd_per_hour)*Decimal(ns["LEASE"])/3600+Decimal(".05")),"candidate_fundable":ns["funded"](account,rate),"allocation":False}),flush=True)
+          PY

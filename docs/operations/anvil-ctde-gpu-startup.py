@@ -25,12 +25,15 @@ HERE=Path(__file__).resolve().parent
 CPU=runpy.run_path(str(HERE/"anvil-ctde-runpod-pull.py"))
 IMAGE=CPU["IMAGE"]; CHILD=CPU["CHILD"]; MANIFEST=CPU["MANIFEST"]; SOURCE=CPU["SOURCE"]; LOCK=CPU["LOCK"]
 WORKER=(HERE/"anvil-ctde-gpu-startup-worker.py").read_bytes()
-WORKFLOW="anvil-ctde-gpu-startup-01.yml"
+WORKFLOW="anvil-ctde-gpu-startup-02.yml"
 BASE="hephaestus-anvil-ctde-gpu-startup"
 REGION="EU-CZ-1"; LEASE=390; STARTUP=300; CLEANUP=60; MAX_COST=Decimal(".31")
 CPU_MARKER="e64c21db96c62754e08dc00615b5ebac9b52598e"
 CPU_ID="m2jlx6dcgwg9db"
-SCOPE={"schema":"anvil.gpu.startup-only.v1","campaign":"20261208-blackwell-startup-01",
+PRIOR_GPU_MARKER="6ff77ab051217268fed13a45ef37972014b7e8f5"
+PRIOR_GPU_ID="w5sb6y5exo6nox"
+PRIOR_GPU_PLAN="sha256:c94c7b509a7f1da64bf60e98a605cf0308725143fcfee4ffeafaf4f55a11059e"
+SCOPE={"schema":"anvil.gpu.startup-only.v1","campaign":"20261208-blackwell-startup-02",
     "image":IMAGE,"amd64":CHILD,"runtime_manifest":MANIFEST,"worker_sha256":sha256(WORKER).hexdigest(),
     "region":REGION,"sku":GPU_SKU,"gpu_count":1,"disk_gb":DISK_GB,"global_volume":GLOBAL,
     "maximum_rate_usd":str(MAX_RATE),"maximum_usd":str(MAX_COST),"lease_seconds":LEASE,
@@ -84,6 +87,19 @@ def predecessor(provider):
     except RunPodApiError as e:
         if e.status_code!=404:raise
     else:raise PermissionError("previous CPU Pod remains")
+    prior=mailbox(PRIOR_GPU_MARKER)
+    prior_intent=prior.allocation_intent(PRIOR_GPU_PLAN)
+    previous=prior.read_message("terminal-request"); review=prior.read_message("terminal-review")
+    if not (prior_intent and prior_intent["activation"]==previous["activation"]==review["activation"]==PRIOR_GPU_MARKER
+        and previous["plan_ref"]==review["plan_ref"]==PRIOR_GPU_PLAN
+        and previous["cleanup"] is True and review["cleanup"] is True
+        and previous["known"]==review["known"]==[PRIOR_GPU_ID]
+        and previous["baked_setup_verified"] is True):
+        raise PermissionError("prior GPU startup intent not reconciled")
+    try:provider.get_pod(PRIOR_GPU_ID)
+    except RunPodApiError as e:
+        if e.status_code!=404:raise
+    else:raise PermissionError("previous GPU startup Pod remains")
     if any(str(row.get("name","")).startswith(("hephaestus-anvil-image-pull-",BASE+"-")) for row in provider.list_pods()):
         raise PermissionError("competing startup Pod remains")
 

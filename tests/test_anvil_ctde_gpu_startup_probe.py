@@ -45,3 +45,28 @@ def test_worker_only_calls_original_executor_for_setup():
 def test_partial_worker_receipt_cannot_pass():
     with pytest.raises(PermissionError):
         NS["verify_result"]({"schema":"anvil.gpu-startup-probe.v1","pod_id":"testpod","model_loaded":True},"testpod")
+
+
+def test_original_global_mount_label_reproduces_failure_and_repair_uses_baked_vocabulary(tmp_path,monkeypatch):
+    from anvil_live_pod_gateway import telemetry_emit,telemetry_batch
+    worker=runpy.run_path(str(ROOT/"docs/operations/anvil-ctde-gpu-startup-worker.py"))
+    path=tmp_path/"telemetry.jsonl";path.touch()
+    monkeypatch.setenv("ANVIL_TELEMETRY_PATH",str(path))
+    with pytest.raises(ValueError,match="invalid bounded telemetry event"):
+        telemetry_emit("stage",rank=0,stage="global_mount")
+    assert path.stat().st_size==0
+    worker["emit_probe_stage"](telemetry_emit,"global_mount")
+    rows=telemetry_batch(path,0)["events"]
+    assert [r["stage"] for r in rows]==["acquired_cache_readback"]
+
+def test_all_probe_stages_use_exact_baked_telemetry_vocabulary(tmp_path,monkeypatch):
+    from anvil_live_pod_gateway import telemetry_emit,telemetry_batch
+    worker=runpy.run_path(str(ROOT/"docs/operations/anvil-ctde-gpu-startup-worker.py"))
+    path=tmp_path/"telemetry.jsonl";path.touch()
+    monkeypatch.setenv("ANVIL_TELEMETRY_PATH",str(path))
+    tree=ast.parse(NS["WORKER"])
+    names=[x.args[0].value for x in ast.walk(tree) if isinstance(x,ast.Call)
+           and isinstance(x.func,ast.Name) and x.func.id=="stage" and isinstance(x.args[0],ast.Constant)]
+    assert {"cuda_probe","global_mount","model_manifest","model_staging","diagnosis_load","diagnosis_complete"}<=set(names)
+    for name in names:worker["emit_probe_stage"](telemetry_emit,name)
+    assert len(telemetry_batch(path,0)["events"])==len(names)

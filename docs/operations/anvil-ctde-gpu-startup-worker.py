@@ -1,5 +1,5 @@
 """Disposable GPU-only startup probe; never invokes the Anvil training worker."""
-import json, os, sys, subprocess
+import json, os, sys, subprocess, re, traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from hashlib import sha256
@@ -20,6 +20,14 @@ ROLE_FILES = 12
 def now():
     return datetime.now(timezone.utc)
 
+def emit_probe_stage(telemetry_emit, name):
+    # The historical baked telemetry schema has no "global_mount" stage.
+    # Preserve the diagnostic label on stdout, but use the existing readback
+    # vocabulary on the authenticated telemetry stream.
+    label = "acquired_cache_readback" if name == "global_mount" else name
+    print("ANVIL_WORKER_STAGE=" + name, flush=True)
+    telemetry_emit("stage", rank=0, stage=label)
+
 def probe():
     sys.path[:0] = [str(SOURCE / "scripts"), str(SOURCE / "src"), str(IMAGE_ROOT / "overlay")]
     import torch
@@ -33,8 +41,7 @@ def probe():
     from anvil_ctde_sequential_models import checkpoint_budget
     from anvil_live_pod_gateway import telemetry_emit
     def stage(name):
-        print("ANVIL_WORKER_STAGE=" + name, flush=True)
-        telemetry_emit("stage", rank=0, stage=name)
+        emit_probe_stage(telemetry_emit, name)
     deadline = datetime.fromisoformat(os.environ["ANVIL_SETUP_DEADLINE_UTC"])
     def fence():
         if now() >= deadline:
@@ -62,6 +69,7 @@ def probe():
     if not os.path.ismount(volume.mount_path):
         raise PermissionError("Global Volume mount absent")
     historical_acquisition(volume)
+    stage("model_manifest"); fence()
     manifest = json.loads((SOURCE / "configs/models/anvil_sequential_model_files.json").read_bytes())
     if digest(manifest) != MANIFEST_REF:
         raise PermissionError("model manifest differs")
@@ -188,6 +196,14 @@ if __name__ == "__main__":
         except Exception as error:
             sys.path.insert(0,str(SOURCE/"scripts"))
             from anvil_live_pod_gateway import report_worker_error
+            # Existing controller admits only basename/line/function frames,
+            # never exception messages, source snippets or absolute paths.
+            for f in traceback.extract_tb(error.__traceback__)[-12:]:
+                name=Path(f.filename).name
+                if (re.fullmatch(r"[A-Za-z0-9_]{1,80}\.py",name)
+                    and re.fullmatch(r"[A-Za-z0-9_<>]{1,80}",f.name)
+                    and 0<f.lineno<10_000_000):
+                    print(f"ANVIL_WORKER_FRAME={name}:{f.lineno}:{f.name}",file=sys.stderr,flush=True)
             report_worker_error(error)
             raise SystemExit(1) from None
     elif not sys.argv[1:]:
