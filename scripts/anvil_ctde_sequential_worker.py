@@ -6,7 +6,7 @@ retain compact evidence, and clean up the exact owned Pod.
 """
 import argparse,json,os,re,time,sys,traceback
 from pathlib import Path
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 from hephaestus.schemas.anvil_ctde import ROLES,digest
 from hephaestus.production.original_cuda_identity import verified_original_roles,registry_digest
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig,global_role_archive_source
@@ -24,8 +24,10 @@ from hephaestus.state.anvil_ctde import CooperativeJournal
 from hephaestus.storage.filesystem import FileSystemArtifactStore
 from hephaestus.storage.sqlite import SQLiteStateRepository
 from anvil_ctde_sequential_models import require_scratch,verify_snapshot
-from anvil_ctde_sequential_stage import stage_missing,MISSING,PRIORITY_DIR
-from anvil_ctde_sequential_evidence import evidence
+from anvil_ctde_sequential_stage import stage_cached_population,MISSING,PRIORITY_DIR
+from anvil_ctde_sequential_evidence import evidence,RETENTION,retained_scope,validate_export_receipt
+from anvil_ctde_sequential_export import export_population
+from anvil_live_pod_gateway import telemetry_emit
 from hephaestus.llm.anvil_ctde_prompt_date import freeze_sequential_template,EVALUATOR_REPLAY_DATE
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -34,6 +36,7 @@ SKU="NVIDIA RTX PRO 6000 Blackwell Server Edition"
 
 def report_stage(stage):
     print("ANVIL_WORKER_STAGE="+stage,flush=True)
+    telemetry_emit("stage",rank=0,stage=stage)
 
 def admit_replay(role,snapshot,contract,expected):
     from transformers import AutoTokenizer,MistralCommonBackend
@@ -81,8 +84,11 @@ def run(plan,expected_ref,root):
     campaign=CTDEPlan(**plan["campaign"])
     if campaign.seed not in seeds or plan["protocol_ref"]!=digest(protocol):
         raise PermissionError("frozen campaign seed or protocol differs")
+    retained=plan.get("retention")!=RETENTION
+    retention=retained_scope(plan) if retained else RETENTION
+    training_deadline=deadline-timedelta(seconds=retention["export_reserve_seconds"]+retention["review_seconds"]) if retained else deadline
     def authorize(ref,phase):
-        return ref==campaign.ref and datetime.now(timezone.utc)<deadline
+        return ref==campaign.ref and datetime.now(timezone.utc)<training_deadline
     if plan["registry_ref"]!=registry_digest():raise PermissionError("registry differs")
     manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
     if digest(manifest)!=plan["model_manifest_ref"]:raise PermissionError("model manifest differs")
@@ -91,25 +97,23 @@ def run(plan,expected_ref,root):
     volume=GlobalVolumeConfig(GLOBAL)
     if not os.path.ismount(volume.mount_path) or root.is_relative_to(volume.mount_path):
         raise PermissionError("source mount absent or scratch overlaps source")
-    # The qualification uses the already-staged original pair on Global and
-    # downloads the three missing pinned public bases only to local scratch.
-    # No new ongoing base-cache storage cost.
+    # All five original models now exist on Global. Stage once to local disk.
     if campaign.epochs!=1:raise PermissionError("only one round admitted by this worker export contract")
     from shutil import disk_usage
     from anvil_ctde_sequential_models import checkpoint_budget
-    if disk_usage(root).free<checkpoint_budget(manifest,1)+32_101_346_632:
+    if disk_usage(root).free<checkpoint_budget(manifest,1)+57_704_195_176:
         raise RuntimeError("local scratch insufficient for staging plus checkpoint")
-    if plan.get("retention")!={"mode":"disposable","retain_weights":False,"retain_optimizer":False,
-                               "maximum_evidence_bytes":1500000} or "export" in plan:
-        raise PermissionError("disposable evidence-only qualification required")
+    if "export" in plan or datetime.now(timezone.utc)>=training_deadline:
+        raise PermissionError("invalid export scope or insufficient training window")
     report_stage("model_staging")
     local_cache=root/"base-cache"
-    stage=stage_missing(manifest,local_cache)
+    stage=stage_cached_population(manifest,local_cache,volume=volume,deadline=training_deadline,
+        progress=lambda **row:telemetry_emit("cache",rank=0,stage="model_staging",**row))
     print("CTDE_SEQUENTIAL_STAGE="+json.dumps(stage),flush=True)
     storage=require_scratch(root,manifest,campaign.epochs)
     print("CTDE_SEQUENTIAL_STORAGE="+json.dumps(storage),flush=True)
     report_stage("model_manifest")
-    roots={r:(local_cache if r in MISSING else volume.mount_path/PRIORITY_DIR) for r in ROLES}
+    roots={r:local_cache for r in ROLES}
     if any(p.resolve(strict=True)!=p for p in roots.values()):
         raise PermissionError("canonical cache roots required")
     specs=[s for s in generate() if s.split=="train"]
@@ -119,14 +123,19 @@ def run(plan,expected_ref,root):
     specialists=SequentialSpecialists(registry_ref=plan["registry_ref"],
         adapter_source=global_role_archive_source(volume,stack),bucket=GLOBAL,
         adapter_cache=root/"adapters",hf_cache=roots,checkpoint_root=root/"weights",
-        verify_snapshot=lambda r,s,p:verify_snapshot(manifest,r,s,p))
+        verify_snapshot=lambda r,s,p: (stage["source_sha256_verified_during_copy"] is True
+            and stage["local_index_verified"] is True and manifest[r]["model_id"]==s.model_id
+            and manifest[r]["revision"]==s.revision
+            and p==local_cache/("models--"+s.model_id.replace("/","--"))/"snapshots"/s.revision),
+        progress=lambda role,phase,done,total:telemetry_emit("progress",rank=0,stage=role+"_"+phase,done=done,total=total))
     replay={r:admit_replay(r,specialists.snapshots[r],contract,plan["replay_refs"][r]) for r in ROLES}
     torch.manual_seed(campaign.seed)
     torch.set_num_threads(2)
     execution_ref=digest({**{k:plan[k] for k in ("schema","sku","campaign","protocol_ref","registry_ref","model_manifest_ref","train_scenarios_ref","replay_refs")},
                           "evaluator_prompt_date":EVALUATOR_REPLAY_DATE})
     runtime=SequentialRuntime(root/"weights",load_actor=specialists,execution_ref=execution_ref,
-                             activation_checkpointing=True,verify_reload=True)
+                             activation_checkpointing=True,verify_reload=True,
+                             report=lambda role,phase:report_stage(role+"_"+phase))
     journal=CooperativeJournal(SQLiteStateRepository(root/"state.sqlite"),FileSystemArtifactStore(root/"objects"))
     critic=CentralCritic(len(CooperativeEpisode(NeuralSandbox(specs[0])).critic_features()))
     study=SequentialCTDECampaign(campaign,initial=specialists.initial,runtime=runtime,critic=critic,
@@ -143,11 +152,23 @@ def run(plan,expected_ref,root):
             "changed_parameters":receipt["receipt"]["changed_parameters"],
             "peak_cuda_allocated_bytes":receipt["receipt"]["peak_cuda_allocated_bytes"]}
     report_stage("evidence_retention")
-    retained=evidence(study,results,maximum_bytes=plan["retention"]["maximum_evidence_bytes"])
+    compact=evidence(study,results,maximum_bytes=retention["maximum_evidence_bytes"])
+    export=None
+    if retained:
+        report_stage("population_export")
+        activation=os.environ["ANVIL_LIVE_ACTIVATION"]
+        if not re.fullmatch(r"[a-f0-9]{40}",activation):raise PermissionError("activation differs")
+        destination=volume.mount_path/"anvil-ctde-population-exports-v1"/activation
+        frontier_ref=compact["document"]["frontier_ref"]
+        export=export_population(root=root,journal=journal,frontier_ref=frontier_ref,
+            destination=destination,maximum_bytes=retention["maximum_export_bytes"])
+        validate_export_receipt(export,frontier_ref=frontier_ref,activation=activation,maximum_bytes=retention["maximum_export_bytes"])
+    report_stage("evidence_ready")
     return {"schema":"anvil.ctde-sequential-real-result.v1","plan_ref":expected_ref,
             "seed":campaign.seed,"gpu":prop.name,"vram_bytes":prop.total_memory,"pod_id":plan["pod_id"],
             "rounds":len(results),"roles":roles,"result_refs":[r["result_ref"] for r in results],
-            "elapsed_seconds":time.monotonic()-start,"evidence":retained,"disposable":True,"weights_retained":False,"optimizer_retained":False,"production_promotion_authorized":False}
+            "elapsed_seconds":time.monotonic()-start,"evidence":compact,"staging":stage,"export":export,
+            "disposable":not retained,"weights_retained":retained,"optimizer_retained":retained,"production_promotion_authorized":False}
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
