@@ -12,7 +12,7 @@ class SequentialSpecialists:
     The original BF16 teacher is loaded only for admitted replay logits and released before gradient computation.
     """
     def __init__(self,*,registry_ref,adapter_source,bucket,adapter_cache,hf_cache,
-                 checkpoint_root,verify_snapshot,device="cuda:0",reference_device="cuda:0"):
+                 checkpoint_root,verify_snapshot,device="cuda:0",reference_device="cuda:0",progress=None):
         import torch
         if not str(device).startswith("cuda") or not torch.cuda.is_available():
             raise PermissionError("production sequential composition requires CUDA")
@@ -25,7 +25,7 @@ class SequentialSpecialists:
         if set(roots)!=set(ROLES):raise ValueError("exact five cache roots required")
         self.cache={role:Path(roots[role]).resolve(strict=True) for role in ROLES}
         self.root=Path(checkpoint_root).resolve()
-        self.device=device;self.reference_device=reference_device
+        self.device=device;self.reference_device=reference_device;self.progress=progress
         self.initial={}
         self.snapshots={}
         for role in ROLES:
@@ -72,6 +72,7 @@ class SequentialSpecialists:
             param.requires_grad_(training and "vision_tower" not in name and "multi_modal_projector" not in name)
         freeze_sequential_template(role,actor.tokenizer)
         actor.autocast_bf16=True
+        if self.progress:actor.progress=lambda phase,done,total:self.progress(role,phase,done,total)
         if training:
             teacher=load_certified_actor(role,**self.source,hf_cache=self.cache[role],device=self.reference_device,update_mode="frozen")
             actor.reference=teacher.model
