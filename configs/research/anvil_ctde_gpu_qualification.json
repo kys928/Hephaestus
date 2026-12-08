@@ -1,0 +1,52 @@
+{
+  "schema": "anvil.ctde-gpu-qualification-launch.v2",
+  "scope": "disposable_diagnosis_full_and_planner_frozen",
+  "campaign": "20261208-a100-sxm4-distributed-01",
+  "maximum_pods": 1,
+  "gpu_count": 2,
+  "hardware_policy": {
+    "schema": "anvil.ctde-hardware-policy.v1",
+    "gpu_count": 2,
+    "min_nominal_vram_gb": 48,
+    "min_actual_vram_bytes": 47244640256,
+    "compute_capabilities": [
+      [
+        8,
+        0
+      ],
+      [
+        8,
+        6
+      ],
+      [
+        8,
+        9
+      ]
+    ],
+    "bf16_required": true,
+    "single_node": true,
+    "homogeneous": true,
+    "cloud": "SECURE",
+    "allowed_skus": [
+      "NVIDIA A100 80GB PCIe",
+      "NVIDIA A100-SXM4-80GB",
+      "NVIDIA A40",
+      "NVIDIA L40",
+      "NVIDIA L40S",
+      "NVIDIA RTX 6000 Ada Generation",
+      "NVIDIA RTX A6000"
+    ],
+    "disk_gb": 100
+  },
+  "sku_scope": [
+    "NVIDIA A100-SXM4-80GB"
+  ],
+  "lease_seconds": 3600,
+  "maximum_usd": "4.50",
+  "disk_gb": 100,
+  "protected_evaluation": false,
+  "production_promotion": false,
+  "overlay_sha256": "4b7043bccd015f2496a32d8dc9f466af0e720aebec3fcd2747960146f4196909",
+  "qualified_source": "5adafcd5ab7475e16193d92557806c6c9b03c74f",
+  "cpu_run_id": 48107973528
+}
