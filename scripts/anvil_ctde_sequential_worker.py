@@ -23,8 +23,8 @@ from hephaestus.control.anvil_cooperative import CooperativeEpisode
 from hephaestus.state.anvil_ctde import CooperativeJournal
 from hephaestus.storage.filesystem import FileSystemArtifactStore
 from hephaestus.storage.sqlite import SQLiteStateRepository
-from anvil_ctde_sequential_models import require_scratch,verify_snapshot
-from anvil_ctde_sequential_stage import stage_cached_population,MISSING,PRIORITY_DIR
+from anvil_ctde_sequential_models import require_scratch
+from anvil_ctde_sequential_stage import stage_cached_population
 from anvil_ctde_sequential_evidence import evidence,RETENTION,retained_scope,validate_export_receipt
 from anvil_ctde_sequential_export import export_population
 from anvil_live_pod_gateway import telemetry_emit
@@ -153,8 +153,13 @@ def run(plan,expected_ref,root):
             "peak_cuda_allocated_bytes":receipt["receipt"]["peak_cuda_allocated_bytes"]}
     report_stage("evidence_retention")
     compact=evidence(study,results,maximum_bytes=retention["maximum_evidence_bytes"])
+    from hephaestus.schemas.anvil_ctde import canonical
+    with (root/"compact-evidence.json").open("xb") as stream:
+        stream.write(canonical(compact));stream.flush();os.fsync(stream.fileno())
     export=None
     if retained:
+        if datetime.now(timezone.utc)>=deadline-timedelta(seconds=retention["review_seconds"]):
+            raise TimeoutError("no remaining population export window")
         report_stage("population_export")
         activation=os.environ["ANVIL_LIVE_ACTIVATION"]
         if not re.fullmatch(r"[a-f0-9]{40}",activation):raise PermissionError("activation differs")
@@ -181,8 +186,11 @@ if __name__=="__main__":
     except Exception as exc:
         from anvil_live_pod_gateway import report_worker_error
         report_worker_error(exc)
+        from anvil_live_pod_gateway import diagnostic_reason
+        telemetry_emit("failure",rank=0,reason=diagnostic_reason(str(exc).encode(),"nonzero_exit"),exception=type(exc).__name__)
         for frame in traceback.extract_tb(exc.__traceback__)[-12:]:
             name=Path(frame.filename).name
             if re.fullmatch(r"[A-Za-z0-9_]{1,80}\.py",name) and re.fullmatch(r"[A-Za-z0-9_<>]{1,80}",frame.name):
                 print(f"ANVIL_WORKER_FRAME={name}:{frame.lineno}:{frame.name}",file=sys.stderr,flush=True)
+                telemetry_emit("frame",rank=0,frame=f"{name}:{frame.lineno}:{frame.name}")
         sys.exit(1)
