@@ -3,7 +3,7 @@ name: Anvil sequential CTDE independent exact-Pod watchdog
 on:
   push:
     branches: [feature/anvil-integration]
-    paths: [.github/workflows/anvil-ctde-sequential-watchdog.yml]
+    paths: [.github/workflows/anvil-ctde-sequential-gpu.yml]
 permissions:
   contents: read
   actions: read
