@@ -226,6 +226,9 @@ def diagnostic_reason(raw, default):
     categories=[
         ("externally_managed_environment",(b"externally-managed-environment",)),
         ("cuda_out_of_memory", (b"cuda out of memory", b"outofmemoryerror")),
+        ("nccl_collective_timeout",(b"watchdog caught collective operation timeout",b"nccl operation timeout",b"collective operation timeout")),
+        ("cache_preflight_timeout",(b"cache preflight wait deadline reached",)),
+        ("worker_signal_exit",(b"signal 6 (sigabrt)",b"signal 9 (sigkill)",b"signal 15 (sigterm)")),
         ("cuda_runtime", (b"cuda error", b"cuda driver", b"failed exact cuda", b"bf16 cuda smoke")),
         ("generation_timeout", (b"hard generation window",)),
         ("native_library", (b"undefined symbol", b"cannot open shared object file")),
@@ -449,7 +452,7 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
                     progress=evidence_root/"progress.json"
                     retained=json.loads(progress.read_bytes()) if progress.is_file() and progress.stat().st_size<=MAX_CAPSULE else {"roles":[]}
                     evidence={}
-                    for key in ("startup-evidence","diagnosis-sampling","planner-sampling"):
+                    for key in ("cache-progress","cache-preflight","startup-evidence","diagnosis-sampling","planner-sampling"):
                         path=evidence_root/(key+".json")
                         if path.is_file() and not path.is_symlink() and path.stat().st_size<=8192:
                             try:
