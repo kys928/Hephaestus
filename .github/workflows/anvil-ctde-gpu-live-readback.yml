@@ -1,4 +1,4 @@
-name: Anvil retained campaign live observation
+name: Anvil public runtime registry readback
 on:
   push:
     branches: [feature/anvil-integration]
@@ -6,72 +6,34 @@ on:
 permissions:
   contents: read
 jobs:
-  observe:
-    if: github.actor == 'kys928'
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b3cd4d0eaa9c1f13f40f255c314c5c0e25d14f12
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install -q -e '.[s3,independent-certification]'
-      - name: Observe latest retained events and exact Pod status (read only)
-        env:
-          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
-          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
-          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      - name: Verify anonymous exact digest using both registry API and Docker client
         run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/anonymous-docker"
+          mkdir -p "$DOCKER_CONFIG"
+          image="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:4139cb94be35babbc132668338c2f2c37a4e72087fe5e2cfb263e79c9dea4029"
+          export IMAGE="$image"
           PYTHONPATH=src:scripts python - <<'PY'
-          import json,hashlib
+          import os,json
+          from urllib.error import HTTPError
+          from anvil_ctde_registry import verify_public_image
+          try:
+              print("CTDE_PUBLIC_RUNTIME_VERIFIED="+json.dumps(verify_public_image(os.environ["IMAGE"]),sort_keys=True),flush=True)
+          except HTTPError as exc:
+              print("CTDE_REGISTRY_HTTP_ERROR="+json.dumps({"status":exc.code,"endpoint": "token" if "/token?" in exc.url else "manifest"},sort_keys=True),flush=True)
+          PY
+          docker manifest inspect "$image" > "$RUNNER_TEMP/manifest.json"
+          python - <<'PY'
+          import os,json
           from pathlib import Path
-          from tempfile import TemporaryDirectory
-          from collections import deque
-          from hephaestus.schemas.anvil_ctde import digest
-          from hephaestus.storage.verified import canonical_bytes
-          import anvil_ctde_sequential_control as s
-          from anvil_live_pod_gateway import telemetry_line
-          from anvil_ctde_watch import render
-          marker="b3cd4d0eaa9c1f13f40f255c314c5c0e25d14f12"
-          plan=json.loads(Path("configs/research/anvil_ctde_sequential_launch.json").read_bytes())
-          ref=digest(plan);box=s.mailbox(marker);identity=s.SequentialPodIdentity(marker)
-          def optional(name):
-              try:return box.read_message(name)
-              except FileNotFoundError:return None
-          intent=box.allocation_intent(ref);runtime=optional("runtime");terminal=optional("terminal-request")
-          if intent:assert intent["activation"]==marker and intent["plan_ref"]==ref
-          if runtime:assert runtime["activation"]==marker and runtime["plan_ref"]==ref
-          print("LIVE_SCOPE="+json.dumps({"allocation_intent":intent is not None,"runtime":runtime,"terminal":terminal},sort_keys=True),flush=True)
-          with TemporaryDirectory() as tmp:
-              provider=s.provider_for("EU-CZ-1",Path(tmp))
-              pods=identity.discover(provider)
-              print("LIVE_PODS="+json.dumps([{"id":p["id"],"status":p.get("desiredStatus",p.get("status")),"region":p.get("dataCenterId"),"gpu":p.get("gpu",{}).get("id")} for p in pods]),flush=True)
-          first=optional("telemetry-000000")
-          if first is None:
-              print("LIVE_TELEMETRY_NOT_YET_RETAINED",flush=True)
-          else:
-              lo=0;hi=1
-              while hi<=4096 and optional(f"telemetry-{hi:06d}") is not None:lo=hi;hi*=2
-              while hi-lo>1:
-                  mid=(lo+hi)//2
-                  if optional(f"telemetry-{mid:06d}") is None:hi=mid
-                  else:lo=mid
-              latest=None;ranks={};recent=deque(maxlen=8);previous=None;cursor=None
-              for i in range(max(0,lo-15),lo+1):
-                  doc=box.read_message(f"telemetry-{i:06d}")
-                  assert doc["activation"]==marker and doc["plan_ref"]==ref and doc["sequence"]==i
-                  if runtime:assert doc["pod_id"]==runtime["pod_id"]
-                  if previous is not None:assert doc["previous_ref"]==previous and doc["cursor"]==cursor
-                  assert doc["next_cursor"]==doc["cursor"]+sum(len(telemetry_line(e)) for e in doc["events"])
-                  cursor=doc["next_cursor"];previous="sha256:"+hashlib.sha256(canonical_bytes(doc)).hexdigest()
-                  for e in doc["events"]:
-                      if e["kind"]=="metrics":latest=e
-                      else:
-                          if e["kind"]!="frame":ranks[e["rank"]]=e
-                          if e["kind"] not in ("progress","cache"):recent.append(e)
-              print("LIVE_SNAPSHOT="+json.dumps({"last_chunk":lo,"latest_metrics":latest,"stages":list(ranks.values()),"recent":list(recent)},sort_keys=True),flush=True)
-              print(render(latest,ranks,recent,first["events"][0]["ts_ms"],float(intent["maximum_rate"]) if intent else None),flush=True)
+          row=json.loads((Path(os.environ["RUNNER_TEMP"])/"manifest.json").read_bytes())
+          assert row["schemaVersion"]==2 and row.get("layers") and row.get("config")
+          print("CTDE_ANONYMOUS_DOCKER_MANIFEST="+json.dumps({"verified":True,"layers":len(row["layers"])},sort_keys=True),flush=True)
           PY
