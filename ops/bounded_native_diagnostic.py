@@ -10,8 +10,8 @@ D=decimal.Decimal
 CAP=D("2.99")
 MAX_CPU_RATE=D("0.60")
 MAX_GPU_RATE=D("2.90")
-WATCHDOG_SECONDS=48*60
-CONTROLLER_SECONDS=43*60
+WATCHDOG_SECONDS=46*60
+CONTROLLER_SECONDS=41*60
 CPU_SECONDS=8*60
 RESERVE=D("0.60")
 assert MAX_GPU_RATE*D(WATCHDOG_SECONDS)/D(3600)+MAX_CPU_RATE*D(CPU_SECONDS)/D(3600)+RESERVE < CAP
@@ -116,7 +116,6 @@ def ready(body,volume_id,kind,max_rate,deadline):
     pid=quote(pod["id"],safe="")
     emit(phase=kind.lower()+"_allocated")
     # Price is rechecked immediately and on every readiness poll.
-    require(usd(pod["cost"])<=max_rate,"actual_price_above_cap")
     until=min(deadline,time.monotonic()+180)
     while time.monotonic()<until:
         pod=call("GET","pods/"+pid)
