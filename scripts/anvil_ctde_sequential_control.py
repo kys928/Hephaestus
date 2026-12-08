@@ -15,7 +15,7 @@ from anvil_ctde_observe import LiveObserver
 from anvil_ctde_sequential_evidence import RETENTION,RETAINED,retained_scope,validate_export_receipt
 from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
 from hephaestus.providers.runpod.anvil_ctde_sequential_lease import (
-    SequentialPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,MAX_RATE,GPU_SKU,REGION_POLICY,fundable)
+    SequentialPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,MAX_RATE,GPU_SKU,REGION_POLICY,RETAINED_SHORT_LEASE_SECONDS,fundable)
 from hephaestus.providers.runpod.anvil_hardware import valid_region
 from concurrent.futures import ThreadPoolExecutor
 from hephaestus.providers.runpod.anvil_live_lease import GLOBAL,REGIONAL,IMAGE,CLEANUP_RESERVE_SECONDS
@@ -52,7 +52,7 @@ def load_launch():
         or x.get("region_policy")!=REGION_POLICY or Decimal(x["maximum_rate_usd"])!=MAX_RATE
         or x.get("vram_gb")!=96
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
-        or x.get("sku")!=GPU_SKU or x.get("lease_seconds")!=LEASE_SECONDS
+        or x.get("sku")!=GPU_SKU or x.get("lease_seconds") not in (LEASE_SECONDS,RETAINED_SHORT_LEASE_SECONDS)
         or Decimal(x["maximum_usd"])!=MAX_COST or x.get("disk_gb")!=DISK_GB
         or x.get("protected_evaluation") is not False or x.get("production_promotion") is not False
         or not re.fullmatch(r"[a-f0-9]{64}",x["overlay_sha256"])
@@ -63,7 +63,7 @@ def load_launch():
         retained_scope(x["worker"])
         if x.get("persistent_storage_approved") is not True or x.get("maximum_persistent_bytes")!=RETAINED["maximum_export_bytes"]:
             raise PermissionError("separate persistent storage authorization required")
-    elif x["worker"].get("retention")!=RETENTION or "export" in x["worker"]:
+    elif x.get("lease_seconds")!=LEASE_SECONDS or x["worker"].get("retention")!=RETENTION or "export" in x["worker"]:
         raise PermissionError("disposable evidence retention differs")
     if x["worker"]["campaign"].get("epochs")!=1:
         raise PermissionError("exact one-round scope required")
@@ -112,7 +112,7 @@ def no_previous_pod(provider):
     if any(str(row.get("name","")).startswith(("hephaestus-anvil-ctde-","hephaestus-anvil-distributed-")) for row in provider.list_pods()):
         raise PermissionError("competing CTDE Pod remains")
 
-def placement(pricing=None):
+def placement(pricing=None,*,lease_seconds=LEASE_SECONDS):
     pricing=pricing or ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
     base="https://api.runpod.io/v2"
     if pricing._request(base+"/global-volumes/"+GLOBAL,"GET",None).get("id")!=GLOBAL:
@@ -144,14 +144,14 @@ def placement(pricing=None):
     if not candidates:raise RuntimeError("no in-scope 96 GB GPU catalog quote in any region")
     account=pricing.account()
     for candidate in candidates:
-        if fundable(account,Decimal(candidate["maximum_rate"])):return candidate
+        if fundable(account,Decimal(candidate["maximum_rate"]),lease_seconds=lease_seconds):return candidate
     raise PermissionError("no in-scope 96 GB GPU quote is fundable")
 
 
-def validate_intent(intent,identity,plan):
+def validate_intent(intent,identity,plan,*,lease_seconds=LEASE_SECONDS):
     if (not intent or intent.get("activation")!=identity.marker or intent.get("operation_id")!=identity.operation_id
         or intent.get("plan_ref")!=plan or intent.get("gpu_count")!=GPU_COUNT or intent.get("sku")!=GPU_SKU
-        or intent.get("maximum_usd")!=str(MAX_COST) or intent.get("lease_seconds")!=LEASE_SECONDS
+        or intent.get("maximum_usd")!=str(MAX_COST) or intent.get("lease_seconds")!=lease_seconds
         or intent.get("disk_gb")!=DISK_GB or not valid_region(intent.get("region")) or not 0<Decimal(intent["maximum_rate"])<=MAX_RATE):
         raise PermissionError("watchdog intent scope differs")
     return {"region":intent["region"],"sku":intent["sku"],"maximum_rate":Decimal(intent["maximum_rate"])}
@@ -175,7 +175,7 @@ def controller(x,identity,box,root):
         lock_hash=sha256((ROOT/"requirements-anvil-live.lock").read_bytes()).hexdigest()
         stage="watchdog_verification"
         audit.WATCHDOG_FILE=WATCHDOG
-        hard=audit.active_watchdog(identity.marker,lease_seconds=LEASE_SECONDS)
+        hard=audit.active_watchdog(identity.marker,lease_seconds=x["lease_seconds"])
         deadline=hard-timedelta(seconds=CLEANUP_RESERVE_SECONDS+60)
         if now()+timedelta(minutes=90)>=deadline:raise PermissionError("insufficient qualification lease")
         stage="allocation_fence"
@@ -183,7 +183,7 @@ def controller(x,identity,box,root):
         if box.allocation_intent(plan) is not None or identity.discover(provider):
             raise PermissionError("one-use allocation already consumed")
         stage="region_selection"
-        selected=placement()
+        selected=placement(lease_seconds=x["lease_seconds"])
         provider=provider_for(selected["region"],root/"provider")
         if now()+timedelta(minutes=90)>=deadline:raise PermissionError("insufficient lease after quote")
         print("CTDE_SELECTED_PLACEMENT="+json.dumps(selected,sort_keys=True),flush=True)
@@ -193,7 +193,7 @@ def controller(x,identity,box,root):
         intent={"schema":"anvil.first-live-allocation-intent.v1","plan_ref":plan,"activation":identity.marker,
                 "operation_id":identity.operation_id,"gpu_count":GPU_COUNT,"sku":GPU_SKU,"region":selected["region"],
                 "maximum_rate":selected["maximum_rate"],"maximum_usd":str(MAX_COST),
-                "lease_seconds":LEASE_SECONDS,"disk_gb":DISK_GB,"deadline":deadline.isoformat(),
+                "lease_seconds":x["lease_seconds"],"disk_gb":DISK_GB,"deadline":deadline.isoformat(),
                 "source_sha256":sha256(source).hexdigest(),"setup_payload_sha256":sha256(payload).hexdigest()}
         stage="consume_intent"
         box.consume_allocation(plan,intent)
@@ -215,7 +215,7 @@ def controller(x,identity,box,root):
         known.add(pod_id);print("CTDE_EXACT_POD="+pod_id,flush=True)
         def check():
             observed=provider.get_pod(pod_id)
-            if not identity.qualified(observed,**validate_intent(intent,identity,plan)):raise PermissionError("provider resource differs")
+            if not identity.qualified(observed,**validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"])):raise PermissionError("provider resource differs")
             return observed
         stage="provider_identity_readback"
         check()
@@ -322,7 +322,7 @@ def watchdog(x,identity,box,root,mode):
     jobs=[j for j in jobs if j["name"]=="watchdog" and j["status"]=="in_progress"]
     if len(jobs)!=1:raise PermissionError("watchdog job not uniquely active")
     started=datetime.fromisoformat(jobs[0]["started_at"].replace("Z","+00:00"))
-    deadline=started+timedelta(seconds=LEASE_SECONDS)
+    deadline=started+timedelta(seconds=x["lease_seconds"])
     known=set();terminal=None;errors=0
     try:
         while (deadline-now()).total_seconds()>CLEANUP_RESERVE_SECONDS:
@@ -335,7 +335,7 @@ def watchdog(x,identity,box,root,mode):
                 time.sleep(5);continue
             if rows:
                 intent=box.allocation_intent(plan)
-                scope=validate_intent(intent,identity,plan)
+                scope=validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"])
                 if len(rows)!=1 or not identity.qualified(rows[0],**scope):
                     raise PermissionError("unexpected exact qualification allocation")
             try:
