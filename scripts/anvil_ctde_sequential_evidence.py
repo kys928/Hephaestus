@@ -35,3 +35,29 @@ def evidence(study,results,*,maximum_bytes):
     raw=canonical(body)
     if len(raw)>maximum_bytes:raise ValueError("compact evidence exceeds receipt ceiling")
     return {"document":body,"sha256":digest(body),"bytes":len(raw)}
+
+
+# Proposed retained first-round scope. This is a contract, not spending authority.
+RETAINED={"mode":"retained_one_round","retain_weights":True,"retain_optimizer":True,
+          "maximum_evidence_bytes":1500000,"maximum_export_bytes":360_000_000_000,
+          "review_seconds":600,"export_reserve_seconds":1800}
+
+def retained_scope(plan):
+    """Exact separate retained scope; no implicit upgrade from disposable."""
+    if plan.get("retention")!=RETAINED or plan.get("campaign",{}).get("epochs")!=1:
+        raise PermissionError("retained one-round scope differs")
+    if plan.get("protected_evaluation") is not False or plan.get("production_promotion") is not False:
+        raise PermissionError("exploratory training only")
+    if "export" in plan:raise PermissionError("export destination derived from activation, not supplied")
+    return RETAINED.copy()
+
+def validate_export_receipt(doc,*,frontier_ref,activation,maximum_bytes):
+    import re
+    if (not re.fullmatch(r"[a-f0-9]{40}",activation)
+        or not isinstance(doc,dict) or doc.get("frontier_ref")!=frontier_ref
+        or doc.get("readback_verified") is not True
+        or not re.fullmatch(r"sha256:[a-f0-9]{64}",doc.get("population_export_ref",""))
+        or type(doc.get("total_bytes")) is not int or not 0<doc["total_bytes"]<=maximum_bytes
+        or doc.get("destination")!="/workspace-global/anvil-ctde-population-exports-v1/"+activation):
+        raise PermissionError("retained population export evidence differs")
+    return doc
