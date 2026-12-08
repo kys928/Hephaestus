@@ -11,6 +11,8 @@ from base64 import b64encode
 from urllib.error import URLError
 import anvil_global_audit_control as audit
 from anvil_live_pod_gateway import make_prebuilt_payload
+from anvil_ctde_observe import LiveObserver
+from anvil_ctde_sequential_evidence import RETENTION,RETAINED,retained_scope,validate_export_receipt
 from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
 from hephaestus.providers.runpod.anvil_ctde_sequential_lease import (
     SequentialPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,MAX_RATE,GPU_SKU,REGION_POLICY,fundable)
@@ -46,7 +48,7 @@ def load_launch():
         raise PermissionError("fresh operator activation required")
     x=json.loads(LAUNCH.read_bytes())
     if (x.get("schema")!="anvil.ctde-sequential-launch.v1"
-        or x.get("scope")!="disposable_one_real_cooperative_round_all_five"
+        or x.get("scope") not in ("disposable_one_real_cooperative_round_all_five","retained_exploratory_one_round_all_five")
         or x.get("region_policy")!=REGION_POLICY or Decimal(x["maximum_rate_usd"])!=MAX_RATE
         or x.get("vram_gb")!=96
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
@@ -57,9 +59,12 @@ def load_launch():
         or not re.fullmatch(r"[a-f0-9]{40}",x["qualified_source"])
         or type(x["cpu_run_id"]) is not int):
         raise PermissionError("qualification authorization changed")
-    from anvil_ctde_sequential_evidence import RETENTION
-    if x["worker"].get("retention")!=RETENTION or "export" in x["worker"]:
-        raise PermissionError("only disposable evidence retention approved")
+    if x["scope"]=="retained_exploratory_one_round_all_five":
+        retained_scope(x["worker"])
+        if x.get("persistent_storage_approved") is not True or x.get("maximum_persistent_bytes")!=RETAINED["maximum_export_bytes"]:
+            raise PermissionError("separate persistent storage authorization required")
+    elif x["worker"].get("retention")!=RETENTION or "export" in x["worker"]:
+        raise PermissionError("disposable evidence retention differs")
     if x["worker"]["campaign"].get("epochs")!=1:
         raise PermissionError("exact one-round scope required")
     return x
@@ -99,10 +104,13 @@ def source_archive():
     return gzip.compress(out.getvalue(),mtime=0)
 
 def no_previous_pod(provider):
-    try:provider.get_pod(PRIOR_POD)
-    except RunPodApiError as e:
-        if e.status_code!=404:raise
-    else:raise PermissionError("previous Anvil Pod remains active")
+    for pod in (PRIOR_POD,"u77x59gzj3tcjh","6rlg2wzs10vgcu","ofzane1k6mck13","xmzzprccgi43z0"):
+        try:provider.get_pod(pod)
+        except RunPodApiError as e:
+            if e.status_code!=404:raise
+        else:raise PermissionError("previous Anvil Pod remains active")
+    if any(str(row.get("name","")).startswith(("hephaestus-anvil-ctde-","hephaestus-anvil-distributed-")) for row in provider.list_pods()):
+        raise PermissionError("competing CTDE Pod remains")
 
 def placement(pricing=None):
     pricing=pricing or ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
@@ -157,6 +165,7 @@ def controller(x,identity,box,root):
     plan=digest(x);provider=provider_for("EU-CZ-1",root/"provider")
     artifacts=FileSystemArtifactStore(root/"objects")
     known=set();receipt_ref=None;failure=None;start=now();selected=None;stage="source_verification"
+    observer=None;telemetry=None;review=None;retained=x["scope"]=="retained_exploratory_one_round_all_five"
     try:
         require_source(x)
         stage="overlay_verification"
@@ -221,6 +230,11 @@ def controller(x,identity,box,root):
             if h["reason"]=="ready":break
             time.sleep(3)
         else:raise TimeoutError("GPU gateway health unavailable")
+        stage="live_telemetry_admission"
+        telemetry_client=DirectAnvilGatewayClient(pod_id,token,deadline,certificate,check)
+        telemetry_client.base=client.base
+        observer=LiveObserver(telemetry_client,box,Path(os.environ["CTDE_RESULT_DIR"]),pod=pod_id,activation=identity.marker,plan_ref=plan)
+        observer.start()
         stage="gateway_setup"
         setup=client.execute("setup",payload)
         if setup!={"source_sha256":intent["source_sha256"],"lock_sha256":lock_hash,"setup_payload_sha256":intent["setup_payload_sha256"]}:
@@ -238,12 +252,15 @@ def controller(x,identity,box,root):
                 or result.get("plan_ref")!=digest(expected_plan)
                 or result.get("rounds")!=1 or set(result.get("roles",{}))!=set(ROLES)
                 or any(r.get("cold_reload_verified") is not True or r.get("changed_parameters",0)<=0 for r in result["roles"].values())
-                or result.get("disposable") is not True or result.get("weights_retained") is not False
-                or result.get("optimizer_retained") is not False):
-            raise RuntimeError("real disposable qualification incomplete")
+                or result.get("disposable") is not (not retained) or result.get("weights_retained") is not retained
+                or result.get("optimizer_retained") is not retained):
+            raise RuntimeError("real population qualification incomplete")
         evidence=result["evidence"]
         if (digest(evidence["document"])!=evidence["sha256"] or len(canonical_bytes(evidence["document"]))!=evidence["bytes"]
                 or evidence["bytes"]>1500000):raise PermissionError("compact receipt differs")
+        if retained:
+            validate_export_receipt(result["export"],frontier_ref=evidence["document"]["frontier_ref"],activation=identity.marker,maximum_bytes=RETAINED["maximum_export_bytes"])
+        elif result.get("export") is not None:raise PermissionError("unexpected population export")
 
     except Exception as e:
         chain=[];cause=e
@@ -255,16 +272,32 @@ def controller(x,identity,box,root):
         failure={"stage":stage,"type":type(e).__name__,"detail":getattr(e,"diagnostic",{}),"cause_chain":chain}
         print("CTDE_CONTROLLER_FAILURE="+json.dumps(failure,sort_keys=True),flush=True)
     finally:
+        # Bounded human inspection, only after exact Pod admission. The watchdog
+        # remains active; never extend the original authorized lease.
+        try:
+            if retained and observer and observer.started:
+                check()
+                review_end=min(deadline,now()+timedelta(seconds=RETAINED["review_seconds"]))
+                review={"pod_id":pod_id,"until":review_end.isoformat(),"receipt_ref":receipt_ref,"failed":failure is not None}
+                print("CTDE_OPERATOR_REVIEW="+json.dumps(review,sort_keys=True),flush=True)
+                while now()<review_end:time.sleep(min(2,max(0,(review_end-now()).total_seconds())))
+        except Exception as exc:print("CTDE_OPERATOR_REVIEW_ERROR="+type(exc).__name__,flush=True)
+        if observer:
+            try:observer.stop_collection()
+            except Exception as exc:print("CTDE_TELEMETRY_STOP_ERROR="+type(exc).__name__,flush=True)
         cleanup=identity.cleanup(provider,known_ids=known)
+        if observer:
+            try:telemetry=observer.finish()
+            except Exception as exc:telemetry={"complete_through_final_drain":False,"error_type":type(exc).__name__}
         terminal={"plan_ref":plan,"activation":identity.marker,"known_pod_ids":sorted(known),
                   "receipt_ref":receipt_ref,"primary_cleanup_confirmed":cleanup,"failure":failure,
-                  "selected":selected,"elapsed_seconds":(now()-start).total_seconds(),"scientific_claim":False}
+                  "selected":selected,"elapsed_seconds":(now()-start).total_seconds(),"telemetry":telemetry,"operator_review":review,"scientific_claim":False}
         box.publish_message("terminal-request",terminal)
         print("CTDE_GPU_MISSION_TERMINAL="+json.dumps(terminal,sort_keys=True),flush=True)
         output=Path(os.environ["CTDE_RESULT_DIR"]);output.mkdir(parents=True,exist_ok=True)
         (output/"terminal.json").write_bytes(canonical_bytes(terminal))
         if receipt_ref:(output/"receipt.json").write_bytes(canonical_bytes(read_verified_json(box,receipt_ref)))
-    if failure:raise SystemExit(1)
+    if failure or not cleanup:raise SystemExit(1)
 
 def watchdog(x,identity,box,root,mode):
     plan=digest(x);provider=provider_for("EU-CZ-1",root/"provider")
