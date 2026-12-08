@@ -76,11 +76,21 @@ def stage_cached_population(manifest,cache,*,volume,deadline,progress=lambda **_
     if digest(manifest)!=ACQUIRED_REF or set(manifest)!=set(ROLES):
         raise PermissionError("five-role manifest differs")
     historical_acquisition(volume)
+    return _copy_cached_population(manifest,cache,volume=volume,deadline=deadline,progress=progress,
+        workers=workers,expected_bytes=57_704_195_176,expected_files=60)
+
+
+def _copy_cached_population(manifest,cache,*,volume,deadline,progress,workers,expected_bytes,expected_files):
+    from concurrent.futures import ThreadPoolExecutor,as_completed
+    from datetime import datetime,timezone
+    from threading import Lock,Event
+    from time import monotonic
+    from anvil_ctde_active_cache import ACQUIRED_PREFIX
     cache=Path(cache)
     if cache.resolve()!=cache or cache.is_relative_to(volume.mount_path):
         raise PermissionError("private local cache required")
     total=sum(item["bytes"] for entry in manifest.values() for item in entry["files"].values())
-    if total!=57_704_195_176 or disk_usage(cache.parent).free<total:
+    if total!=expected_bytes or disk_usage(cache.parent).free<total:
         raise RuntimeError("five-role staging bytes or scratch differs")
     cache.mkdir(mode=0o700,exist_ok=False)
     tasks=[];snapshots={}
@@ -128,7 +138,7 @@ def stage_cached_population(manifest,cache,*,volume,deadline,progress=lambda **_
             for future in futures:future.cancel()
             raise
     for snapshot,items in snapshots.values():validate_offline_index(snapshot,items)
-    if done!=total or files!=60:raise ValueError("population copy incomplete")
+    if done!=total or files!=expected_files:raise ValueError("population copy incomplete")
     return {"schema":"anvil.ctde-population-staging.v1","model_manifest_ref":digest(manifest),
         "roles":sorted(ROLES),"payload_bytes":done,"files":files,"workers":workers,
         "source_sha256_verified_during_copy":True,"local_index_verified":True,
