@@ -14,7 +14,10 @@ WATCHDOG_SECONDS=46*60
 CONTROLLER_SECONDS=41*60
 CPU_SECONDS=8*60
 RESERVE=D("0.60")
-assert MAX_GPU_RATE*D(WATCHDOG_SECONDS)/D(3600)+MAX_CPU_RATE*D(CPU_SECONDS)/D(3600)+RESERVE < CAP
+# Previous CPU-only failed attempt: observed compute estimate $0.001783;
+# conservatively reserve $0.05 pending actual billing.
+PRIOR_ATTEMPT_ALLOWANCE=D("0.05")
+assert MAX_GPU_RATE*D(WATCHDOG_SECONDS)/D(3600)+MAX_CPU_RATE*D(CPU_SECONDS)/D(3600)+RESERVE+PRIOR_ATTEMPT_ALLOWANCE < CAP
 tag=os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
 prefix="native-diagnostic-"+tag
 names={prefix+"-cpu",prefix+"-gpu"}
