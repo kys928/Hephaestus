@@ -44,7 +44,7 @@ jobs:
           with urlopen("https://api.runpod.io/v2/openapi.json",timeout=20) as stream:spec=json.load(stream)
           route=next(p for p in ("/v2/pods","/pods") if p in spec["paths"])
           schema=spec["paths"][route]["post"]["requestBody"]["content"]["application/json"]["schema"]
-          validator=Draft202012Validator(schema,resolver=RefResolver.from_schema(spec))
+          validator=Draft202012Validator({"components":spec["components"],"allOf":[schema]})
           def errors(value):
               return [{"path":list(e.absolute_path),"validator":e.validator,"expected":e.validator_value if e.validator in ("type","minimum","maximum") else None} for e in validator.iter_errors(value)]
           old=errors(body);fixed=dict(body);fixed.pop("mounts",None)
