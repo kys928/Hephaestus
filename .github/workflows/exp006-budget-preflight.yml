@@ -36,6 +36,24 @@ jobs:
               if not v.is_finite() or v<0: raise ValueError("invalid price")
               return v
           api="https://api.runpod.io/v2/"
+          # Compare the digest of the original operator-reported pod ID.
+          # Never publish account pod identifiers or unrelated inventory.
+          import hashlib
+          original_digest="9a1e5c879abe10b62ac77ee54db39fae0b99258f2906d052193005297674b72a"
+          present=False
+          cursor=None
+          complete_pods=False
+          for _ in range(10):
+              page=req(api+"pods?limit=1000"+("&cursor="+quote(cursor,safe="") if cursor else ""))
+              for pod in page["pods"]:
+                  if hashlib.sha256(str(pod["id"]).encode()).hexdigest()==original_digest:present=True
+              if not page["pagination"]["hasNextPage"]:
+                  complete_pods=True
+                  break
+              cursor=page["pagination"]["nextCursor"]
+              if not cursor:break
+          emit(original_pod_present=present,complete_pod_inventory=complete_pods,
+               original_pod_absence_verified=complete_pods and not present)
           vols=req(api+"global-volumes?limit=1000")
           complete=not vols["pagination"]["hasNextPage"]
           emit(global_volume_count=len(vols["globalVolumes"]),complete=complete)
