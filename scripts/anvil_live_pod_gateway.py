@@ -261,6 +261,7 @@ TELEMETRY_STAGES={"gateway_ready","setup","qualify","acquisition_receipt","activ
     "cache_preflight_wait","cache_preflight_verified","nccl_initialization","model_manifest",
     "acquired_cache_readback","acquired_controller_verified","acquired_evaluator_verified",
     "acquired_judge_verified","environment_imports","cuda_qualification"}
+TELEMETRY_STAGES.update({"setup_manifest_verified","setup_assets_linked","setup_environment_imports","setup_ready","setup_payload_received"})
 TELEMETRY_STAGES.update({"cuda_probe","model_staging","cooperative_round","population_export","evidence_retention","evidence_ready","operator_review"})
 TELEMETRY_STAGES.update("replay_"+role+"_"+phase for role in ("diagnosis","planner","controller","evaluator","judge") for phase in ("tokenizer","rows","manifest"))
 TELEMETRY_STAGES.update(role+"_"+phase for role in ("diagnosis","planner","controller","evaluator","judge") for phase in (
@@ -481,7 +482,11 @@ class Gateway:
         terminal = self.root / (name + ".result.json")
         if terminal.exists():
             return json.loads(terminal.read_bytes())
-        return {"status": "running" if (self.root / (name + ".consumed")).exists() else "not_started"}
+        status={"status": "running" if (self.root / (name + ".consumed")).exists() else "not_started"}
+        if name=="setup" and status["status"]=="running":
+            progress=self.root/"setup-progress.json"
+            if progress.is_file():status["progress"]=json.loads(progress.read_bytes())["progress"]
+        return status
 
     def start(self, name, raw):
         if name not in ACTIONS or datetime.now(timezone.utc) >= self.deadline:
@@ -533,8 +538,18 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
     mode=os.environ.get("ANVIL_CTDE_QUALIFICATION")
     ctde=mode in ("distributed-runtime-v1","sequential-runtime-v1")
 
+    baked=os.environ.get("ANVIL_PREBUILT_RUNTIME")=="1"
+    setup_deadline=min(deadline,datetime.fromisoformat(os.environ["ANVIL_SETUP_DEADLINE_UTC"])) if baked else deadline
+
+    def setup_progress(number,stage):
+        if datetime.now(timezone.utc)>=setup_deadline:raise TimeoutError("startup deadline")
+        path=root/"setup-progress.json";tmp=path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"progress":number}));os.replace(tmp,path)
+        telemetry_emit("stage",stage=stage)
+
     def run(args, raw=None, runtime_ref=None, maximum_seconds=600, *, step):
-        remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+        limit=setup_deadline if step=="environment_imports" else deadline
+        remaining = (limit - datetime.now(timezone.utc)).total_seconds()
         if remaining <= 0:
             raise TimeoutError("execution deadline reached")
         env = {k: v for k, v in os.environ.items() if k not in {
@@ -570,6 +585,29 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
 
     def execute(name, raw):
         if name == "setup":
+            if baked:
+                if mode!="sequential-runtime-v1" or raw!=b"{}":
+                    raise PermissionError("dedicated runtime accepts only empty setup command")
+                image_root=Path("/opt/anvil-runtime")
+                manifest_raw=(image_root/"runtime.json").read_bytes()
+                if len(manifest_raw)>8192 or sha256(manifest_raw).hexdigest()!=payload_hash:
+                    raise PermissionError("baked runtime manifest differs")
+                manifest=json.loads(manifest_raw)
+                if (manifest.get("schema")!="anvil.ctde-baked-runtime.v1"
+                    or manifest.get("source_sha256")!=source_hash or manifest.get("lock_sha256")!=lock_hash
+                    or sha256((image_root/"source"/"requirements-anvil-live.lock").read_bytes()).hexdigest()!=lock_hash):
+                    raise PermissionError("baked source or lock differs")
+                setup_progress(1,"setup_manifest_verified")
+                for name in ("source","overlay"):
+                    target=image_root/name
+                    if not target.is_dir() or target.resolve()!=target:raise PermissionError("baked asset absent")
+                    (root/name).symlink_to(target,target_is_directory=True)
+                setup_progress(2,"setup_assets_linked")
+                setup_progress(3,"setup_environment_imports")
+                run([sys.executable,"-u","scripts/anvil_ctde_effective_environment.py",str(root/"overlay")],
+                    step="environment_imports",maximum_seconds=120)
+                setup_progress(4,"setup_ready")
+                return {"source_sha256":source_hash,"lock_sha256":lock_hash,"setup_payload_sha256":payload_hash}
             try:
                 extract_prebuilt_payload(raw,root,source_hash,lock_hash,payload_hash)
             except OSError as error:
@@ -718,7 +756,10 @@ def serve(gateway):
                 limit = MAX_SETUP if name == "setup" else MAX_CAPSULE
                 if not 0 <= size <= limit:
                     raise ValueError("payload length")
+                if name=="setup" and os.environ.get("ANVIL_PREBUILT_RUNTIME")=="1" and size!=2:
+                    raise ValueError("baked image setup must be two bytes")
                 raw = self.rfile.read(size)
+                if name=="setup" and len(raw)==size:telemetry_emit("stage",stage="setup_payload_received")
                 if len(raw) != size:
                     raise ValueError("truncated request")
                 started = gateway.start(name, raw)
