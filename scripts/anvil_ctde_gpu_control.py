@@ -14,6 +14,9 @@ import gzip,json,os,re,subprocess,sys,tarfile,time
 from urllib.error import URLError
 import anvil_global_audit_control as audit
 from anvil_live_pod_gateway import make_prebuilt_payload
+from anvil_ctde_observe import LiveObserver
+from anvil_ctde_cache_preflight import validate_active_preflight
+from anvil_stage_priority_models import MANIFEST_REF
 from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
 from hephaestus.providers.runpod.anvil_ctde_lease import (
     CTDEPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,GPU_SKU,hardware_policy)
@@ -40,7 +43,7 @@ SOURCE_PATHS=("src","scripts","configs/models","configs/research/anvil_runtime_i
 WATCHDOG="anvil-ctde-gpu-watchdog.yml"
 APPROVED_BUDGET=Decimal("4.50")
 APPROVED_SKUS=("NVIDIA A100-SXM4-80GB",)
-PRIOR_PODS=("olthatsslcrsh4","u77x59gzj3tcjh","6rlg2wzs10vgcu")
+PRIOR_PODS=("olthatsslcrsh4","u77x59gzj3tcjh","6rlg2wzs10vgcu","ofzane1k6mck13")
 
 def now():return datetime.now(timezone.utc)
 def load_launch():
@@ -128,7 +131,7 @@ def retain(box,artifacts,doc):
 def controller(x,identity,box,root):
     plan=digest(x);provider=provider_for("EU-CZ-1",root/"provider")
     artifacts=FileSystemArtifactStore(root/"objects")
-    known=set();receipt_ref=None;failure=None;start=now();selected=None;stage="source_verification"
+    known=set();receipt_ref=None;failure=None;start=now();selected=None;stage="source_verification";observer=None;telemetry=None
     try:
         require_source(x)
         overlay=Path(os.environ["CTDE_OVERLAY"]).read_bytes()
@@ -188,6 +191,12 @@ def controller(x,identity,box,root):
             if h["reason"]=="ready":break
             time.sleep(3)
         else:raise TimeoutError("GPU gateway health unavailable")
+        stage="live_telemetry_admission"
+        telemetry_client=DirectAnvilGatewayClient(pod_id,token,deadline,certificate,check)
+        telemetry_client.base=client.base
+        observer=LiveObserver(telemetry_client,box,Path(os.environ["CTDE_RESULT_DIR"]),
+            pod=pod_id,activation=identity.marker,plan_ref=plan)
+        observer.start()
         stage="worker_setup"
         setup=client.execute("setup",payload)
         if setup!={"source_sha256":intent["source_sha256"],"lock_sha256":lock_hash,"setup_payload_sha256":intent["setup_payload_sha256"]}:
@@ -205,10 +214,12 @@ def controller(x,identity,box,root):
             or not isinstance(result.get("gpu_roster"),list) or len(result["gpu_roster"])!=GPU_COUNT
             or [r["role"] for r in result["roles"]]!=["diagnosis","planner"]
             or result["roles"][0].get("full_weight_update") is not True
-            or result["roles"][0].get("checkpoint_restore_verified") is not True
-            or result.get("acquired_cache",{}).get("all_sha256_verified") is not True
-            or result.get("acquired_cache",{}).get("files")!=34):
+            or result["roles"][0].get("checkpoint_restore_verified") is not True):
             raise RuntimeError("real qualification incomplete")
+        validate_active_preflight({"schema":"anvil.ctde-cache-preflight.v2","pod_id":pod_id,
+            "priority_manifest_sha256":MANIFEST_REF,"active_cache":result["active_cache"],
+            "acquired_cache":result["acquired_cache"],"seconds":result["cache_preflight_seconds"]},
+            pod=pod_id,priority_ref=MANIFEST_REF)
     except Exception as e:
         chain=[];cause=e
         while cause is not None and len(chain)<8:
@@ -219,10 +230,16 @@ def controller(x,identity,box,root):
         failure={"stage":stage,"type":type(e).__name__,"detail":getattr(e,"diagnostic",{}),"cause_chain":chain}
         print("CTDE_CONTROLLER_FAILURE="+json.dumps(failure,sort_keys=True),flush=True)
     finally:
+        if observer:
+            try:observer.stop_collection()
+            except Exception as exc:print("CTDE_TELEMETRY_STOP_ERROR="+type(exc).__name__,flush=True)
         cleanup=identity.cleanup(provider,known_ids=known)
+        if observer:
+            try:telemetry=observer.finish()
+            except Exception as exc:telemetry={"complete_through_final_drain":False,"error_type":type(exc).__name__}
         terminal={"plan_ref":plan,"activation":identity.marker,"known_pod_ids":sorted(known),
                   "receipt_ref":receipt_ref,"primary_cleanup_confirmed":cleanup,"failure":failure,
-                  "selected":selected,"elapsed_seconds":(now()-start).total_seconds(),"scientific_claim":False}
+                  "selected":selected,"elapsed_seconds":(now()-start).total_seconds(),"telemetry":telemetry,"scientific_claim":False}
         box.publish_message("terminal-request",terminal)
         print("CTDE_GPU_MISSION_TERMINAL="+json.dumps(terminal,sort_keys=True),flush=True)
         output=Path(os.environ["CTDE_RESULT_DIR"]);output.mkdir(parents=True,exist_ok=True)
