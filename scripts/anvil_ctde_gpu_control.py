@@ -16,7 +16,7 @@ import anvil_global_audit_control as audit
 from anvil_live_pod_gateway import make_prebuilt_payload
 from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
 from hephaestus.providers.runpod.anvil_ctde_lease import (
-    CTDEPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,GPU_SKU)
+    CTDEPodIdentity,BASE_NAME,GPU_COUNT,DISK_GB,DISK_ALLOWANCE,LEASE_SECONDS,MAX_COST,GPU_SKU,count_qualified_regions)
 from hephaestus.providers.runpod.anvil_live_lease import GLOBAL,REGIONAL,IMAGE,CLEANUP_RESERVE_SECONDS,fundable
 from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedWriter
 from hephaestus.providers.runpod.anvil_live_startup import gateway_launch,health_probe
@@ -107,21 +107,12 @@ def placement():
     base="https://api.runpod.io/v2"
     if pricing._request(base+"/global-volumes/"+GLOBAL,"GET",None).get("id")!=GLOBAL:
         raise PermissionError("Global Volume identity differs")
-    rows=pricing._request(base+"/catalog/datacenters","GET",None)
-    rows=rows.get("dataCenters",rows.get("datacenters",[])) if isinstance(rows,dict) else rows
-    from hephaestus.providers.runpod.anvil_hardware import valid_region
-    from concurrent.futures import ThreadPoolExecutor
-    def observe(region):
-        try:
-            d=pricing._request(base+"/catalog/datacenters/"+region+"?include=GPU_AVAILABILITY","GET",None)
-            if d.get("id")!=region:return None
-            hits=[q for q in d.get("gpuAvailability",[]) if q.get("id")==GPU_SKU and q.get("availability") in ("HIGH","MEDIUM","LOW")]
-            return ({"region":region,"stock":hits[0]["availability"]} if len(hits)==1 else None)
-        except Exception:return None
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        candidates=[q for q in pool.map(observe,sorted({r["id"] for r in rows if valid_region(r.get("id"))})) if q]
-    if not candidates:raise RuntimeError("no catalog candidate; no allocation")
-    candidates.sort(key=lambda q:({"HIGH":0,"MEDIUM":1,"LOW":2}[q["stock"]],q["region"]))
+    from urllib.parse import quote
+    catalog=pricing._request(base+"/catalog/gpus/"+quote(GPU_SKU,safe="")+
+        "?include=AVAILABILITY&product=POD&cloud=SECURE&count="+str(GPU_COUNT),"GET",None)
+    candidates=count_qualified_regions(catalog)
+    print("CTDE_COUNT_AWARE_STOCK="+json.dumps({"gpu_count":GPU_COUNT,"candidates":candidates},sort_keys=True),flush=True)
+    if not candidates:raise RuntimeError("no exact two-GPU capacity; no allocation")
     account=pricing.account()
     eligible=[]
     for chosen in candidates:
