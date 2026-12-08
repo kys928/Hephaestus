@@ -1,0 +1,84 @@
+{
+  "controller": {
+    "activation": "03d08885afd2b95eb61d82cd72ffe2128927193d",
+    "baked_setup_verified": true,
+    "cleanup": true,
+    "elapsed_seconds": 204.933363,
+    "failure": null,
+    "gateway_ready_seconds": 44.870102,
+    "known": [
+      "d7bltlnxvddk17"
+    ],
+    "plan_ref": "sha256:8cdc0f827f85f54102d76325068a9064cb2fc9e8c49c3f7533aafc8dc9fb6d83",
+    "result": {
+      "actual_image_start": true,
+      "adapter_sha256": "534d1929d76fc64d07d8d36e85115d5660c113e63b022206bd500d288bdff32c",
+      "amd64": "sha256:240f3380163a6c1e225e9009cfe5fe34c3fe94f2520446d47e59222bcd9b974f",
+      "bf16_cuda_probe": true,
+      "compute_capability": [
+        12,
+        0
+      ],
+      "cuda": "12.8",
+      "full_training_host_ram_gate": true,
+      "full_training_scratch_gate": true,
+      "full_training_scratch_required_bytes": 493174400444,
+      "gateway_ready_seconds": 44.870102,
+      "global_mount_verified": true,
+      "gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+      "host_ram_bytes": 187999997952,
+      "image": "ghcr.io/kys928/hephaestus-anvil-runtime@sha256:4139cb94be35babbc132668338c2f2c37a4e72087fe5e2cfb263e79c9dea4029",
+      "local_index_verified": true,
+      "manifest_ref": "sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885",
+      "model_id": "mistralai/Ministral-3-3B-Reasoning-2512",
+      "model_loaded": true,
+      "optimizer_steps": 0,
+      "parameter_count": 3849090048,
+      "peak_cuda_bytes": 15411076096,
+      "persistent_model_writes": false,
+      "pod_id": "d7bltlnxvddk17",
+      "registry_ref": "sha256:b48e3bb7cdc7f397cbdfb99384786c0d4b9c81e5ef0d404df6575f5a34a01b7d",
+      "revision": "4a36357c811bf511a7b625d132e12f22408aac91",
+      "role": "diagnosis",
+      "schema": "anvil.gpu-startup-probe.v1",
+      "scratch_free_bytes": 536854327296,
+      "setup_verified": true,
+      "source_hashes_verified": true,
+      "staged_bytes": 7732479670,
+      "staged_files": 12,
+      "startup_total_seconds": 190.074897,
+      "torch": "2.8.0+cu128",
+      "training": false,
+      "vram_bytes": 101975851008
+    },
+    "scope": {
+      "amd64": "sha256:240f3380163a6c1e225e9009cfe5fe34c3fe94f2520446d47e59222bcd9b974f",
+      "campaign": "20261208-blackwell-startup-02",
+      "disk_gb": 500,
+      "global_volume": "cmw51pjsk000007l9a0mv1jga",
+      "gpu_count": 1,
+      "image": "ghcr.io/kys928/hephaestus-anvil-runtime@sha256:4139cb94be35babbc132668338c2f2c37a4e72087fe5e2cfb263e79c9dea4029",
+      "lease_seconds": 390,
+      "maximum_pods": 1,
+      "maximum_rate_usd": "2.80",
+      "maximum_usd": "0.31",
+      "persistent_export": false,
+      "region": "EU-CZ-1",
+      "role": "diagnosis",
+      "runtime_manifest": "0d4c0aef94c8cfabceb7dbec78760376fc9a79841641f8de3d2e5004c570ae52",
+      "schema": "anvil.gpu.startup-only.v1",
+      "sku": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+      "startup_seconds": 300,
+      "training": false,
+      "worker_sha256": "7c657cb429a4f5069aac297589de361c9054c754cb352443d95a0e610ccb8a35"
+    }
+  },
+  "watchdog": {
+    "activation": "03d08885afd2b95eb61d82cd72ffe2128927193d",
+    "cleanup": true,
+    "known": [
+      "d7bltlnxvddk17"
+    ],
+    "plan_ref": "sha256:8cdc0f827f85f54102d76325068a9064cb2fc9e8c49c3f7533aafc8dc9fb6d83"
+  }
+}

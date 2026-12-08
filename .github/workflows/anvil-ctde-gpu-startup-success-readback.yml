@@ -1,0 +1,54 @@
+name: Anvil successful GPU startup terminal readback
+on:
+  push:
+    branches: [feature/anvil-integration]
+    paths: [.github/workflows/anvil-ctde-gpu-startup-success-readback.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]'
+      - name: Independently verify frozen terminal receipts and read current account (GET only)
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: |
+          PYTHONPATH=src:scripts python - <<'PY'
+          import json,os,runpy
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from decimal import Decimal
+          from hephaestus.providers.runpod.execution import RunPodApiError
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          ns=runpy.run_path("docs/operations/anvil-ctde-gpu-startup.py")
+          frozen=json.loads(Path("docs/evidence/anvil-ctde-blackwell-startup-20261208/frozen-result.json").read_bytes())
+          t=frozen["controller"];w=frozen["watchdog"];marker=t["activation"];plan=t["plan_ref"]
+          assert marker=="03d08885afd2b95eb61d82cd72ffe2128927193d" and plan==ns["PLAN"]
+          box=ns["mailbox"](marker);intent=box.allocation_intent(plan)
+          assert intent and intent["activation"]==marker and intent["plan_ref"]==plan
+          assert box.read_message("terminal-request")==t and box.read_message("terminal-review")==w
+          assert t["cleanup"] and w["cleanup"] and t["failure"] is None and t["known"]==w["known"]
+          pid=t["known"][0];result=t["result"];ns["verify_result"](result,pid)
+          assert result["adapter_sha256"]=="534d1929d76fc64d07d8d36e85115d5660c113e63b022206bd500d288bdff32c"
+          assert result["full_training_host_ram_gate"] is True and result["full_training_scratch_gate"] is True
+          assert result["startup_total_seconds"]<=300 and result["image"]==ns["IMAGE"]
+          with TemporaryDirectory() as tmp:
+              provider=ns["provider_for"]("EU-CZ-1",Path(tmp))
+              assert not ns["Identity"](marker).discover(provider)
+              try:provider.get_pod(pid)
+              except RunPodApiError as e:assert e.status_code==404
+              else:raise PermissionError("qualified GPU pod remains")
+          a=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]).account()
+          print("CTDE_GPU_STARTUP_SUCCESS_READBACK="+json.dumps({"pod":pid,"absent":True,"cleanup":True,"retained_receipts_match":True,"model_loaded":True,"intent_consumed":True,"balance_usd":str(a.credit_balance_usd),"existing_hourly_usd":str(a.already_spending_usd_per_hour),"autopay":a.autopay_enabled,"allocation":False}),flush=True)
+          PY
