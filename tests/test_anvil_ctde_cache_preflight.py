@@ -65,9 +65,9 @@ def test_worker_preflight_precedes_group_initialization():
     tree=ast.parse((ROOT/"scripts"/"anvil_ctde_gpu_worker.py").read_text())
     main=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="main")
     calls={n.func.id:n.lineno for n in ast.walk(main) if isinstance(n,ast.Call)
-           and isinstance(n.func,ast.Name) and n.func.id in {"verify_base","verify_acquired_cache","await_preflight","init_group"}}
-    assert calls["verify_base"]<calls["await_preflight"]<calls["init_group"]
-    assert calls["verify_acquired_cache"]<calls["await_preflight"]
+           and isinstance(n.func,ast.Name) and n.func.id in {"stage_active_cache","historical_acquisition","await_preflight","init_group"}}
+    assert calls["stage_active_cache"]<calls["await_preflight"]<calls["init_group"]
+    assert calls["historical_acquisition"]<calls["await_preflight"]
 
 def test_fixed_native_failure_categories_without_raw_output():
     g=script("anvil_live_pod_gateway")
@@ -77,3 +77,24 @@ def test_fixed_native_failure_categories_without_raw_output():
         result=g.command_failure("cuda_qualification",CompletedProcess([],1,b"ANVIL_WORKER_STAGE=acquired_controller_verified\n",raw))
         assert result.detail["reason"]==reason
         assert "secret" not in repr(result.detail)
+
+
+def active_receipt():
+    return {"schema":"anvil.ctde-cache-preflight.v2","pod_id":POD,"priority_manifest_sha256":PRIORITY,
+        "seconds":10.0,"active_cache":{"manifest_sha256":PRIORITY,"roles":["diagnosis","planner"],
+            "files":26,"bytes":25602848544,"source_sha256_verified_during_copy":True,"local_index_verified":True,
+            "local_independent_full_readback":False,"workers":4,"seconds":9.0},
+        "acquired_cache":{"manifest_ref":m.ACQUIRED_REF,"receipt_sha256":m.ACQUIRED_RECEIPT,
+            "historical_files":34,"historical_bytes":32101346632,"verification":"historical_receipt_only",
+            "fresh_payload_verification":False,"deferred_roles":["controller","evaluator","judge"]}}
+
+def test_active_receipt_admits_only_actual_verification(tmp_path):
+    p=tmp_path/"active.json";doc=active_receipt();m.publish(p,doc)
+    assert m.await_preflight(p,pod=POD,priority_ref=PRIORITY,deadline=datetime.now(timezone.utc)+timedelta(seconds=5),
+        schema="anvil.ctde-cache-preflight.v2")==doc
+    with pytest.raises(PermissionError):m.validate_active_preflight(receipt(),pod=POD,priority_ref=PRIORITY)
+    for section,key,value in [("active_cache","files",25),("active_cache","source_sha256_verified_during_copy",False),
+            ("active_cache","local_index_verified",False),("active_cache","bytes",0),
+            ("acquired_cache","fresh_payload_verification",True),("acquired_cache","receipt_sha256","wrong")]:
+        bad=deepcopy(doc);bad[section][key]=value
+        with pytest.raises(PermissionError):m.validate_active_preflight(bad,pod=POD,priority_ref=PRIORITY)
