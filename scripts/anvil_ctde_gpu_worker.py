@@ -18,6 +18,7 @@ from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig,global_
 from hephaestus.llm.certified_runtime import VerifiedRoleAdapters
 from anvil_stage_priority_models import MANIFEST_REF,run as verify_base,open_regular,check_stream,validate_offline_index
 from hephaestus.providers.runpod.anvil_hardware import GPU_NAMES,MIN_BYTES
+from hephaestus.providers.runpod.anvil_ctde_lease import hardware_policy,GPU_COUNT,SUPPORTED_COMPUTE_CAPABILITIES
 from anvil_live_pod_gateway import report_worker_error
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -127,12 +128,23 @@ def main():
     torch.manual_seed(271828)
     device,mesh=init_group()
     try:
-        if dist.get_world_size()!=2:raise ValueError("exact two CUDA ranks required")
+        if dist.get_world_size()!=GPU_COUNT:raise ValueError("exact two CUDA ranks required")
         pod=os.environ["RUNPOD_POD_ID"]
         if not re.fullmatch(r"[A-Za-z0-9]{4,40}",pod):raise ValueError("exact Pod identity absent")
         sku=os.environ["ANVIL_GPU_SKU"]
-        if sku not in GPU_NAMES or torch.cuda.get_device_name(device) not in GPU_NAMES[sku] or torch.cuda.get_device_properties(device).total_memory<MIN_BYTES:
-            raise RuntimeError("GPU identity differs")
+        policy=hardware_policy()
+        if (sku not in policy["allowed_skus"] or torch.cuda.get_device_name(device) not in GPU_NAMES[sku]
+            or torch.cuda.get_device_properties(device).total_memory<policy["min_actual_vram_bytes"]
+            or tuple(torch.cuda.get_device_capability(device)) not in SUPPORTED_COMPUTE_CAPABILITIES
+            or not torch.cuda.is_bf16_supported()):
+            raise RuntimeError("GPU capability or identity differs")
+        hardware={"rank":dist.get_rank(),"device":torch.cuda.get_device_name(device),
+                  "vram_bytes":torch.cuda.get_device_properties(device).total_memory,
+                  "compute_capability":list(torch.cuda.get_device_capability(device)),"bf16":True}
+        roster=[None]*GPU_COUNT
+        dist.all_gather_object(roster,hardware)
+        if len({(r["device"],tuple(r["compute_capability"]),r["vram_bytes"]) for r in roster})!=1:
+            raise RuntimeError("homogeneous GPU roster required")
         x=torch.tensor([dist.get_rank()+1.],device=device)
         dist.all_reduce(x)
         if x.item()!=3.:raise RuntimeError("NCCL collective failed")
@@ -149,7 +161,7 @@ def main():
             stage("acquired_cache_readback")
             acquired[0]=verify_acquired_cache(volume)
             with (root/"startup-evidence.json").open("x") as stream:
-                json.dump({"schema":"anvil.ctde-distributed-startup.v1","pod_id":pod,"backend":dist.get_backend(),"world_size":dist.get_world_size(),"collective_sum":x.item(),"acquired_cache":acquired[0]},stream,sort_keys=True)
+                json.dump({"schema":"anvil.ctde-distributed-startup.v1","pod_id":pod,"backend":dist.get_backend(),"world_size":dist.get_world_size(),"collective_sum":x.item(),"gpu_sku":sku,"hardware_policy_ref":digest(policy),"gpu_roster":roster,"acquired_cache":acquired[0]},stream,sort_keys=True)
         dist.broadcast_object_list(acquired,src=0)
         dist.barrier()
         stack,contract=verified_original_roles(registry_digest())
@@ -222,6 +234,7 @@ def main():
             gc.collect();torch.cuda.empty_cache();dist.barrier()
         if dist.get_rank()==0:print("CTDE_REAL_GPU_RESULT="+json.dumps({"schema":"anvil.ctde-real-gpu-qualification.v1",
             "pod_id":pod,"backend":dist.get_backend(),"world_size":2,"torch":torch.__version__,"cuda":torch.version.cuda,
+            "gpu_sku":sku,"hardware_policy_ref":digest(policy),"gpu_roster":roster,
             "roles":receipts,"acquired_cache":acquired[0],"original_specialist_weights_loaded":True,"scientific_collective_learning":False,
             "production_promotion_authorized":False,"ephemeral_checkpoint_removed":True},sort_keys=True),flush=True)
     finally:dist.destroy_process_group()
