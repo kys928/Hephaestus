@@ -60,3 +60,76 @@ def stage_missing(manifest,cache,*,download=urlopen):
         validate_offline_index(snapshot,entry["files"])
     return {"schema":"anvil.ctde-local-staging.v1","model_manifest_ref":digest(manifest),
             "roles":list(MISSING),"payload_bytes":total,"all_bytes_verified":True}
+
+
+def stage_cached_population(manifest,cache,*,volume,deadline,progress=lambda **_:None,workers=8):
+    """One bounded fresh copy of the complete pinned population from Global.
+    No internet download; hashes calculated during the copy. Private local
+    snapshots are the only paths admitted to the sequential loader.
+    """
+    from concurrent.futures import ThreadPoolExecutor,as_completed
+    from datetime import datetime,timezone
+    from threading import Lock,Event
+    from time import monotonic
+    from anvil_ctde_active_cache import historical_acquisition,ACQUIRED_PREFIX
+    from anvil_ctde_cache_preflight import ACQUIRED_REF
+    if digest(manifest)!=ACQUIRED_REF or set(manifest)!=set(ROLES):
+        raise PermissionError("five-role manifest differs")
+    historical_acquisition(volume)
+    cache=Path(cache)
+    if cache.resolve()!=cache or cache.is_relative_to(volume.mount_path):
+        raise PermissionError("private local cache required")
+    total=sum(item["bytes"] for entry in manifest.values() for item in entry["files"].values())
+    if total!=57_704_195_176 or disk_usage(cache.parent).free<total:
+        raise RuntimeError("five-role staging bytes or scratch differs")
+    cache.mkdir(mode=0o700,exist_ok=False)
+    tasks=[];snapshots={}
+    for role,entry in manifest.items():
+        relative=Path("models--"+entry["model_id"].replace("/","--"))/"snapshots"/entry["revision"]
+        source=volume.mount_path/(ACQUIRED_PREFIX if role in MISSING else PRIORITY_DIR)/relative
+        destination=cache/relative
+        if source.resolve(strict=True)!=source:raise PermissionError("cached snapshot path differs")
+        destination.mkdir(parents=True,mode=0o700,exist_ok=False)
+        snapshots[role]=(destination,entry["files"])
+        for name,item in entry["files"].items():
+            if Path(name).name!=name:raise ValueError("invalid model member")
+            tasks.append((source/name,destination/name,item))
+    cores=len(os.sched_getaffinity(0)) if hasattr(os,"sched_getaffinity") else (os.cpu_count() or 1)
+    if type(workers) is not int or not 1<=workers<=8:raise ValueError("worker count outside scope")
+    workers=max(1,min(workers,max(1,cores-2)))
+    lock=Lock();stop=Event();done=0;files=0;start=monotonic();last=start-1
+    def report(force=False):
+        nonlocal last
+        now=monotonic()
+        if force or now-last>=1:
+            progress(done=done,total=total,files=files,total_files=len(tasks),workers=workers,
+                     bytes_per_second=round(done/max(.001,now-start)))
+            last=now
+    def copy(task):
+        nonlocal done,files
+        src,dst,item=task;remaining=item["bytes"];h=sha256()
+        with open_regular(src,remaining) as inp,dst.open("xb") as out:
+            while remaining:
+                if stop.is_set() or datetime.now(timezone.utc)>=deadline:raise TimeoutError("population staging deadline")
+                block=inp.read(min(remaining,8<<20))
+                if not block:raise ValueError("model payload truncated")
+                h.update(block);out.write(block);remaining-=len(block)
+                with lock:done+=len(block);report()
+            if h.hexdigest()!=item["sha256"]:raise ValueError("model payload differs from manifest")
+        if dst.stat().st_size!=item["bytes"]:raise ValueError("staged size differs")
+        dst.chmod(0o400)
+        with lock:files+=1;report(True)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures=[pool.submit(copy,t) for t in sorted(tasks,key=lambda t:-t[2]["bytes"])]
+        try:
+            for future in as_completed(futures):future.result()
+        except BaseException:
+            stop.set()
+            for future in futures:future.cancel()
+            raise
+    for snapshot,items in snapshots.values():validate_offline_index(snapshot,items)
+    if done!=total or files!=60:raise ValueError("population copy incomplete")
+    return {"schema":"anvil.ctde-population-staging.v1","model_manifest_ref":digest(manifest),
+        "roles":sorted(ROLES),"payload_bytes":done,"files":files,"workers":workers,
+        "source_sha256_verified_during_copy":True,"local_index_verified":True,
+        "local_independent_full_readback":False,"seconds":round(monotonic()-start,3)}
