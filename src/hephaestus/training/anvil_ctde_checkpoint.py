@@ -94,3 +94,33 @@ def save_role_checkpoint(root,actor,optimizer,update_receipt,*,reuse_identical=F
         return {"policy_ref":ref,"path":str(target),"manifest":manifest}
     finally:
         if tmp.exists():shutil.rmtree(tmp)
+
+
+class PrivateCheckpointVerifier:
+    """Process-local verification reuse for exclusively owned POSIX scratch.
+    Never serialize the cache or reuse it across restarts or storage boundaries.
+    File identity/size/mtime/ctime changes force a full hash verification.
+    Not a defense against a malicious concurrent privileged writer.
+    """
+    def __init__(self,root):
+        self.root=Path(root).resolve(strict=True)
+        self._verified={}
+    def _snapshot(self,path):
+        if path.parent!=self.root or path.resolve(strict=True)!=path:
+            raise PermissionError("checkpoint outside private workspace")
+        manifest=checkpoint_inventory(path)
+        def stamp(f):
+            s=f.stat()
+            return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns,s.st_mode)
+        return manifest,tuple((n,stamp(path/n)) for n in sorted([*manifest["files"],"manifest.json"]))
+    def __call__(self,path):
+        path=Path(path)
+        manifest,before=self._snapshot(path)
+        ref=digest(manifest)
+        if self._verified.get(ref)==before:return manifest
+        checked=verify_checkpoint(path)
+        after_manifest,after=self._snapshot(path)
+        if checked!=manifest or after_manifest!=manifest or before!=after:
+            raise PermissionError("checkpoint changed during verification")
+        self._verified[ref]=after
+        return checked
