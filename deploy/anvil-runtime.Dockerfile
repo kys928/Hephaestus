@@ -22,10 +22,10 @@ assert sha256((root/"source"/"requirements-anvil-live.lock").read_bytes()).hexdi
 extract_overlay(overlay,root/"overlay")
 (root/"runtime.json").write_bytes(raw)
 PY
+RUN chmod -R a-w /opt/anvil-runtime
 # Preserve the exact qualified base and add only one reusable runtime layer.
 FROM runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851
 COPY --from=assemble /opt/anvil-runtime /opt/anvil-runtime
-RUN chmod -R a-w /opt/anvil-runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 LABEL org.opencontainers.image.source="https://github.com/kys928/Hephaestus" \
       org.opencontainers.image.description="Anvil pinned offline CTDE training runtime"
