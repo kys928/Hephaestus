@@ -261,7 +261,9 @@ TELEMETRY_STAGES={"gateway_ready","setup","qualify","acquisition_receipt","activ
     "cache_preflight_wait","cache_preflight_verified","nccl_initialization","model_manifest",
     "acquired_cache_readback","acquired_controller_verified","acquired_evaluator_verified",
     "acquired_judge_verified","environment_imports","cuda_qualification"}
-TELEMETRY_STAGES.update(role+"_"+phase for role in ("diagnosis","planner") for phase in (
+TELEMETRY_STAGES.update({"cuda_probe","model_staging","cooperative_round","population_export","evidence_retention","evidence_ready","operator_review"})
+TELEMETRY_STAGES.update("replay_"+role+"_"+phase for role in ("diagnosis","planner","controller","evaluator","judge") for phase in ("tokenizer","rows","manifest"))
+TELEMETRY_STAGES.update(role+"_"+phase for role in ("diagnosis","planner","controller","evaluator","judge") for phase in (
     "load","adapter","load_student","load_teacher","shard","sample","rollout","consensus",
     "likelihood","optimizer","optimizer_replay","optimizer_backward","optimizer_preservation",
     "optimizer_clip","optimizer_step","checkpoint","checkpoint_save","checkpoint_restore","complete"))
@@ -546,7 +548,7 @@ def command_executor(root, deadline, source_hash, lock_hash, payload_hash):
         if runtime_ref is not None:
             env["ANVIL_RUNTIME_REF"] = runtime_ref
         try:
-            if mode=="distributed-runtime-v1" and step=="cuda_qualification":
+            if ctde and step=="cuda_qualification":
                 result=stream_distributed(args,cwd=source,env=env,timeout=min(remaining,maximum_seconds),step=step)
             else:
                 result = subprocess.run(args, cwd=source, env=env, input=raw, capture_output=True,
@@ -765,7 +767,7 @@ if __name__ == "__main__":
                           command_executor(root, deadline, os.environ["ANVIL_SOURCE_SHA256"],
                                            os.environ["ANVIL_PACKAGE_LOCK_SHA256"],
                                            os.environ["ANVIL_SETUP_PAYLOAD_SHA256"]))
-        if os.environ.get("ANVIL_CTDE_QUALIFICATION")=="distributed-runtime-v1":
+        if os.environ.get("ANVIL_CTDE_QUALIFICATION") in ("distributed-runtime-v1","sequential-runtime-v1"):
             fd=os.open(root/"telemetry.jsonl",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
             os.environ["ANVIL_TELEMETRY_PATH"]=str(root/"telemetry.jsonl")
             telemetry_emit("stage",stage="gateway_ready")
