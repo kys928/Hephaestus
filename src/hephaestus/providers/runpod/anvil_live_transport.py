@@ -5,7 +5,7 @@ import ipaddress
 import ssl
 import json
 import re
-from time import sleep
+from time import sleep, monotonic
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler
 
@@ -84,14 +84,54 @@ class AnvilGatewayClient:
         req = Request(self.base + path, data=raw, headers={
             "Authorization": "Bearer " + self.token, "Content-Type": "application/octet-stream",
         }, method="GET" if raw is None else "POST")
-        socket_timeout = 3 if path.startswith("/telemetry/") else (90 if path == "/execute/setup" else 20)
+        socket_timeout = 3 if path.startswith("/telemetry/") else (10 if path == "/execute/setup" and raw == b"{}" else 90 if path == "/execute/setup" else 5 if path == "/result/setup" else 20)
         with self.opener.open(req, timeout=min(socket_timeout, remaining)) as response:
             body = response.read(2 * 1024 * 1024 + 1)
             if len(body) > 2 * 1024 * 1024:
                 raise ValueError("worker result exceeds payload ceiling")
             return json.loads(body)
 
+    def execute_setup(self, raw, *, deadline, no_progress_seconds=60):
+        """One POST; bounded observation, not a retry or a heartbeat-based extension."""
+        if deadline.tzinfo is None or not 0<no_progress_seconds<=60:
+            raise ValueError("invalid setup time budget")
+        original=self.deadline
+        self.deadline=min(original,deadline,datetime.now(timezone.utc)+timedelta(seconds=300))
+        last_progress=monotonic();last_stage=-1
+        try:
+            try:
+                self.request("/execute/setup",raw)
+            except HTTPError as exc:
+                if exc.code!=409 and exc.code<500:raise
+                print("CTDE_SETUP_POST_AMBIGUOUS=http_"+str(exc.code),flush=True)
+            except (URLError,TimeoutError,OSError) as exc:
+                print("CTDE_SETUP_POST_AMBIGUOUS="+type(exc).__name__,flush=True)
+            while datetime.now(timezone.utc)<self.deadline:
+                if monotonic()-last_progress>=no_progress_seconds:
+                    raise TimeoutError("setup made no progress; terminate allocation")
+                try:
+                    result=self.request("/result/setup")
+                except HTTPError as exc:
+                    if exc.code<500:raise
+                    sleep(1);continue
+                except (URLError,TimeoutError,OSError):
+                    sleep(1);continue
+                if result.get("status")=="complete":return result["result"]
+                if result.get("status")=="failed":raise WorkerOperationFailure("setup",result)
+                if result.get("status") not in ("running","not_started"):
+                    raise ValueError("unexpected setup status")
+                progress=result.get("progress",0 if result["status"]=="running" else -1)
+                if type(progress) is not int or not -1<=progress<=4 or progress<last_stage:
+                    raise ValueError("invalid setup progress")
+                if progress>last_stage:
+                    last_stage=progress;last_progress=monotonic()
+                    print("CTDE_SETUP_PROGRESS="+json.dumps({"phase":progress,"status":result["status"]}),flush=True)
+                sleep(1)
+            raise TimeoutError("five-minute startup deadline reached")
+        finally:self.deadline=original
+
     def execute(self, name, raw):
+        if name=="setup":return self.execute_setup(raw,deadline=self.deadline)
         if name not in {"setup", "qualify", "slot-0", "slot-1", "slot-2", "slot-3"}:
             raise ValueError("unknown bounded worker operation")
         try:
