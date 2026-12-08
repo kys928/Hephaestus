@@ -1,0 +1,60 @@
+name: Bounded GPU availability and budget preflight (read only)
+on:
+  push:
+    branches: [ops/exp006-budget-preflight-20261208]
+    paths: ['.github/workflows/exp006-budget-preflight.yml']
+permissions: {contents: read}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+    steps:
+      - name: Read provider catalog, mount availability and budget feasibility
+        shell: bash
+        run: |
+          python3 -u - <<'PY'
+          import json,os,urllib.request,urllib.error,decimal
+          from urllib.parse import quote
+          D=decimal.Decimal
+          CAP=D("2.99")
+          RESERVE=D("0.30")
+          token=os.environ.get("RUNPOD_API_KEY")
+          if not token: raise SystemExit("CREDENTIAL_PRESENT=false")
+          print("CREDENTIAL_PRESENT=true")
+          def emit(**kw): print(json.dumps(kw,sort_keys=True),flush=True)
+          def req(url,data=None):
+              r=urllib.request.Request(url,data=json.dumps(data).encode() if data is not None else None,
+                  headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+              try:
+                  with urllib.request.urlopen(r,timeout=20) as f: return json.load(f)
+              except urllib.error.HTTPError as e: raise RuntimeError("HTTP_"+str(e.code)) from None
+          def usd(v):
+              if isinstance(v,bool) or v is None: raise ValueError("invalid price")
+              v=D(str(v))
+              if not v.is_finite() or v<0: raise ValueError("invalid price")
+              return v
+          api="https://api.runpod.io/v2/"
+          vols=req(api+"global-volumes?limit=1000")
+          complete=not vols["pagination"]["hasNextPage"]
+          emit(global_volume_count=len(vols["globalVolumes"]),complete=complete)
+          a=req("https://api.runpod.io/graphql",{"query":"query HephaestusReadOnlyBudget { myself { clientBalance currentSpendPerHr isAutoPayEnabled } }"})
+          if a.get("errors"):raise RuntimeError("budget_query_failed")
+          me=a["data"]["myself"]
+          balance=usd(me["clientBalance"])
+          spend=usd(me["currentSpendPerHr"])
+          emit(prepaid_balance_at_least_cap=balance>=CAP,existing_spend_positive=spend>0,autopay_enabled=bool(me["isAutoPayEnabled"]))
+          c=req(api+"catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1")
+          rows=[]
+          for g in c["gpus"]:
+              if g.get("secure") is not True or type(g.get("memory")) is not int or g["memory"]<80:continue
+              try:p=usd(g["price"]["secure"])
+              except (ValueError,TypeError,KeyError,decimal.InvalidOperation):continue
+              level=g.get("availability")
+              if p<=0 or level not in ("LOW","MEDIUM","HIGH"):continue
+              mins=int((CAP-RESERVE)*60/p)
+              rows.append({"gpu":g["id"],"memory_gb":g["memory"],"availability":level,"compute_quote_usd_per_hour":float(p),"compute_only_minutes_with_reserve":mins})
+          for x in sorted(rows,key=lambda a:a["compute_quote_usd_per_hour"])[:8]:emit(candidate=x)
+          emit(eligible_catalog_count=len(rows),owner_cap_usd=float(CAP),illustrative_reserve_usd=float(RESERVE),pod_allocations=0,release_authorized=False,quote_scope="catalog only; storage, placement, watchdog and prerequisite not verified")
+          PY
