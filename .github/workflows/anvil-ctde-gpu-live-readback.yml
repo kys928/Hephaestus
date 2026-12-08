@@ -1,4 +1,5 @@
-name: Anvil exact count-aware GPU placement regression
+name: Anvil final A40 count-aware preflight
+# Operator requested one final A40 attempt before generalizing hardware.
 on:
   push:
     branches: [feature/anvil-integration]
