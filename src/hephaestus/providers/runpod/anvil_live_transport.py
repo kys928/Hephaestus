@@ -23,14 +23,14 @@ class WorkerOperationFailure(RuntimeError):
         allowed_reasons={"archive_rejected","lock_mismatch","externally_managed_environment","disk_exhausted","dependency_hash_mismatch","dependency_unavailable",
                          "network_or_dns","tls_certificate","package_conflict","permission_denied","nonzero_exit",
                          "timeout","process_start_failed","output_ceiling","filesystem_failure","import_failure","effective_environment_mismatch",
-                         "native_library","cuda_out_of_memory","cuda_runtime","generation_timeout","model_integrity","global_mount","replay_manifest_mismatch","replay_token_boundary","likelihood_replay_mismatch","grammar_mask_mismatch","actor_prompt_invalid"}
+                         "native_library","cuda_out_of_memory","cuda_runtime","generation_timeout","model_integrity","global_mount","replay_manifest_mismatch","replay_token_boundary","likelihood_replay_mismatch","grammar_mask_mismatch","actor_prompt_invalid","nccl_collective_timeout","cache_preflight_timeout","worker_signal_exit"}
         allowed_stages = {"environment_imports", "cuda_probe", "global_mount", "model_manifest", "diagnosis_adapter",
                           "diagnosis_load", "planner_adapter", "planner_load", "capsule_verification",
                           "specialist_inference"}
         allowed_stages.update({"model_staging","cooperative_round","evidence_retention"})
         allowed_stages.update("replay_"+role+"_"+part for role in ("judge","diagnosis","planner","controller","evaluator") for part in ("tokenizer","rows","manifest"))
         allowed_stages.update(role+"_"+part for role in ("diagnosis","planner") for part in ("sample","rollout","consensus","likelihood","optimizer","checkpoint"))
-        allowed_stages.add("acquired_cache_readback")
+        allowed_stages.update({"acquired_cache_readback","cache_preflight_verified"})
         allowed_stages.update("acquired_"+role+"_verified" for role in ("controller","evaluator","judge"))
         allowed_exceptions = {"TypeError", "ValueError", "PermissionError", "FileNotFoundError", "OSError",
                               "RuntimeError", "KeyError", "ImportError", "ModuleNotFoundError", "TimeoutError",
