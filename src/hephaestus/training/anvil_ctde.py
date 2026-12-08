@@ -135,9 +135,13 @@ def optimize_role(actor,optimizer,records,replay_rows,*,role_weight=.5,kl_weight
     if not params:raise ValueError("no trainable specialist parameters")
     if {id(p) for g in optimizer.param_groups for p in g["params"]}!={id(p) for p in params}:
         raise PermissionError("optimizer owns wrong specialist parameters")
+    progress=getattr(actor,"progress",None)
+    def observe(phase,done,total):
+        if callable(progress):progress(phase,done,total)
     losses=[]
     optimizer.zero_grad(set_to_none=True)
-    for transition,advantage in records:
+    for index,(transition,advantage) in enumerate(records):
+        observe("optimizer_replay",index,len(records))
         if transition.role!=actor.identity.role or not isfinite(advantage):
             raise ValueError("role credit assignment mismatch")
         lp=actor.logprob(transition.observation,transition.sample)
@@ -150,22 +154,29 @@ def optimize_role(actor,optimizer,records,replay_rows,*,role_weight=.5,kl_weight
         a=lp.new_tensor(advantage)
         loss=-torch.minimum(ratio*a,torch.clamp(ratio,1-clip,1+clip)*a)
         if not torch.isfinite(loss):raise FloatingPointError("nonfinite cooperative loss")
+        observe("optimizer_backward",index,len(records))
         (loss/len(records)).backward()
+        observe("optimizer_backward",index+1,len(records))
         losses.append(float(loss.detach()))
     cooperative=mean(losses)
     role_values=[];kl_values=[]
-    for row in replay_rows:
+    for index,row in enumerate(replay_rows):
+        observe("optimizer_preservation",index,len(replay_rows))
         role_nll,teacher_kl=actor.preservation_loss([row])
         preservation=role_weight*role_nll+kl_weight*teacher_kl
         if not torch.isfinite(preservation):raise FloatingPointError("nonfinite role preservation loss")
         (preservation/len(replay_rows)).backward()
+        observe("optimizer_preservation",index+1,len(replay_rows))
         role_values.append(float(role_nll.detach()));kl_values.append(float(teacher_kl.detach()))
     role_nll,teacher_kl=mean(role_values),mean(kl_values)
     total=cooperative+role_weight*role_nll+kl_weight*teacher_kl
+    observe("optimizer_clip",0,1)
     norm=torch.nn.utils.clip_grad_norm_(params,grad_clip,error_if_nonfinite=True)
     if hasattr(norm,"full_tensor"):norm=norm.full_tensor()
     if hasattr(actor,"dirty"):actor.dirty=True
+    observe("optimizer_step",0,1)
     optimizer.step()
+    observe("optimizer_step",1,1)
     return {"role":actor.identity.role,"cooperative_loss":cooperative,
             "role_nll":role_nll,"teacher_kl":teacher_kl,
             "total_loss":total,"gradient_norm":float(norm),"optimizer_updates":1,
