@@ -61,7 +61,10 @@ def load_launch():
         raise PermissionError("qualification authorization changed")
     if x["scope"]=="retained_exploratory_one_round_all_five":
         retained_scope(x["worker"])
-        if not dedicated_image(x.get("runtime_image")) or not re.fullmatch(r"[a-f0-9]{64}",x.get("runtime_manifest_sha256","")):
+        if (not dedicated_image(x.get("runtime_image")) or not re.fullmatch(r"[a-f0-9]{64}",x.get("runtime_manifest_sha256",""))
+            or not re.fullmatch(r"[a-f0-9]{40}",x.get("image_source",""))
+            or type(x.get("image_build_run_id")) is not int
+            or not re.fullmatch(r"sha256:[a-f0-9]{64}",x.get("runtime_amd64_digest",""))):
             raise PermissionError("dedicated digest-pinned runtime required")
         if x.get("persistent_storage_approved") is not True or x.get("maximum_persistent_bytes")!=RETAINED["maximum_export_bytes"]:
             raise PermissionError("separate persistent storage authorization required")
@@ -88,6 +91,14 @@ def require_source(x):
         or run.get("head_branch")!="feature/anvil-integration" or run.get("event")!="push"):
         raise PermissionError("pinned-image qualification is not successful for the approved source")
     subprocess.run(["git","diff","--quiet",x["qualified_source"],"HEAD","--",*SOURCE_PATHS],cwd=ROOT,check=True)
+    if x["scope"]=="retained_exploratory_one_round_all_five":
+        build=audit.read_json(audit.GITHUB+"/actions/runs/"+str(x["image_build_run_id"]),os.environ["GITHUB_TOKEN"])
+        if (build.get("conclusion")!="success" or build.get("head_sha")!=x["image_source"]
+            or build.get("path")!=".github/workflows/anvil-ctde-sequential-image-cpu.yml"):
+            raise PermissionError("original baked image build not qualified")
+        changed=set(subprocess.check_output(["git","diff","--name-only",x["image_source"],x["qualified_source"],"--",*SOURCE_PATHS],cwd=ROOT,text=True).splitlines())
+        if not changed<={"scripts/anvil_ctde_registry.py","scripts/anvil_ctde_sequential_control.py"}:
+            raise PermissionError("baked training source changed outside host registry admission")
     if subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()!=os.environ["GITHUB_SHA"]:
         raise PermissionError("checkout differs from activation")
 
@@ -96,11 +107,12 @@ def load_image_receipt(x):
     if path.stat().st_size>16384:raise PermissionError("runtime image receipt exceeds bound")
     row=json.loads(path.read_bytes());manifest=row["runtime_manifest"]
     if (row.get("schema")!="anvil.ctde-runtime-image-receipt.v1" or row.get("image")!=x["runtime_image"]
-        or row.get("source_commit")!=x["qualified_source"] or row.get("registry_digest_verified") is not True
+        or row.get("source_commit")!=x["image_source"] or row.get("registry_digest_verified") is not True or row.get("full_anonymous_pull_verified") is not True
+        or row.get("amd64_manifest_digest")!=x["runtime_amd64_digest"]
         or not dedicated_image(row["image"]) or row.get("runtime_manifest_sha256")!=x["runtime_manifest_sha256"]
         or sha256(canonical_bytes(manifest)).hexdigest()!=x["runtime_manifest_sha256"]
         or manifest.get("schema")!="anvil.ctde-baked-runtime.v1"
-        or manifest.get("source_commit")!=x["qualified_source"]
+        or manifest.get("source_commit")!=x["image_source"]
         or not re.fullmatch(r"[a-f0-9]{64}",manifest.get("source_sha256",""))
         or manifest.get("overlay_sha256")!=x["overlay_sha256"]
         or manifest.get("lock_sha256")!=sha256((ROOT/"requirements-anvil-live.lock").read_bytes()).hexdigest()):
@@ -211,7 +223,9 @@ def controller(x,identity,box,root):
         if retained:
             image_receipt=load_image_receipt(x)
             from anvil_ctde_registry import verify_public_image
-            print("CTDE_PUBLIC_RUNTIME_VERIFIED="+json.dumps(verify_public_image(image),sort_keys=True),flush=True)
+            registry=verify_public_image(image)
+            if registry["amd64_manifest_digest"]!=x["runtime_amd64_digest"]:raise PermissionError("AMD64 image differs from qualified pull")
+            print("CTDE_PUBLIC_RUNTIME_VERIFIED="+json.dumps(registry,sort_keys=True),flush=True)
             source_hash=image_receipt["runtime_manifest"]["source_sha256"]
             payload_hash=x["runtime_manifest_sha256"];payload=b"{}"
         else:
