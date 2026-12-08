@@ -73,7 +73,7 @@ def watchdog():
     ok=cleanup()
     emit(watchdog_confirmed_absent=ok)
     return 0 if ok else 1
-def exec_in(pid,command,deadline):
+def exec_in(pid,command,deadline,phase="exec"):
     require(time.monotonic()<deadline,"controller_deadline")
     until=min(deadline,time.monotonic()+45)
     while True:
@@ -81,7 +81,9 @@ def exec_in(pid,command,deadline):
             r=call("POST","pods/"+pid+"/exec",{"command":command,"timeoutSeconds":25},timeout=35)
             break
         except RuntimeError as e:
-            if str(e) not in ("provider_http_409","provider_http_503") or time.monotonic()>=until:raise
+            if str(e) not in ("provider_http_409","provider_http_503") or time.monotonic()>=until:
+                emit(exec_failure_phase=phase,argument_count=len(command),max_argument_bytes=max(len(x.encode()) for x in command),http_status=str(e))
+                raise
             time.sleep(3)
     require(not r.get("timedOut") and not r.get("truncated") and r.get("exitCode")==0,"worker_exec_failed")
     return r["stdout"].strip()
@@ -98,18 +100,19 @@ def read_private_payload():
 def transfer(pid,raw,path,deadline):
     # No private bytes in logs. Each chunk has an exclusive filename; no retry
     # after ambiguous execution. Assemble only after all chunks succeed.
-    chunks=[raw[i:i+4096] for i in range(0,len(raw),4096)]
+    chunks=[raw[i:i+1200] for i in range(0,len(raw),1200)]
     for i,c in enumerate(chunks):
         cmd=["python","-c","import sys,base64,pathlib; p=pathlib.Path(sys.argv[1]); f=p.open('xb'); f.write(base64.b64decode(sys.argv[2],validate=True)); f.close(); print('ok')",path+".part"+str(i),base64.b64encode(c).decode()]
-        require(exec_in(pid,cmd,deadline)=="ok","payload_chunk_failed")
+        require(exec_in(pid,cmd,deadline,phase="transfer_chunk")=="ok","payload_chunk_failed")
     cmd=["python","-c","import sys,pathlib,hashlib; p=pathlib.Path(sys.argv[1]); f=p.open('xb'); [f.write(pathlib.Path(str(p)+'.part'+str(i)).read_bytes()) for i in range(int(sys.argv[2]))]; f.close(); print(hashlib.sha256(p.read_bytes()).hexdigest())",path,str(len(chunks))]
-    require(exec_in(pid,cmd,deadline)==hashlib.sha256(raw).hexdigest(),"worker_payload_digest_mismatch")
+    require(exec_in(pid,cmd,deadline,phase="transfer_assemble")==hashlib.sha256(raw).hexdigest(),"worker_payload_digest_mismatch")
 def check_mount(pid,deadline):
     cmd=["python","-c","import pathlib,sys; assert any(l.split()[4]==sys.argv[1] for l in pathlib.Path('/proc/self/mountinfo').read_text().splitlines()); print('mounted')",mount]
-    require(exec_in(pid,cmd,deadline)=="mounted","mount_not_present")
+    require(exec_in(pid,cmd,deadline,phase="mount_check")=="mounted","mount_not_present")
+    emit(mount_verified=True)
 def start_process(pid,args,deadline):
     cmd=["python","-c","import subprocess,sys,os; f=open('/tmp/native-worker.log','xb'); e=dict(os.environ); e.pop('HF_TOKEN',None); e.pop('HUGGINGFACE_HUB_TOKEN',None); subprocess.Popen(sys.argv[1:],stdin=subprocess.DEVNULL,stdout=f,stderr=f,env=e,start_new_session=True); print('started')",*args]
-    require(exec_in(pid,cmd,deadline)=="started","worker_start_failed")
+    require(exec_in(pid,cmd,deadline,phase="launch_process")=="started","worker_start_failed")
 def ready(body,volume_id,kind,max_rate,deadline):
     require(time.monotonic()<deadline-90,"insufficient_time_for_start")
     pod=call("POST","pods",body)
@@ -172,7 +175,14 @@ def controller():
         cpu_deadline=min(deadline,time.monotonic()+CPU_SECONDS-60)
         attempted=True
         pid=ready(dict(common,name=prefix+"-cpu",cpu={"id":cpu,"vcpuCount":8},image="python:3.11-slim",disk=60),volume_id,"CPU",MAX_CPU_RATE,cpu_deadline)
-        transfer(pid,Path("ops/verified_artifact_cache_worker.py").read_bytes(),"/tmp/cache-worker.py",cpu_deadline)
+        # Reuse the exact CPU installation method demonstrated in the successful
+        # cache admission probe (47539137728), not the private binary transfer.
+        source=Path("ops/verified_artifact_cache_worker.py").read_text()
+        chunks=[source[i:i+2000] for i in range(0,len(source),2000)]
+        writer="import pathlib,sys,hashlib; p=pathlib.Path('/tmp/cache-worker.py'); p.write_text(''.join(sys.argv[1:])); print(hashlib.sha256(p.read_bytes()).hexdigest())"
+        actual=exec_in(pid,["python","-c",writer,*chunks],cpu_deadline,phase="install_cache_worker")
+        require(actual==hashlib.sha256(source.encode()).hexdigest(),"worker_identity_mismatch")
+        emit(cache_worker_installed=True)
         start_process(pid,["timeout","--kill-after=10s",str(max(10,int(cpu_deadline-time.monotonic()-10)))+"s","python","-u","/tmp/cache-worker.py","--verify",publication,manifest],cpu_deadline)
         prior=None
         while time.monotonic()<cpu_deadline:
