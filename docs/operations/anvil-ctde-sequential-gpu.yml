@@ -1,5 +1,5 @@
 # Inactive. Activate only with exact successful CPU image qualification and one-use launch record.
-name: Anvil one-round sequential real GPU qualification
+name: Anvil retained five-specialist exploratory training
 on:
   push:
     branches: [feature/anvil-integration]
@@ -29,17 +29,17 @@ jobs:
           echo "run_id=$(python -c 'import json;print(json.load(open("configs/research/anvil_ctde_sequential_launch.json"))["cpu_run_id"])')" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: anvil-ctde-qualified-overlay
+          name: anvil-ctde-runtime-image
           run-id: ${{ steps.qualification.outputs.run_id }}
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/ctde-overlay
-      - name: Execute one bounded real-model sequential qualification
+          path: ${{ runner.temp }}/ctde-image
+      - name: Execute one bounded retained cooperative training round
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
           RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
-          CTDE_OVERLAY: ${{ runner.temp }}/ctde-overlay/overlay.tar.gz
+          CTDE_IMAGE_RECEIPT: ${{ runner.temp }}/ctde-image/runtime-image.json
           CTDE_RESULT_DIR: ${{ runner.temp }}/ctde-result
         run: python scripts/anvil_ctde_sequential_control.py controller
       - uses: actions/upload-artifact@v4
