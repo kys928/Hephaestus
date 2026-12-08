@@ -113,7 +113,7 @@ class LazyPolicy:
         return self.runtime.sample(self.identity,observation,seed,max_tokens)
 
 class SequentialRuntime:
-    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True,verify_reload=False):
+    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True,verify_reload=False,report=None):
         self.root=Path(root).resolve()
         self.root.mkdir(parents=True,exist_ok=True)
         self.load_actor=load_actor
@@ -123,7 +123,7 @@ class SequentialRuntime:
         self.ref=digest({"schema":"anvil.ctde-sequential-runtime.v1","execution_ref":execution_ref,
                          "adamw":self.adamw,"activation_checkpointing":self.activation_checkpointing,
                          "verify_reload":self.verify_reload})
-        self._active=None
+        self._active=None;self.report=report or (lambda role,phase:None)
 
     def policy(self,role,ref):
         return LazyPolicy(self,PolicyIdentity(role,ref))
@@ -145,6 +145,7 @@ class SequentialRuntime:
 
     def _load(self,identity,training):
         self.release()
+        self.report(identity.role,"load")
         actor=self.load_actor(identity,training)
         if actor.identity!=identity or getattr(actor,"dirty",False):
             raise PermissionError("actor loader returned a different or dirty policy")
@@ -153,6 +154,7 @@ class SequentialRuntime:
     def sample(self,identity,observation,seed,max_tokens):
         if self._active is None or self._active.identity!=identity:
             self._active=self._load(identity,False)
+        self.report(identity.role,"rollout")
         return self._active.sample(observation,seed,max_tokens=max_tokens)
 
     def update(self,identity,records,replay,rows,*,restore_optimizer):
@@ -176,6 +178,7 @@ class SequentialRuntime:
                 state=torch.load(self.path(identity)/"optimizer.pt",map_location="cpu",weights_only=True)
                 optimizer.load_state_dict(state)
                 state=None
+            self.report(identity.role,"optimizer")
             receipt=optimize_role(actor,optimizer,records,rows,replay_admission=replay.admits)
             receipt.update(role_replay_manifest_ref=replay.manifest_ref,
                            changed_parameters=optimizer.changed_parameters,
@@ -183,6 +186,7 @@ class SequentialRuntime:
                            optimizer_device="cpu",teacher_cache_bytes=teacher_cache_bytes,
                            peak_cuda_allocated_bytes=(torch.cuda.max_memory_allocated() if torch.cuda.is_available() else 0))
             expected=(tensor_fingerprint(actor.model.state_dict()),tensor_fingerprint(optimizer.state_dict())) if self.verify_reload else None
+            self.report(identity.role,"checkpoint_save")
             checkpoint=save_role_checkpoint(self.root,actor,optimizer,receipt,reuse_identical=True)
             if checkpoint["policy_ref"]==identity.checkpoint_ref:
                 raise RuntimeError("update did not publish a new checkpoint")
@@ -190,6 +194,7 @@ class SequentialRuntime:
                 del actor,optimizer
                 actor=None;optimizer=None
                 self.release()
+                self.report(identity.role,"checkpoint_restore")
                 updated=PolicyIdentity(identity.role,checkpoint["policy_ref"])
                 self.verify(updated)
                 actor=self._load(updated,True)
@@ -202,6 +207,7 @@ class SequentialRuntime:
                 if observed!=expected:raise RuntimeError("cold checkpoint state differs from updated tensors")
                 checkpoint["cold_reload_verified"]=True
                 checkpoint["tensor_fingerprints"]={"model":expected[0],"optimizer":expected[1]}
+            self.report(identity.role,"complete")
             return receipt,checkpoint
         finally:
             del actor,optimizer,state
