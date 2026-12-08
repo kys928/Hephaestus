@@ -15,6 +15,7 @@ from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity
 from hephaestus.providers.runpod.anvil_live_startup import health_probe,CPU_CONTROL_ENV_KEYS
 from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient,new_session_tls
 from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing,usd
+from hephaestus.providers.runpod.execution import no_pod_mounts,validate_create_mounts,RunPodApiError
 
 IMAGE="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:4139cb94be35babbc132668338c2f2c37a4e72087fe5e2cfb263e79c9dea4029"
 CHILD="sha256:240f3380163a6c1e225e9009cfe5fe34c3fe94f2520446d47e59222bcd9b974f"
@@ -37,7 +38,7 @@ def check(identity,pod):
     identity.owned(pod);cpu=pod.get("cpu") or {}
     if not (cpu.get("id")=="cpu3c" and cpu.get("vcpuCount")==2 and not pod.get("gpu")
         and pod.get("dataCenterId")==REGION and pod.get("cloud")=="SECURE"
-        and pod.get("image")==IMAGE and pod.get("disk")==5 and not pod.get("mounts")
+        and pod.get("image")==IMAGE and pod.get("disk")==5 and no_pod_mounts(pod.get("mounts"))
         and 0<usd(pod.get("costPerHr",pod.get("cost")))<=MAX_RATE-DISK_ALLOWANCE):
         raise PermissionError("pull-only CPU placement differs")
     return pod
@@ -106,15 +107,16 @@ def main(mode):
             if (deadline-now()).total_seconds()<180:raise TimeoutError("insufficient pull window")
             token=token_hex(32);print("::add-mask::"+token,flush=True)
             certificate,tls=new_session_tls(deadline);print("::add-mask::"+tls["ANVIL_TLS_KEY_B64"],flush=True)
-            box.consume_allocation(PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":PLAN,"activation":marker,
-                "placement":SCOPE,"deadline":deadline.isoformat()})
             body={"name":BASE,"cpu":{"id":"cpu3c","vcpuCount":2},"cloud":"SECURE","dataCenterIds":[REGION],
-                "image":IMAGE,"disk":5,"mounts":[],"ports":["8787/tcp"],
+                "image":IMAGE,"disk":5,"ports":["8787/tcp"],
                 "entrypoint":["python","-u"],"cmd":["/opt/anvil-runtime/source/scripts/anvil_live_pod_gateway.py"],
                 "env":{**tls,**{k:"" for k in CPU_CONTROL_ENV_KEYS},"ANVIL_LIVE_ACTIVATION":marker,
                 "ANVIL_CTDE_QUALIFICATION":"sequential-runtime-v1","ANVIL_PREBUILT_RUNTIME":"1","ANVIL_LIVE_TOKEN":token,
                 "ANVIL_DEADLINE_UTC":deadline.isoformat(),"ANVIL_SETUP_DEADLINE_UTC":deadline.isoformat(),
                 "ANVIL_SOURCE_SHA256":SOURCE,"ANVIL_PACKAGE_LOCK_SHA256":LOCK,"ANVIL_SETUP_PAYLOAD_SHA256":MANIFEST}}
+            validate_create_mounts(body)
+            box.consume_allocation(PLAN,{"schema":"anvil.first-live-allocation-intent.v1","plan_ref":PLAN,"activation":marker,
+                "placement":SCOPE,"deadline":deadline.isoformat()})
             stage="create";allocated=now()
             response=provider._create_pod(body,operation_id=marker)
             pid=response["id"]
@@ -142,6 +144,8 @@ def main(mode):
             print("CTDE_RUNPOD_IMAGE_PULL="+json.dumps(result,sort_keys=True),flush=True)
         except Exception as exc:
             failure={"stage":stage,"type":type(exc).__name__}
+            if isinstance(exc,RunPodApiError) and exc.status_code is not None:
+                failure["http_status"]=exc.status_code
             print("CTDE_CPU_PULL_FAILURE="+json.dumps(failure),flush=True)
         finally:
             clean=identity.cleanup(provider,known_ids=known)

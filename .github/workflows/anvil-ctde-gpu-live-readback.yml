@@ -16,7 +16,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -q -e '.[s3,independent-certification]' jsonschema
+      - run: python -m pip install -q -e '.[s3,independent-certification]' jsonschema pytest
+      - name: Offline allocation and recovery regressions (no provider credentials)
+        run: PYTHONPATH=src:scripts python -m pytest -q tests/test_runpod_v2_lifecycle.py tests/test_runpod_provider.py tests/test_external_allocation_recovery.py
       - name: Validate exact request structure against live OpenAPI and reconcile original intent
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
@@ -29,7 +31,7 @@ jobs:
           from datetime import datetime,timezone
           from tempfile import TemporaryDirectory
           from urllib.request import urlopen
-          from jsonschema import Draft202012Validator,RefResolver
+          from jsonschema import Draft202012Validator
           from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
           import os
           ns=runpy.run_path("docs/operations/anvil-ctde-runpod-pull.py")
@@ -47,9 +49,11 @@ jobs:
           validator=Draft202012Validator({"components":spec["components"],"allOf":[schema]})
           def errors(value):
               return [{"path":list(e.absolute_path),"validator":e.validator,"expected":e.validator_value if e.validator in ("type","minimum","maximum") else None} for e in validator.iter_errors(value)]
-          old=errors(body);fixed=dict(body);fixed.pop("mounts",None)
-          new=errors(fixed)
-          print("CTDE_CREATE_SCHEMA_AUDIT="+json.dumps({"route":route,"original_errors":old,"without_mounts_errors":new},sort_keys=True),flush=True)
+          original={**body,"mounts":[]}
+          old=errors(original);new=errors(body)
+          print("CTDE_CREATE_SCHEMA_AUDIT="+json.dumps({"route":route,"original_errors":old,"repaired_errors":new},sort_keys=True),flush=True)
+          assert old and any(e["path"]==["mounts"] for e in old),old
+          assert "mounts" not in body and not new,new
           marker="041041cd23366d76dc362d7c027919d2b074ce05"
           box=ns["mailbox"](marker);identity=ns["Identity"](marker);plan=ns["PLAN"]
           intent=box.allocation_intent(plan);t=box.read_message("terminal-request");w=box.read_message("terminal-review")

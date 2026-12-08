@@ -33,8 +33,20 @@ class RunPodApiError(RuntimeError):
 class AmbiguousRunPodOperation(RunPodApiError, ExternalOperationPending):
     """Allocation outcome is unknown. A retry must reconcile, never POST again."""
 
-    def __init__(self, message: str, *, resumable: bool = True):
+    def __init__(self, message: str, *, resumable: bool = True, status_code: int | None = None):
         ExternalOperationPending.__init__(self, message, resumable=resumable)
+        self.status_code = status_code
+
+
+def no_pod_mounts(value: object) -> bool:
+    """Accept only absent or explicitly empty mount representations."""
+    return value is None or value == {} or value == {"network": []}
+
+
+def validate_create_mounts(body: dict[str, object]) -> None:
+    """Reject the invalid REST v2 array shape before recording an allocation intent."""
+    if "mounts" in body and not isinstance(body["mounts"], dict):
+        raise ValueError("RunPod v2 mounts must be an object or omitted")
 
 
 class RunPodHttpTransport(Protocol):
@@ -181,6 +193,7 @@ class RunPodExecutionAdapter:
                     gpu_type_ids: list[str] | None = None) -> dict[str, Any]:
         if not body.get("name") or self.maximum_reconciliation_attempts < 1:
             raise ValueError("a stable resource name and positive reconciliation limit are required")
+        validate_create_mounts(body)
         key = hashlib.sha256(canonical_bytes([self.config.api_base_url,
             self.config.network_volume_id, operation_id or body["name"]])).hexdigest()
         request_hash = hashlib.sha256(canonical_bytes({"body": body, "gpu_allowlist": gpu_type_ids})).hexdigest()
@@ -238,10 +251,13 @@ class RunPodExecutionAdapter:
             try:
                 status, payload = self._request("POST", "pods", submitted)
                 if status != 201 or not isinstance(payload, dict) or not isinstance(payload.get("id"), str) or not payload["id"]:
-                    raise RunPodApiError("create-Pod response did not confirm an allocation identity")
+                    raise RunPodApiError("create-Pod response did not confirm an allocation identity", status_code=status)
             except Exception as exc:
                 store.record(replace(intent, status="uncertain"))
-                raise AmbiguousRunPodOperation("provider acceptance is unknown; reconcile this operation before retrying") from exc
+                raise AmbiguousRunPodOperation(
+                    "provider acceptance is unknown; reconcile this operation before retrying",
+                    status_code=exc.status_code if isinstance(exc, RunPodApiError) else None,
+                ) from exc
             try:
                 store.record(replace(intent, status="accepted", external_id=payload["id"]))
             except Exception as exc:
@@ -251,9 +267,11 @@ class RunPodExecutionAdapter:
     def _validate_reconciled_pod(self, pod: dict, request: dict, gpu_type_ids: list[str] | None = None) -> None:
         env = pod.get("env") or {}
         gpu = pod.get("gpu") or {}
+        mounts_match = (pod.get("mounts") == request["mounts"] if "mounts" in request
+                        else no_pod_mounts(pod.get("mounts")))
         if (not isinstance(gpu, dict) or not pod.get("id") or pod.get("name") != request["name"] or
                 not isinstance(env, dict) or any(env.get(k) != v for k,v in request["env"].items()) or
-                pod.get("mounts") != request["mounts"] or
+                not mounts_match or
                 pod.get("dataCenterId") != self.config.datacenter_id or
                 pod.get("cloud") != "SECURE" or pod.get("disk") != request["disk"] or
                 pod.get("image") != request["image"] or pod.get("cmd") != request["cmd"] or
