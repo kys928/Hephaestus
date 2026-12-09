@@ -52,7 +52,7 @@ class Replay:
         return [{"input_ids":[1,2],"assistant_start":1}]*count
     def admits(self,rows):return bool(rows)
 
-def fixture(root,*,sequential,authorize=None,epochs=2):
+def fixture(root,*,sequential,authorize=None,epochs=2,opportunity=False,policy=TinyPolicy,report_opportunity=lambda **_:None):
     torch.manual_seed(271828)
     plan=CTDEPlan("fixture-five",epochs=epochs,episodes_per_role=1,alternatives=1,
                  replay_batch=1,turn_budget=16,critic_mix=.25,token_budget=256)
@@ -63,7 +63,7 @@ def fixture(root,*,sequential,authorize=None,epochs=2):
                 role_replay={r:Replay() for r in ROLES},journal=journal,
                 authorize=authorize or (lambda ref,phase:ref==plan.ref))
     def loader(identity,training):
-        actor=TinyPolicy(identity.role)
+        actor=policy(identity.role)
         if actor.identity!=identity:
             path=root/"weights"/("policy-"+identity.checkpoint_ref[7:])
             verify_checkpoint(path)
@@ -72,10 +72,15 @@ def fixture(root,*,sequential,authorize=None,epochs=2):
         actor.model.requires_grad_(training)
         return actor
     if sequential:
-        runtime=SequentialRuntime(root/"weights",load_actor=loader,execution_ref="tiny-cpu",
+        runtime=SequentialRuntime(root/"weights",load_actor=loader,execution_ref=(__import__("hephaestus.research.anvil_role_opportunity",fromlist=["OPPORTUNITY_REF"]).OPPORTUNITY_REF if opportunity else "tiny-cpu"),
                                   adamw={"lr":.01},activation_checkpointing=False,verify_reload=True)
-        return SequentialCTDECampaign(plan,initial={r:TinyPolicy(r).identity.checkpoint_ref for r in ROLES},
-                         runtime=runtime,**common)
+        options=dict(initial={r:policy(r).identity.checkpoint_ref for r in ROLES},runtime=runtime,**common)
+        if opportunity:
+            from hephaestus.training.anvil_ctde_opportunity_campaign import OpportunitySequentialCampaign
+            from hephaestus.research.anvil_role_opportunity import OPPORTUNITY_REF
+            return OpportunitySequentialCampaign(plan,**options,opportunity_protocol_ref=OPPORTUNITY_REF,
+                report_opportunity=report_opportunity)
+        return SequentialCTDECampaign(plan,**options)
     team={r:TinyPolicy(r) for r in ROLES}
     pop=PartnerPopulation(team,{r:[] for r in ROLES})
     return CTDECampaign(plan,population=pop,
@@ -203,3 +208,64 @@ def test_one_round_export_and_cold_restore(tmp_path,monkeypatch):
     for role in ROLES:
         ref=original[0]["roles"][role]["policy_ref"]
         assert_same_tree(weight(source,ref),weight(restored,ref))
+
+
+def test_opportunity_sequential_five_real_updates_export_restore(tmp_path,monkeypatch):
+    from pathlib import Path
+    from test_anvil_role_opportunity import StarvingActor
+    from hephaestus.research.anvil_role_opportunity import OPPORTUNITY_REF
+    from hephaestus.schemas.anvil_ctde import digest
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"))
+    from anvil_ctde_sequential_export import export_population,restore_population
+    from anvil_ctde_sequential_evidence import evidence
+    from anvil_live_pod_gateway import validate_telemetry
+    class StarvingTiny(TinyPolicy):
+        def sample(self,obs,seed,max_tokens):
+            sampled=StarvingActor(self.identity.role).sample(obs,seed,max_tokens)
+            return replace(sampled,policy_ref=self.identity.checkpoint_ref,
+                old_logprob=float(self.model.weight.detach().item()))
+        def preservation_loss(self,rows):
+            w=self.model.weight.squeeze()
+            return (w+.75)**2,(w+1)**2
+    source=tmp_path/"source";source.mkdir()
+    natural=tmp_path/"natural";natural.mkdir()
+    control=fixture(natural,sequential=True,epochs=1,policy=StarvingTiny)
+    with pytest.raises(RuntimeError,match="lacked one or more"):
+        control.run([spec()])
+    assert len(control.frontiers.frontiers())==1
+    assert not list((natural/"weights").glob("policy-*"))
+    events=[]
+    study=fixture(source,sequential=True,epochs=1,opportunity=True,policy=StarvingTiny,
+                  report_opportunity=lambda **row:events.append(validate_telemetry(dict(row,kind="opportunity",rank=0,ts_ms=1))))
+    results=study.run([spec()]);result=results[0]
+    assert result["actual_actor_optimizer_updates"]==5
+    assert len(events)==10 and {e["anchor"] for e in events if e["phase"]=="credit"}==set(ROLES)
+    assert all(e["credit"]>0 for e in events if e["phase"]=="credit")
+    compact=evidence(study,results,maximum_bytes=1500000)
+    assert compact["document"]["opportunity_protocol_ref"]==OPPORTUNITY_REF
+    assert digest(compact["document"])==compact["sha256"]
+    for role in ROLES:
+        rr=study.journal.read(result["roles"][role]["receipt_ref"])
+        assert rr["checkpoint"]["cold_reload_verified"] and rr["receipt"]["changed_parameters"]>0
+        assert weight(source,result["roles"][role]["policy_ref"]).item()!=-1.
+    for ref in result["credit_refs"]:
+        record=study.journal.read(ref)
+        assert record["opportunity_protocol_ref"]==OPPORTUNITY_REF
+        assert record["scripted_prefix"]["scripted_actor_credit"] is False
+        assert record["alternatives"]
+    remote=tmp_path/"remote"
+    exported=export_population(root=source,journal=study.journal,
+        frontier_ref=study.frontiers.frontiers()[-1]["frontier_ref"],
+        destination=remote,maximum_bytes=64*1024**2)
+    assert exported["readback_verified"]
+    restored=tmp_path/"restored"
+    receipt=restore_population(remote,exported["population_export_ref"],restored)
+    assert receipt["all_five_roles_verified"]
+    resumed=fixture(restored,sequential=True,epochs=1,opportunity=True,policy=StarvingTiny)
+    assert resumed.run([spec()])==results
+    for role in ROLES:
+        ref=result["roles"][role]["policy_ref"]
+        assert_same_tree(weight(source,ref),weight(restored,ref))
+        path="policy-"+ref[7:]
+        assert_same_tree(torch.load(source/"weights"/path/"optimizer.pt",weights_only=True),
+                         torch.load(restored/"weights"/path/"optimizer.pt",weights_only=True))

@@ -27,11 +27,19 @@ def evidence(study,results,*,maximum_bytes):
                  "action":t["sample"]["action"],"old_logprob":t["sample"]["old_logprob"],
                  "generated_tokens":len(t["sample"]["generated_ids"])} for t in doc["transitions"]]})
     credits={ref:journal.read(ref) for ref in result["credit_refs"]}
+    opportunity=getattr(study,"opportunity_protocol_ref",None)
+    if opportunity:
+        from hephaestus.research.anvil_role_opportunity import OPPORTUNITY_REF
+        if (opportunity!=OPPORTUNITY_REF or len(credits)!=5 or {r["anchor"] for r in credits.values()}!=set(ROLES)
+            or any(r.get("opportunity_protocol_ref")!=opportunity or not r["alternatives"]
+                or r["scripted_prefix"]["scripted_actor_credit"] is not False for r in credits.values())):
+            raise PermissionError("opportunity evidence incomplete")
     body={"schema":"anvil.ctde-disposable-evidence.v1","result":result,
           "frontier_ref":chain[-1]["frontier_ref"],"frontier":frontier,
           "role_update_receipts":receipts,"trajectory_summaries":traces,"credit_records":credits,
           "full_raw_trajectories_retained":False,"full_checkpoint_files_retained":False,
           "scientific_claim":False}
+    if opportunity:body["opportunity_protocol_ref"]=opportunity
     raw=canonical(body)
     if len(raw)>maximum_bytes:raise ValueError("compact evidence exceeds receipt ceiling")
     return {"document":body,"sha256":digest(body),"bytes":len(raw)}

@@ -19,6 +19,19 @@ PREFIXES={
     "evaluator":(("judge","begin"),("diagnosis","pass"),("planner","propose:matched_continue"),("controller","execute")),
 }
 
+OPPORTUNITY_PROTOCOL={
+    "schema":"anvil.role-opportunity-training.v1",
+    "prefixes":{r:[list(x) for x in PREFIXES[r]] for r in ROLES},
+    "reserved_budget_units_per_scripted_action":1,
+    "scripted_actor_credit":False,
+    "scripted_model_tokens":0,
+    "selection":"one fixed seeded opportunity per anchor in ROLES order",
+    "credit":"original sampled anchor counterfactual advantage; original independent terminal reward",
+    "evaluation":"free_start_unchanged",
+    "scientific_claim":False,
+}
+OPPORTUNITY_REF=digest(OPPORTUNITY_PROTOCOL)
+
 def prepare_opportunity(spec,anchor,*,token_budget=8192,turn_budget=32,experiment_budget=4):
     if spec.split!="train" or anchor not in ROLES:
         raise PermissionError("role opportunities restricted to admitted training scenarios")
@@ -48,7 +61,7 @@ def prepare_opportunity(spec,anchor,*,token_budget=8192,turn_budget=32,experimen
         "target_experiments":ep.lab.experiments,"protocol":"role_opportunity_bootstrap_v1"}
     return ep,receipt
 
-def collect_opportunity(spec,anchor,team,seed,*,alternatives=1,retain_branch=None,**budgets):
+def collect_opportunity(spec,anchor,team,seed,*,alternatives=1,retain_branch=None,on_trace=None,**budgets):
     """Actual sampled decisions, from an explicitly marked training prefix."""
     ep,receipt=prepare_opportunity(spec,anchor,**budgets)
     state=ep.state()
@@ -58,6 +71,7 @@ def collect_opportunity(spec,anchor,team,seed,*,alternatives=1,retain_branch=Non
         raise RuntimeError("anchor model had no sampled decision")
     if digest(trace.transitions[0].prefix)!=receipt["prefix_state_ref"]:
         raise PermissionError("sampled trajectory prefix differs")
+    if on_trace is not None:on_trace(trace,receipt)
     credits=counterfactual_advantages(trace,team,samples=alternatives,
         max_branches=ep.turn_budget*alternatives,anchor=anchor,retain_branch=retain_branch)
     if not credits or any(row["role"]!=anchor or trace.transitions[row["transition"]].role!=anchor

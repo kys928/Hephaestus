@@ -290,6 +290,14 @@ def validate_telemetry(row):
         valid=fields=={"stage"} and stage()
     elif kind=="progress":
         valid=fields=={"stage","done","total"} and stage() and integer("done") and integer("total",1) and row["done"]<=row["total"]
+    elif kind=="opportunity":
+        valid=(fields=={"anchor","phase","decisions","credit","termination","scripted_steps","scripted_experiments"}
+            and row.get("anchor") in ("judge","diagnosis","planner","controller","evaluator")
+            and row.get("phase") in ("trace","credit") and integer("decisions",1,32)
+            and integer("credit",0,32) and row["credit"]<=row["decisions"]
+            and (row["credit"]==0 if row["phase"]=="trace" else row["credit"]==row["decisions"])
+            and row.get("termination") in ("finish","stop_unresolved","invalid_action","turn_limit","token_limit")
+            and integer("scripted_steps",0,4) and integer("scripted_experiments",0,1))
     elif kind=="cache":
         valid=(fields=={"stage","done","total","files","total_files","workers","bytes_per_second"} and stage()
                and all(integer(k) for k in ("done","total","files","total_files","bytes_per_second"))

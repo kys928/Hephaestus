@@ -214,7 +214,7 @@ def source_archive():
     return gzip.compress(out.getvalue(),mtime=0)
 
 def no_previous_pod(provider):
-    for pod in (PRIOR_POD,"u77x59gzj3tcjh","6rlg2wzs10vgcu","ofzane1k6mck13","xmzzprccgi43z0","933ztk9tqrbdsh","m2jlx6dcgwg9db","w5sb6y5exo6nox","d7bltlnxvddk17"):
+    for pod in (PRIOR_POD,"u77x59gzj3tcjh","6rlg2wzs10vgcu","ofzane1k6mck13","xmzzprccgi43z0","933ztk9tqrbdsh","m2jlx6dcgwg9db","w5sb6y5exo6nox","d7bltlnxvddk17","d0nm59mopo9x1y"):
         try:provider.get_pod(pod)
         except RunPodApiError as e:
             if e.status_code!=404:raise
@@ -523,7 +523,7 @@ def controller(x,identity,box,root):
                     (out/"compact-evidence.json").write_bytes(canonical_bytes(compact))
                     print("CTDE_COMPACT_EVIDENCE_REF="+compact_ref,flush=True)
                 except Exception as exc:print("CTDE_COMPACT_EVIDENCE_READBACK_ERROR="+type(exc).__name__,flush=True)
-                review_end=min(deadline,now()+timedelta(seconds=RETAINED["review_seconds"]))
+                review_end=min(deadline,now()+timedelta(seconds=0 if failure is not None else RETAINED["review_seconds"]))
                 review={"pod_id":pod_id,"until":review_end.isoformat(),"receipt_ref":receipt_ref,"failed":failure is not None}
                 print("CTDE_OPERATOR_REVIEW="+json.dumps(review,sort_keys=True),flush=True)
                 while now()<review_end:time.sleep(min(2,max(0,(review_end-now()).total_seconds())))

@@ -127,10 +127,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: python -m pip install -q -e '.[test]' numpy==2.1.2
+      - run: python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]' numpy==2.1.2
       - name: Reproduce role starvation and qualify prospective training-only opportunities
         run: |
-          python -m pytest -q tests/test_anvil_role_opportunity.py
+          PYTHONPATH=src:scripts python -m pytest -q tests/test_anvil_role_opportunity.py tests/test_anvil_ctde_sequential.py tests/test_anvil_ctde_retained_campaign.py
           echo 'ROLE_OPPORTUNITY_CPU_ONLY=true'
           echo 'PAID_ALLOCATION=false'
           echo 'SPECIALIST_WEIGHTS_UPDATED=false'

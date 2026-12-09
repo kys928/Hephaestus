@@ -14,6 +14,8 @@ from hephaestus.production.anvil_ctde_sequential import SequentialSpecialists
 from hephaestus.training.anvil_sequential import SequentialRuntime
 from hephaestus.training.anvil_ctde_checkpoint import PrivateCheckpointVerifier
 from hephaestus.training.anvil_ctde_sequential_campaign import SequentialCTDECampaign
+from hephaestus.training.anvil_ctde_opportunity_campaign import OpportunitySequentialCampaign
+from hephaestus.research.anvil_role_opportunity import OPPORTUNITY_REF
 from hephaestus.training.anvil_ctde_campaign import CTDEPlan
 from hephaestus.training.anvil_ctde import CentralCritic
 from hephaestus.training.anvil_role_replay import OriginalRoleReplay
@@ -83,10 +85,15 @@ def run(plan,expected_ref,root):
     protocol=json.loads((ROOT/"configs/research/anvil_ctde_acceptance.json").read_bytes())
     seeds=protocol["training_seeds"]
     campaign=CTDEPlan(**plan["campaign"])
+    opportunity=plan.get("opportunity_protocol_ref")
+    if "opportunity_protocol_ref" in plan and opportunity!=OPPORTUNITY_REF:
+        raise PermissionError("unqualified opportunity protocol")
     if campaign.seed not in seeds or plan["protocol_ref"]!=digest(protocol):
         raise PermissionError("frozen campaign seed or protocol differs")
     retained=plan.get("retention")!=RETENTION
     retention=retained_scope(plan) if retained else RETENTION
+    if opportunity and (not retained or campaign.episodes_per_role!=1 or campaign.epochs!=1):
+        raise PermissionError("opportunity campaign requires exact retained one-round scope")
     training_deadline=deadline-timedelta(seconds=retention["export_reserve_seconds"]+retention["review_seconds"]) if retained else deadline
     def authorize(ref,phase):
         return ref==campaign.ref and datetime.now(timezone.utc)<training_deadline
@@ -135,15 +142,21 @@ def run(plan,expected_ref,root):
     replay={r:admit_replay(r,specialists.snapshots[r],contract,plan["replay_refs"][r]) for r in ROLES}
     torch.manual_seed(campaign.seed)
     torch.set_num_threads(2)
-    execution_ref=digest({**{k:plan[k] for k in ("schema","sku","campaign","protocol_ref","registry_ref","model_manifest_ref","train_scenarios_ref","replay_refs")},
-                          "evaluator_prompt_date":EVALUATOR_REPLAY_DATE})
+    execution_binding={**{k:plan[k] for k in ("schema","sku","campaign","protocol_ref","registry_ref","model_manifest_ref","train_scenarios_ref","replay_refs")},
+                          "evaluator_prompt_date":EVALUATOR_REPLAY_DATE}
+    if opportunity:execution_binding["opportunity_protocol_ref"]=opportunity
+    execution_ref=digest(execution_binding)
     runtime=SequentialRuntime(root/"weights",load_actor=specialists,execution_ref=execution_ref,
                              activation_checkpointing=True,verify_reload=True,
                              report=lambda role,phase:report_stage(role+"_"+phase),checkpoint_verifier=checkpoint_verifier)
     journal=CooperativeJournal(SQLiteStateRepository(root/"state.sqlite"),FileSystemArtifactStore(root/"objects"))
     critic=CentralCritic(len(CooperativeEpisode(NeuralSandbox(specs[0])).critic_features()))
-    study=SequentialCTDECampaign(campaign,initial=specialists.initial,runtime=runtime,critic=critic,
+    options=dict(initial=specialists.initial,runtime=runtime,critic=critic,
         curriculum=AdaptiveCurriculum(seed=campaign.seed),role_replay=replay,journal=journal,authorize=authorize)
+    if opportunity:
+        study=OpportunitySequentialCampaign(campaign,**options,opportunity_protocol_ref=opportunity,
+            report_opportunity=lambda **row:telemetry_emit("opportunity",rank=0,**row))
+    else:study=SequentialCTDECampaign(campaign,**options)
     start=time.monotonic()
     report_stage("cooperative_round")
     results=study.run(specs)
