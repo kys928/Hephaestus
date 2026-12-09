@@ -9,6 +9,7 @@ from secrets import token_hex
 import gzip,json,os,re,subprocess,sys,tarfile,time
 from base64 import b64encode
 from urllib.error import URLError
+from urllib.request import urlopen
 import anvil_global_audit_control as audit
 from anvil_live_pod_gateway import make_prebuilt_payload
 from anvil_ctde_observe import LiveObserver
@@ -24,7 +25,7 @@ from hephaestus.providers.runpod.anvil_live_startup import gateway_launch,health
 from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient,new_session_tls
 from hephaestus.providers.runpod.config import RunPodConfig
 from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing,usd
-from hephaestus.providers.runpod.execution import RunPodExecutionAdapter,RunPodApiError
+from hephaestus.providers.runpod.execution import RunPodExecutionAdapter,RunPodApiError,validate_create_mounts
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
 from hephaestus.providers.runpod.storage import RunPodNetworkVolumeStorage
 from hephaestus.storage.filesystem import FileSystemArtifactStore
@@ -37,7 +38,22 @@ LAUNCH=ROOT/"configs/research/anvil_ctde_sequential_launch.json"
 SOURCE_PATHS=("src","scripts","configs/models","configs/research/anvil_runtime_image_qualification.json",
               "configs/research/anvil_ctde_acceptance.json","requirements-anvil-live.lock",
               "requirements-anvil-constrained-cpu.lock","docs/evidence/role-model-stack-v1/certification.json")
-WATCHDOG="anvil-ctde-sequential-watchdog.yml"
+WATCHDOG="anvil-ctde-retained-training-20261209.yml"
+QUALIFICATION_WORKFLOW=".github/workflows/integration-151-r10-runtime-cpu.yml"
+QUALIFICATION_JOB="anvil-retained-training-readiness"
+CANDIDATE=ROOT/"configs/research/anvil_ctde_retained_launch_candidate.json"
+STARTUP_EVIDENCE="docs/evidence/anvil-ctde-blackwell-startup-20261208/frozen-result.json"
+STARTUP_FREEZE="97d9c937e464024abd64d5a4f867c96394634a8a"
+STARTUP_ACTIVATION="03d08885afd2b95eb61d82cd72ffe2128927193d"
+STARTUP_PLAN="sha256:8cdc0f827f85f54102d76325068a9064cb2fc9e8c49c3f7533aafc8dc9fb6d83"
+BAKED_SOURCE="d7d835b001c8ceb2325f0907d27f9ff544a871c1"
+PULL_SOURCE="276ffafeb75fc5d05928894ce2fb783a23cc27cd"
+HISTORICAL_IMAGE_WORKFLOW=".github/workflows/anvil-ctde-sequential-image-cpu.yml"
+HOST_ONLY_BLOBS={"scripts/anvil_ctde_registry.py":"56ab30206d6f72f01db04ce0bb8ca2b86b786377",
+    "src/hephaestus/providers/runpod/execution.py":"e72d5f72243dc674993593b82f959bfae2ade4b9"}
+QUALIFICATION_PATHS=(*SOURCE_PATHS,str(CANDIDATE.relative_to(ROOT)),STARTUP_EVIDENCE,
+    QUALIFICATION_WORKFLOW,"docs/operations/anvil-ctde-retained-training-20261209.yml",
+    "docs/operations/anvil-ctde-training-readiness.py","tests/test_anvil_ctde_training_readiness.py")
 PRIOR_POD="olthatsslcrsh4"
 
 def now():return datetime.now(timezone.utc)
@@ -46,10 +62,19 @@ def load_launch():
         "GITHUB_REPOSITORY":"kys928/Hephaestus","GITHUB_REF":"refs/heads/feature/anvil-integration",
         "GITHUB_ACTOR":"kys928","GITHUB_EVENT_NAME":"push","GITHUB_RUN_ATTEMPT":"1"}.items()):
         raise PermissionError("fresh operator activation required")
-    x=json.loads(LAUNCH.read_bytes())
+    return validate_launch_record(json.loads(LAUNCH.read_bytes()))
+
+def validate_launch_record(x):
+    candidate=json.loads(CANDIDATE.read_bytes());expected=candidate["launch"]
+    if (candidate.get("status")!="prepared_not_authorized" or candidate.get("activation_authorized") is not False
+        or candidate.get("persistent_storage_approved") is not False
+        or set(x)!=set(expected)|{"activation_authorized","persistent_storage_approved","qualified_source","cpu_run_id"}
+        or any(x.get(k)!=v for k,v in expected.items())
+        or x.get("activation_authorized") is not True or x.get("persistent_storage_approved") is not True):
+        raise PermissionError("fresh explicit compute and storage approval for exact prepared candidate required")
     if (x.get("schema")!="anvil.ctde-sequential-launch.v1"
         or x.get("scope") not in ("disposable_one_real_cooperative_round_all_five","retained_exploratory_one_round_all_five")
-        or x.get("region_policy")!=REGION_POLICY or Decimal(x["maximum_rate_usd"])!=MAX_RATE
+        or x.get("region_policy")!=REGION_POLICY or not valid_region(x.get("approved_region")) or Decimal(x["maximum_rate_usd"])!=MAX_RATE
         or x.get("vram_gb")!=96
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
         or x.get("sku")!=GPU_SKU or x.get("lease_seconds") not in (LEASE_SECONDS,RETAINED_SHORT_LEASE_SECONDS)
@@ -84,21 +109,63 @@ def mailbox(marker):
     storage.head_volume()
     return AnvilRetainedWriter(storage.client,REGIONAL,marker)
 
+def verify_baked_source_delta(x,target="HEAD"):
+    if x["image_source"]!=BAKED_SOURCE or x["image_build_run_id"]!=48162632254 or x["image_pull_run_id"]!=48170438187:
+        raise PermissionError("image provenance differs")
+    changed=set(subprocess.check_output(["git","diff","--name-only",BAKED_SOURCE,target,"--",*SOURCE_PATHS],cwd=ROOT,text=True).splitlines())
+    if changed!=set(HOST_ONLY_BLOBS)|{"scripts/anvil_ctde_sequential_control.py"}:
+        raise PermissionError("unreviewed baked worker source change")
+    for path,blob in HOST_ONLY_BLOBS.items():
+        if subprocess.check_output(["git","rev-parse",target+":"+path],cwd=ROOT,text=True).strip()!=blob:
+            raise PermissionError("host-only admission implementation differs: "+path)
+    return sorted(changed)
+
+def verify_frozen_startup(x):
+    subprocess.run(["git","diff","--quiet",STARTUP_FREEZE,"HEAD","--",STARTUP_EVIDENCE],cwd=ROOT,check=True)
+    evidence=json.loads((ROOT/STARTUP_EVIDENCE).read_bytes());t=evidence["controller"];w=evidence["watchdog"];r=t["result"]
+    if not (t["activation"]==w["activation"]==STARTUP_ACTIVATION and t["plan_ref"]==w["plan_ref"]==STARTUP_PLAN
+        and t["failure"] is None and t["cleanup"] is True and w["cleanup"] is True
+        and t["known"]==w["known"]==["d7bltlnxvddk17"] and r["pod_id"]==t["known"][0]
+        and t["scope"]["region"]==x["approved_region"] and r["image"]==x["runtime_image"]
+        and r["amd64"]==x["runtime_amd64_digest"] and t["scope"]["runtime_manifest"]==x["runtime_manifest_sha256"]
+        and r["gpu_name"]==x["sku"] and r["compute_capability"]==[12,0] and r["cuda"]=="12.8"
+        and r["bf16_cuda_probe"] is True and r["model_loaded"] is True and r["global_mount_verified"] is True
+        and r["source_hashes_verified"] is True and r["local_index_verified"] is True
+        and r["full_training_host_ram_gate"] is True and r["full_training_scratch_gate"] is True
+        and r["registry_ref"]==x["worker"]["registry_ref"] and r["manifest_ref"]==x["worker"]["model_manifest_ref"]
+        and r["startup_total_seconds"]<=STARTUP_SECONDS and r["optimizer_steps"]==0 and r["training"] is False):
+        raise PermissionError("frozen actual GPU startup evidence differs")
+    return evidence
+
+def verify_startup_predecessor(x):
+    evidence=verify_frozen_startup(x);prior=mailbox(STARTUP_ACTIVATION)
+    intent=prior.allocation_intent(STARTUP_PLAN)
+    if not (intent and intent["activation"]==STARTUP_ACTIVATION and intent["plan_ref"]==STARTUP_PLAN
+        and prior.read_message("terminal-request")==evidence["controller"]
+        and prior.read_message("terminal-review")==evidence["watchdog"]):
+        raise PermissionError("actual startup predecessor not independently reconciled")
+
+def verify_historical_runs(x,token):
+    for rid,source,path in ((x["image_build_run_id"],BAKED_SOURCE,HISTORICAL_IMAGE_WORKFLOW),
+        (x["image_pull_run_id"],PULL_SOURCE,HISTORICAL_IMAGE_WORKFLOW),
+        (48180024505,STARTUP_FREEZE,".github/workflows/anvil-ctde-gpu-startup-success-readback.yml")):
+        run=audit.read_json(audit.GITHUB+"/actions/runs/"+str(rid),token)
+        if run.get("conclusion")!="success" or run.get("head_sha")!=source or run.get("path")!=path:
+            raise PermissionError("historical exact-source evidence differs")
+
 def require_source(x):
-    run=audit.read_json(audit.GITHUB+"/actions/runs/"+str(x["cpu_run_id"]),os.environ["GITHUB_TOKEN"])
-    if (run.get("conclusion")!="success" or run.get("head_sha")!=x["qualified_source"]
-        or run.get("path")!=".github/workflows/anvil-ctde-sequential-image-cpu.yml"
+    token=os.environ["GITHUB_TOKEN"]
+    run=audit.read_json(audit.GITHUB+"/actions/runs/"+str(x["cpu_run_id"]),token)
+    if (run.get("conclusion")!="success" or run.get("head_sha")!=x["qualified_source"] or run.get("path")!=QUALIFICATION_WORKFLOW
         or run.get("head_branch")!="feature/anvil-integration" or run.get("event")!="push"):
-        raise PermissionError("pinned-image qualification is not successful for the approved source")
-    subprocess.run(["git","diff","--quiet",x["qualified_source"],"HEAD","--",*SOURCE_PATHS],cwd=ROOT,check=True)
-    if x["scope"]=="retained_exploratory_one_round_all_five":
-        build=audit.read_json(audit.GITHUB+"/actions/runs/"+str(x["image_build_run_id"]),os.environ["GITHUB_TOKEN"])
-        if (build.get("conclusion")!="success" or build.get("head_sha")!=x["image_source"]
-            or build.get("path")!=".github/workflows/anvil-ctde-sequential-image-cpu.yml"):
-            raise PermissionError("original baked image build not qualified")
-        changed=set(subprocess.check_output(["git","diff","--name-only",x["image_source"],x["qualified_source"],"--",*SOURCE_PATHS],cwd=ROOT,text=True).splitlines())
-        if not changed<={"scripts/anvil_ctde_registry.py","scripts/anvil_ctde_sequential_control.py"}:
-            raise PermissionError("baked training source changed outside host registry admission")
+        raise PermissionError("required exact-source successful qualification absent")
+    jobs=audit.read_json(audit.GITHUB+"/actions/runs/"+str(x["cpu_run_id"])+"/jobs",token)["jobs"]
+    if len([j for j in jobs if j["name"]==QUALIFICATION_JOB and j["conclusion"]=="success"])!=1:
+        raise PermissionError("focused training readiness job absent")
+    subprocess.run(["git","diff","--quiet",x["qualified_source"],"HEAD","--",*QUALIFICATION_PATHS],cwd=ROOT,check=True)
+    verify_historical_runs(x,token)
+    verify_baked_source_delta(x)
+    verify_frozen_startup(x)
     if subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()!=os.environ["GITHUB_SHA"]:
         raise PermissionError("checkout differs from activation")
 
@@ -134,15 +201,16 @@ def source_archive():
     return gzip.compress(out.getvalue(),mtime=0)
 
 def no_previous_pod(provider):
-    for pod in (PRIOR_POD,"u77x59gzj3tcjh","6rlg2wzs10vgcu","ofzane1k6mck13","xmzzprccgi43z0","933ztk9tqrbdsh"):
+    for pod in (PRIOR_POD,"u77x59gzj3tcjh","6rlg2wzs10vgcu","ofzane1k6mck13","xmzzprccgi43z0","933ztk9tqrbdsh","m2jlx6dcgwg9db","w5sb6y5exo6nox","d7bltlnxvddk17"):
         try:provider.get_pod(pod)
         except RunPodApiError as e:
             if e.status_code!=404:raise
         else:raise PermissionError("previous Anvil Pod remains active")
-    if any(str(row.get("name","")).startswith(("hephaestus-anvil-ctde-","hephaestus-anvil-distributed-")) for row in provider.list_pods()):
+    if any(str(row.get("name","")).startswith(("hephaestus-anvil-ctde-","hephaestus-anvil-distributed-","hephaestus-anvil-image-pull-")) for row in provider.list_pods()):
         raise PermissionError("competing CTDE Pod remains")
 
-def placement(pricing=None,*,lease_seconds=LEASE_SECONDS):
+def placement(pricing=None,*,lease_seconds=LEASE_SECONDS,approved_region=None):
+    if approved_region is not None and not valid_region(approved_region):raise PermissionError("invalid approved region")
     pricing=pricing or ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
     base="https://api.runpod.io/v2"
     if pricing._request(base+"/global-volumes/"+GLOBAL,"GET",None).get("id")!=GLOBAL:
@@ -150,7 +218,8 @@ def placement(pricing=None,*,lease_seconds=LEASE_SECONDS):
     rows=pricing._request(base+"/catalog/datacenters","GET",None)
     rows=rows.get("dataCenters",rows.get("datacenters",[])) if isinstance(rows,dict) else rows
     regions=sorted({r["id"] for r in rows if valid_region(r.get("id"))})
-    if not regions:raise RuntimeError("no valid provider datacenters")
+    if approved_region is not None:regions=[r for r in regions if r==approved_region]
+    if not regions:raise RuntimeError("no approved provider datacenter")
     def observe(region):
         try:
             row=pricing._request(base+"/catalog/datacenters/"+region+"?include=GPU_AVAILABILITY","GET",None)
@@ -178,12 +247,13 @@ def placement(pricing=None,*,lease_seconds=LEASE_SECONDS):
     raise PermissionError("no in-scope 96 GB GPU quote is fundable")
 
 
-def validate_intent(intent,identity,plan,*,lease_seconds=LEASE_SECONDS,image=IMAGE):
+def validate_intent(intent,identity,plan,*,lease_seconds=LEASE_SECONDS,image=IMAGE,approved_region=None):
     if (not intent or intent.get("activation")!=identity.marker or intent.get("operation_id")!=identity.operation_id
         or intent.get("plan_ref")!=plan or intent.get("gpu_count")!=GPU_COUNT or intent.get("sku")!=GPU_SKU
         or intent.get("maximum_usd")!=str(MAX_COST) or intent.get("lease_seconds")!=lease_seconds
         or intent.get("disk_gb")!=DISK_GB or not valid_region(intent.get("region")) or not 0<Decimal(intent["maximum_rate"])<=MAX_RATE):
         raise PermissionError("watchdog intent scope differs")
+    if approved_region is not None and intent["region"]!=approved_region:raise PermissionError("watchdog region differs from approval")
     if intent.get("image",IMAGE)!=image:raise PermissionError("watchdog runtime image differs")
     if image!=IMAGE and (not dedicated_image(image) or not re.fullmatch(r"[a-f0-9]{64}",intent.get("setup_payload_sha256",""))):
         raise PermissionError("invalid baked image commitment")
@@ -209,6 +279,33 @@ def retain(box,artifacts,doc):
     raw=canonical_bytes(doc);ref=artifacts.put_bytes(raw,media_type="application/json").artifact_ref
     box.retain(ref,artifacts)
     return ref
+
+def training_request(x,identity,selected,token,tls,entry,cmd,deadline,startup_deadline,intent,lock_hash,image):
+    worker=canonical_bytes(x["worker"])
+    worker_hash=sha256(worker).hexdigest()
+    body={"name":BASE_NAME,"gpu":{"id":GPU_SKU,"count":GPU_COUNT},"cloud":"SECURE","dataCenterIds":[selected["region"]],
+          "image":image,"disk":DISK_GB,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/tcp"],
+          "entrypoint":entry,"cmd":cmd,"env":{**tls,"ANVIL_LIVE_ACTIVATION":identity.marker,
+              "ANVIL_CTDE_QUALIFICATION":"sequential-runtime-v1","ANVIL_LIVE_TOKEN":token,
+              "ANVIL_SEQUENTIAL_PLAN_B64":b64encode(worker).decode(),"ANVIL_SEQUENTIAL_PLAN_SHA256":worker_hash,
+              "ANVIL_GPU_SKU":GPU_SKU,"ANVIL_DEADLINE_UTC":deadline.isoformat(),
+              "ANVIL_SOURCE_SHA256":intent["source_sha256"],"ANVIL_PACKAGE_LOCK_SHA256":lock_hash,
+              "ANVIL_SETUP_PAYLOAD_SHA256":intent["setup_payload_sha256"]}}
+    if x["scope"]=="retained_exploratory_one_round_all_five":body["env"].update(ANVIL_PREBUILT_RUNTIME="1",ANVIL_SETUP_DEADLINE_UTC=startup_deadline.isoformat())
+    return body
+
+def validate_request_schema(body,identity,spec=None):
+    """Check exact v2 shape before any durable allocation intent. Never transmit secrets."""
+    from jsonschema import Draft202012Validator
+    validate_create_mounts(body)
+    fixture={**body,"name":identity.name,"env":{k:"fixture" for k in body["env"]}}
+    fixture["env"].update(HEPHAESTUS_OPERATION_ID=identity.operation_id,HEPHAESTUS_REQUEST_SHA256="d"*64)
+    if spec is None:
+        with urlopen("https://api.runpod.io/v2/openapi.json",timeout=10) as stream:spec=json.load(stream)
+    route=next(p for p in ("/v2/pods","/pods") if p in spec["paths"])
+    schema=spec["paths"][route]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    errors=list(Draft202012Validator({"components":spec["components"],"allOf":[schema]}).iter_errors(fixture))
+    if errors:raise ValueError("provider request schema rejected: "+str([(list(e.absolute_path),e.validator) for e in errors]))
 
 def controller(x,identity,box,root):
     plan=digest(x);provider=provider_for("EU-CZ-1",root/"provider")
@@ -240,10 +337,11 @@ def controller(x,identity,box,root):
         if now()+timedelta(minutes=90)>=deadline:raise PermissionError("insufficient qualification lease")
         stage="allocation_fence"
         no_previous_pod(provider)
+        verify_startup_predecessor(x)
         if box.allocation_intent(plan) is not None or identity.discover(provider):
             raise PermissionError("one-use allocation already consumed")
         stage="region_selection"
-        selected=placement(lease_seconds=x["lease_seconds"])
+        selected=placement(lease_seconds=x["lease_seconds"],approved_region=x["approved_region"])
         provider=provider_for(selected["region"],root/"provider")
         if now()+timedelta(minutes=90)>=deadline:raise PermissionError("insufficient lease after quote")
         print("CTDE_SELECTED_PLACEMENT="+json.dumps(selected,sort_keys=True),flush=True)
@@ -258,19 +356,12 @@ def controller(x,identity,box,root):
                 "lease_seconds":x["lease_seconds"],"disk_gb":DISK_GB,"deadline":deadline.isoformat(),
                 "source_sha256":source_hash,"setup_payload_sha256":payload_hash,"image":image,
                 "startup_started":startup_started.isoformat(),"startup_deadline":startup_deadline.isoformat()}
+        body=training_request(x,identity,selected,token,tls,entry,cmd,deadline,startup_deadline,intent,lock_hash,image)
+        stage="validate_request_schema"
+        validate_request_schema(body,identity)
+        if now()>=startup_deadline:raise TimeoutError("startup expired before intent")
         stage="consume_intent"
         box.consume_allocation(plan,intent)
-        worker=canonical_bytes(x["worker"])
-        worker_hash=sha256(worker).hexdigest()
-        body={"name":BASE_NAME,"gpu":{"id":GPU_SKU,"count":GPU_COUNT},"cloud":"SECURE","dataCenterIds":[selected["region"]],
-              "image":image,"disk":DISK_GB,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/tcp"],
-              "entrypoint":entry,"cmd":cmd,"env":{**tls,"ANVIL_LIVE_ACTIVATION":identity.marker,
-                  "ANVIL_CTDE_QUALIFICATION":"sequential-runtime-v1","ANVIL_LIVE_TOKEN":token,
-                  "ANVIL_SEQUENTIAL_PLAN_B64":b64encode(worker).decode(),"ANVIL_SEQUENTIAL_PLAN_SHA256":worker_hash,
-                  "ANVIL_GPU_SKU":GPU_SKU,"ANVIL_DEADLINE_UTC":deadline.isoformat(),
-                  "ANVIL_SOURCE_SHA256":intent["source_sha256"],"ANVIL_PACKAGE_LOCK_SHA256":lock_hash,
-                  "ANVIL_SETUP_PAYLOAD_SHA256":intent["setup_payload_sha256"]}}
-        if retained:body["env"].update(ANVIL_PREBUILT_RUNTIME="1",ANVIL_SETUP_DEADLINE_UTC=startup_deadline.isoformat())
         # Never retry this call, even on an HTTP/provider acknowledgement failure.
         stage="provider_create"
         if now()>=startup_deadline:raise TimeoutError("startup expired before allocation")
@@ -280,7 +371,7 @@ def controller(x,identity,box,root):
         known.add(pod_id);print("CTDE_EXACT_POD="+pod_id,flush=True)
         def check():
             observed=provider.get_pod(pod_id)
-            if not identity.qualified(observed,**validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image)):raise PermissionError("provider resource differs")
+            if not identity.qualified(observed,**validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image,approved_region=x["approved_region"])):raise PermissionError("provider resource differs")
             return observed
         stage="provider_identity_readback"
         check()
@@ -383,6 +474,7 @@ def watchdog(x,identity,box,root,mode):
     plan=digest(x);provider=provider_for("EU-CZ-1",root/"provider")
     if mode=="prime":
         no_previous_pod(provider)
+        verify_startup_predecessor(x)
         if identity.discover(provider) or box.allocation_intent(plan) is not None:
             raise PermissionError("already allocated or consumed")
         print("CTDE_WATCHDOG_READY=true",flush=True)
@@ -405,7 +497,7 @@ def watchdog(x,identity,box,root,mode):
                 time.sleep(5);continue
             intent=box.allocation_intent(plan)
             if rows:
-                scope=validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image)
+                scope=validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image,approved_region=x["approved_region"])
                 if len(rows)!=1 or not identity.qualified(rows[0],**scope):
                     raise PermissionError("unexpected exact qualification allocation")
             try:
@@ -417,7 +509,7 @@ def watchdog(x,identity,box,root,mode):
                 known.update(terminal["known_pod_ids"])
                 if terminal["primary_cleanup_confirmed"] is True:break
             if intent is not None:
-                validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image)
+                validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image,approved_region=x["approved_region"])
                 try:ready=box.read_message("setup-ready")
                 except FileNotFoundError:ready=None
                 if startup_expired(intent,ready,identity=identity,plan=plan,image=image,known=known,at=now()):
