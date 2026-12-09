@@ -11,7 +11,65 @@ concurrency:
   group: hephaestus-ctde-disposable-gpu-single-writer
   cancel-in-progress: false
 jobs:
+  capacity:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]'
+      - name: Bounded read-only capacity admission (no allocation)
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: |
+          PYTHONPATH=src:scripts python - <<'PY'
+          import json,os,time
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import anvil_ctde_sequential_control as c
+          from hephaestus.schemas.anvil_ctde import digest
+          from hephaestus.providers.runpod.anvil_ctde_sequential_lease import SequentialPodIdentity
+          x=c.load_launch()
+          marker=os.environ["GITHUB_SHA"];plan=digest(x);identity=SequentialPodIdentity(marker)
+          box=c.mailbox(marker)
+          prior=c.mailbox("774d796665e779cfe1cadbb97c07564163031ad4")
+          term=prior.read_message("terminal-request");review=prior.read_message("terminal-review")
+          if (not term["activation"]==review["activation"]=="774d796665e779cfe1cadbb97c07564163031ad4"
+              or term["plan_ref"]!=plan or review["plan_ref"]!=plan
+              or term["known_pod_ids"] or review["known_pod_ids"]
+              or term["primary_cleanup_confirmed"] is not True or review["independent_cleanup_confirmed"] is not True
+              or review["terminal_observed"] is not True or term["failure"]["stage"]!="region_selection"):
+              raise PermissionError("prior capacity-only failure not reconciled")
+          c.verify_startup_predecessor(x)
+          with TemporaryDirectory() as tmp:
+              provider=c.provider_for("EU-CZ-1",Path(tmp))
+              end=time.monotonic()+600
+              while time.monotonic()<end:
+                  c.no_previous_pod(provider)
+                  if box.allocation_intent(plan) is not None or identity.discover(provider):
+                      raise PermissionError("one-shot allocation already consumed")
+                  try:
+                      selected=c.placement(lease_seconds=x["lease_seconds"],approved_regions=x["approved_regions"])
+                  except RuntimeError as exc:
+                      if str(exc)!="no in-scope 96 GB GPU catalog quote in any region":raise
+                      print("ANVIL_CAPACITY_WAIT=no_admitted_stock",flush=True)
+                      time.sleep(15)
+                  else:
+                      print("ANVIL_CAPACITY_ADMITTED="+json.dumps(selected,sort_keys=True),flush=True)
+                      break
+              else:
+                  raise SystemExit("approved GPU stock not admitted within bounded capacity window; zero allocation")
+          PY
   controller:
+    needs: capacity
     if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 125
@@ -50,6 +108,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
   watchdog:
+    needs: capacity
     if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 125
