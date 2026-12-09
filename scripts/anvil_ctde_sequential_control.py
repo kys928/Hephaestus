@@ -46,6 +46,8 @@ STARTUP_EVIDENCE="docs/evidence/anvil-ctde-blackwell-startup-20261208/frozen-res
 STARTUP_FREEZE="97d9c937e464024abd64d5a4f867c96394634a8a"
 STARTUP_ACTIVATION="03d08885afd2b95eb61d82cd72ffe2128927193d"
 STARTUP_PLAN="sha256:8cdc0f827f85f54102d76325068a9064cb2fc9e8c49c3f7533aafc8dc9fb6d83"
+STARTUP_OBSERVED_REGION="EU-CZ-1"
+APPROVED_REGIONS=("EU-CZ-1","EUR-IS-1","EUR-IS-2")
 BAKED_SOURCE="d7d835b001c8ceb2325f0907d27f9ff544a871c1"
 PULL_SOURCE="276ffafeb75fc5d05928894ce2fb783a23cc27cd"
 HISTORICAL_IMAGE_WORKFLOW=".github/workflows/anvil-ctde-sequential-image-cpu.yml"
@@ -74,7 +76,7 @@ def validate_launch_record(x):
         raise PermissionError("fresh explicit compute and storage approval for exact prepared candidate required")
     if (x.get("schema")!="anvil.ctde-sequential-launch.v1"
         or x.get("scope") not in ("disposable_one_real_cooperative_round_all_five","retained_exploratory_one_round_all_five")
-        or x.get("region_policy")!=REGION_POLICY or not valid_region(x.get("approved_region")) or Decimal(x["maximum_rate_usd"])!=MAX_RATE
+        or x.get("region_policy")!=REGION_POLICY or x.get("approved_regions")!=list(APPROVED_REGIONS) or Decimal(x["maximum_rate_usd"])!=MAX_RATE
         or x.get("vram_gb")!=96
         or x.get("maximum_pods")!=1 or x.get("gpu_count")!=GPU_COUNT
         or x.get("sku")!=GPU_SKU or x.get("lease_seconds") not in (LEASE_SECONDS,RETAINED_SHORT_LEASE_SECONDS)
@@ -126,7 +128,7 @@ def verify_frozen_startup(x):
     if not (t["activation"]==w["activation"]==STARTUP_ACTIVATION and t["plan_ref"]==w["plan_ref"]==STARTUP_PLAN
         and t["failure"] is None and t["cleanup"] is True and w["cleanup"] is True
         and t["known"]==w["known"]==["d7bltlnxvddk17"] and r["pod_id"]==t["known"][0]
-        and t["scope"]["region"]==x["approved_region"] and r["image"]==x["runtime_image"]
+        and t["scope"]["region"]==STARTUP_OBSERVED_REGION and r["image"]==x["runtime_image"]
         and r["amd64"]==x["runtime_amd64_digest"] and t["scope"]["runtime_manifest"]==x["runtime_manifest_sha256"]
         and r["gpu_name"]==x["sku"] and r["compute_capability"]==[12,0] and r["cuda"]=="12.8"
         and r["bf16_cuda_probe"] is True and r["model_loaded"] is True and r["global_mount_verified"] is True
@@ -209,8 +211,18 @@ def no_previous_pod(provider):
     if any(str(row.get("name","")).startswith(("hephaestus-anvil-ctde-","hephaestus-anvil-distributed-","hephaestus-anvil-image-pull-")) for row in provider.list_pods()):
         raise PermissionError("competing CTDE Pod remains")
 
-def placement(pricing=None,*,lease_seconds=LEASE_SECONDS,approved_region=None):
-    if approved_region is not None and not valid_region(approved_region):raise PermissionError("invalid approved region")
+def region_fence(approved_region=None,approved_regions=None):
+    if approved_regions is None:
+        if approved_region is not None and not valid_region(approved_region):raise PermissionError("invalid approved region")
+        return None if approved_region is None else {approved_region}
+    if approved_region is not None or not isinstance(approved_regions,(tuple,list)) or not approved_regions:
+        raise PermissionError("ambiguous or empty region approval")
+    if any(not valid_region(r) for r in approved_regions) or len(set(approved_regions))!=len(approved_regions):
+        raise PermissionError("invalid approved regions")
+    return set(approved_regions)
+
+def placement(pricing=None,*,lease_seconds=LEASE_SECONDS,approved_region=None,approved_regions=None):
+    fence=region_fence(approved_region,approved_regions)
     pricing=pricing or ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
     base="https://api.runpod.io/v2"
     if pricing._request(base+"/global-volumes/"+GLOBAL,"GET",None).get("id")!=GLOBAL:
@@ -218,7 +230,7 @@ def placement(pricing=None,*,lease_seconds=LEASE_SECONDS,approved_region=None):
     rows=pricing._request(base+"/catalog/datacenters","GET",None)
     rows=rows.get("dataCenters",rows.get("datacenters",[])) if isinstance(rows,dict) else rows
     regions=sorted({r["id"] for r in rows if valid_region(r.get("id"))})
-    if approved_region is not None:regions=[r for r in regions if r==approved_region]
+    if fence is not None:regions=[r for r in regions if r in fence]
     if not regions:raise RuntimeError("no approved provider datacenter")
     def observe(region):
         try:
@@ -247,13 +259,14 @@ def placement(pricing=None,*,lease_seconds=LEASE_SECONDS,approved_region=None):
     raise PermissionError("no in-scope 96 GB GPU quote is fundable")
 
 
-def validate_intent(intent,identity,plan,*,lease_seconds=LEASE_SECONDS,image=IMAGE,approved_region=None):
+def validate_intent(intent,identity,plan,*,lease_seconds=LEASE_SECONDS,image=IMAGE,approved_region=None,approved_regions=None):
     if (not intent or intent.get("activation")!=identity.marker or intent.get("operation_id")!=identity.operation_id
         or intent.get("plan_ref")!=plan or intent.get("gpu_count")!=GPU_COUNT or intent.get("sku")!=GPU_SKU
         or intent.get("maximum_usd")!=str(MAX_COST) or intent.get("lease_seconds")!=lease_seconds
         or intent.get("disk_gb")!=DISK_GB or not valid_region(intent.get("region")) or not 0<Decimal(intent["maximum_rate"])<=MAX_RATE):
         raise PermissionError("watchdog intent scope differs")
-    if approved_region is not None and intent["region"]!=approved_region:raise PermissionError("watchdog region differs from approval")
+    fence=region_fence(approved_region,approved_regions)
+    if fence is not None and intent["region"] not in fence:raise PermissionError("watchdog region differs from approval")
     if intent.get("image",IMAGE)!=image:raise PermissionError("watchdog runtime image differs")
     if image!=IMAGE and (not dedicated_image(image) or not re.fullmatch(r"[a-f0-9]{64}",intent.get("setup_payload_sha256",""))):
         raise PermissionError("invalid baked image commitment")
@@ -281,6 +294,7 @@ def retain(box,artifacts,doc):
     return ref
 
 def training_request(x,identity,selected,token,tls,entry,cmd,deadline,startup_deadline,intent,lock_hash,image):
+    if selected["region"] not in region_fence(approved_regions=x["approved_regions"]):raise PermissionError("request region outside approved fence")
     worker=canonical_bytes(x["worker"])
     worker_hash=sha256(worker).hexdigest()
     body={"name":BASE_NAME,"gpu":{"id":GPU_SKU,"count":GPU_COUNT},"cloud":"SECURE","dataCenterIds":[selected["region"]],
@@ -341,7 +355,7 @@ def controller(x,identity,box,root):
         if box.allocation_intent(plan) is not None or identity.discover(provider):
             raise PermissionError("one-use allocation already consumed")
         stage="region_selection"
-        selected=placement(lease_seconds=x["lease_seconds"],approved_region=x["approved_region"])
+        selected=placement(lease_seconds=x["lease_seconds"],approved_regions=x["approved_regions"])
         provider=provider_for(selected["region"],root/"provider")
         if now()+timedelta(minutes=90)>=deadline:raise PermissionError("insufficient lease after quote")
         print("CTDE_SELECTED_PLACEMENT="+json.dumps(selected,sort_keys=True),flush=True)
@@ -371,7 +385,7 @@ def controller(x,identity,box,root):
         known.add(pod_id);print("CTDE_EXACT_POD="+pod_id,flush=True)
         def check():
             observed=provider.get_pod(pod_id)
-            if not identity.qualified(observed,**validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image,approved_region=x["approved_region"])):raise PermissionError("provider resource differs")
+            if not identity.qualified(observed,**validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image,approved_regions=x["approved_regions"])):raise PermissionError("provider resource differs")
             return observed
         stage="provider_identity_readback"
         check()
@@ -497,7 +511,7 @@ def watchdog(x,identity,box,root,mode):
                 time.sleep(5);continue
             intent=box.allocation_intent(plan)
             if rows:
-                scope=validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image,approved_region=x["approved_region"])
+                scope=validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image,approved_regions=x["approved_regions"])
                 if len(rows)!=1 or not identity.qualified(rows[0],**scope):
                     raise PermissionError("unexpected exact qualification allocation")
             try:
@@ -509,7 +523,7 @@ def watchdog(x,identity,box,root,mode):
                 known.update(terminal["known_pod_ids"])
                 if terminal["primary_cleanup_confirmed"] is True:break
             if intent is not None:
-                validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image,approved_region=x["approved_region"])
+                validate_intent(intent,identity,plan,lease_seconds=x["lease_seconds"],image=image,approved_regions=x["approved_regions"])
                 try:ready=box.read_message("setup-ready")
                 except FileNotFoundError:ready=None
                 if startup_expired(intent,ready,identity=identity,plan=plan,image=image,known=known,at=now()):

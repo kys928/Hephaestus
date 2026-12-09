@@ -7,7 +7,6 @@
     "schema": "anvil.ctde-sequential-launch.v1",
     "scope": "retained_exploratory_one_round_all_five",
     "region_policy": "any_compatible_secure_region",
-    "approved_region": "EU-CZ-1",
     "maximum_rate_usd": "2.80",
     "vram_gb": 96,
     "maximum_pods": 1,
@@ -64,6 +63,11 @@
       },
       "protected_evaluation": false,
       "production_promotion": false
-    }
+    },
+    "approved_regions": [
+      "EU-CZ-1",
+      "EUR-IS-1",
+      "EUR-IS-2"
+    ]
   }
 }

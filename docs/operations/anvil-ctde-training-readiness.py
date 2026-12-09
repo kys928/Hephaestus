@@ -47,17 +47,19 @@ def main():
     assert retained_scope(p)["maximum_export_bytes"]==x["maximum_persistent_bytes"]
     marker="a"*40;identity=SequentialPodIdentity(marker)
     now=datetime.now(timezone.utc);deadline=now+timedelta(seconds=6840);startup_deadline=now+timedelta(seconds=300)
-    body=c.training_request(x,identity,{"region":x["approved_region"]},"b"*64,
-        {"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"},
-        ["python","-u"],["/opt/anvil-runtime/source/scripts/anvil_live_pod_gateway.py"],
-        deadline,startup_deadline,{"source_sha256":receipt["runtime_manifest"]["source_sha256"],"setup_payload_sha256":x["runtime_manifest_sha256"]},
-        receipt["runtime_manifest"]["lock_sha256"],x["runtime_image"])
-    raw=b64decode(body["env"]["ANVIL_SEQUENTIAL_PLAN_B64"],validate=True)
-    assert json.loads(raw)==p and sha256(raw).hexdigest()==body["env"]["ANVIL_SEQUENTIAL_PLAN_SHA256"]
-    c.validate_request_schema(body,identity)
+    for region in x["approved_regions"]:
+        body=c.training_request(x,identity,{"region":region},"b"*64,
+            {"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"},
+            ["python","-u"],["/opt/anvil-runtime/source/scripts/anvil_live_pod_gateway.py"],
+            deadline,startup_deadline,{"source_sha256":receipt["runtime_manifest"]["source_sha256"],"setup_payload_sha256":x["runtime_manifest_sha256"]},
+            receipt["runtime_manifest"]["lock_sha256"],x["runtime_image"])
+        raw=b64decode(body["env"]["ANVIL_SEQUENTIAL_PLAN_B64"],validate=True)
+        assert json.loads(raw)==p and sha256(raw).hexdigest()==body["env"]["ANVIL_SEQUENTIAL_PLAN_SHA256"]
+        c.validate_request_schema(body,identity)
     print("CTDE_RETAINED_READINESS="+json.dumps({"qualified_source":os.environ["GITHUB_SHA"],"candidate_ref":digest(candidate),
         "image":x["runtime_image"],"baked_worker_unchanged":True,"host_only_changes":changed,
         "startup_evidence_verified":True,"registry_verified":True,"exact_request_schema":True,
+        "qualified_request_regions":x["approved_regions"],"startup_observed_region":c.STARTUP_OBSERVED_REGION,
         "roles":list(ROLES),"training_scenarios":len(specs),"replay_refs_match":True,
         "protocol_ref":p["protocol_ref"],"model_manifest_ref":p["model_manifest_ref"],
         "staging_files":files,"staging_bytes":total,"scratch_required_bytes":scratch,
