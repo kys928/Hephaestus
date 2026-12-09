@@ -1,7 +1,7 @@
 name: R10 history-preserving integrated research CPU verification
 on:
   push:
-    branches: [integration/151-r10-history-preserving-runtime-20261031, feature/anvil-integration]
+    branches: [integration/151-r10-history-preserving-runtime-20261031, feature/anvil-integration, research/anvil-role-opportunity-20261209]
   pull_request:
     branches: [main]
     paths:
@@ -116,3 +116,21 @@ jobs:
           path: ${{ runner.temp }}/ctde-image/runtime-image.json
           if-no-files-found: error
           retention-days: 30
+
+  anvil-role-opportunity-cpu:
+    if: github.ref == 'refs/heads/research/anvil-role-opportunity-20261209'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -q -e '.[test]' numpy==2.1.2
+      - name: Reproduce role starvation and qualify prospective training-only opportunities
+        run: |
+          python -m pytest -q tests/test_anvil_role_opportunity.py
+          echo 'ROLE_OPPORTUNITY_CPU_ONLY=true'
+          echo 'PAID_ALLOCATION=false'
+          echo 'SPECIALIST_WEIGHTS_UPDATED=false'
