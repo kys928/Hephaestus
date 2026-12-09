@@ -1,0 +1,70 @@
+name: Anvil pre-funding authenticated read-only inspection
+on:
+  push:
+    branches: [audit/anvil-pre-funding-20261209]
+    paths: [.github/workflows/anvil-pre-funding-audit-20261209.yml]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]'
+      - name: Read signed balance, current exact placement, prior cleanup and storage identity
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: |
+          PYTHONPATH=src:scripts python - <<'PY'
+          import json,os
+          from decimal import Decimal
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import anvil_ctde_sequential_control as c
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing,BALANCE_URL,_BALANCE_QUERY,usd
+          from hephaestus.providers.runpod.anvil_ctde_sequential_lease import GPU_SKU,DISK_ALLOWANCE,MAX_RATE,LEASE_SECONDS
+          from hephaestus.providers.runpod.anvil_live_lease import GLOBAL
+          x=json.loads(c.CANDIDATE.read_bytes())["launch"]
+          assert x["approved_region"]=="EU-CZ-1" and x["lease_seconds"]==7200
+          # The only POST is a GraphQL query, not a mutation. Report finite signed
+          # credit for inspection; do not modify or weaken the live funding gate.
+          p=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+          raw=p._request(BALANCE_URL,"POST",{"query":_BALANCE_QUERY})
+          assert not raw.get("errors")
+          a=raw["data"]["myself"]
+          assert not isinstance(a["clientBalance"],bool) and type(a["isAutoPayEnabled"]) is bool
+          balance=Decimal(str(a["clientBalance"]))
+          assert balance.is_finite()
+          spend=usd(a["currentSpendPerHr"])
+          region=p._request("https://api.runpod.io/v2/catalog/datacenters/EU-CZ-1?include=GPU_AVAILABILITY","GET",None)
+          assert region["id"]=="EU-CZ-1"
+          hits=[r for r in region.get("gpuAvailability",[]) if r.get("id")==GPU_SKU]
+          stock=hits[0].get("availability","UNKNOWN") if len(hits)==1 else "UNKNOWN"
+          q=p.quote_gpu(gpu_id=GPU_SKU,datacenter_id="EU-CZ-1",cloud="SECURE")
+          rate=q.price_usd_per_hour+DISK_ALLOWANCE
+          needed=(rate+spend)*Decimal(LEASE_SECONDS)/3600+Decimal(".05")
+          ceiling=(MAX_RATE+spend)*Decimal(LEASE_SECONDS)/3600+Decimal(".05")
+          print("ANVIL_PRE_FUNDING="+json.dumps({"balance_usd":str(balance),"existing_hourly_usd":str(spend),"autopay":a["isAutoPayEnabled"],
+            "region":"EU-CZ-1","stock":stock,"sku":GPU_SKU,"vram_gb":q.gpu_memory_gb,"quoted_rate_usd":str(rate),
+            "rate_ceiling_usd":str(MAX_RATE),"required_balance_usd":str(needed),"required_balance_at_rate_cap_usd":str(ceiling),
+            "minimum_top_up_at_quote_usd":str(max(Decimal(0),needed-balance)),"minimum_top_up_at_rate_cap_usd":str(max(Decimal(0),ceiling-balance)),
+            "fundable":balance>=needed and not a["isAutoPayEnabled"] and rate<=MAX_RATE and stock in ("LOW","MEDIUM","HIGH") and q.gpu_memory_gb==96,
+            "allocation":False}),flush=True)
+          volume=p._request("https://api.runpod.io/v2/global-volumes/"+GLOBAL,"GET",None)
+          assert volume["id"]==GLOBAL
+          with TemporaryDirectory() as tmp:
+              provider=c.provider_for("EU-CZ-1",Path(tmp))
+              c.no_previous_pod(provider)
+              c.verify_startup_predecessor(x)
+          print("ANVIL_PRE_FUNDING_CUSTODY="+json.dumps({"prior_pods_absent":True,"startup_receipts_match":True,"global_volume_exists":True,"allocation":False}),flush=True)
+          PY
