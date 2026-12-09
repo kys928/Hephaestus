@@ -1,4 +1,4 @@
-# Inactive. Activate only with exact successful CPU image qualification and one-use launch record.
+# Qualified one-use template. Activate only after exact-source CPU PASS and approved launch record.
 name: Anvil retained five-specialist exploratory training (fresh 20261209)
 on:
   push:
@@ -57,6 +57,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

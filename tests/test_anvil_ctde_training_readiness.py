@@ -88,3 +88,73 @@ def test_watchdog_rejects_out_of_fence_intent():
     kwargs=dict(identity=identity,plan=plan,image=x["runtime_image"],approved_regions=x["approved_regions"])
     assert c.validate_intent(intent,**kwargs)["region"]=="EUR-IS-1"
     with pytest.raises(PermissionError):c.validate_intent(dict(intent,region="US-NC-2"),**kwargs)
+
+
+def test_capacity_wait_stays_in_controller_and_retries_only_stock_absence():
+    from datetime import datetime,timezone,timedelta
+    origin=datetime(2026,12,9,tzinfo=timezone.utc)
+    elapsed=[0.0]; calls=[]
+    def clock():return origin+timedelta(seconds=elapsed[0])
+    def select(**kw):
+        calls.append(kw)
+        if len(calls)<3:raise c.NoAdmittedCapacity("no stock")
+        return {"region":"EUR-IS-2"}
+    def pause(seconds):elapsed[0]+=seconds
+    assert c.wait_for_placement(approved(),origin+timedelta(hours=2),
+        select=select,clock=clock,monotonic=lambda:elapsed[0],pause=pause)=={"region":"EUR-IS-2"}
+    assert elapsed[0]==6 and len(calls)==3
+    assert all(v["approved_regions"]==list(c.APPROVED_REGIONS) for v in calls)
+    def denied(**kw):raise PermissionError("funding")
+    with pytest.raises(PermissionError,match="funding"):
+        c.wait_for_placement(approved(),origin+timedelta(hours=2),
+            select=denied,clock=clock,monotonic=lambda:elapsed[0],pause=pause)
+    assert elapsed[0]==6
+
+def test_capacity_wait_preserves_lease_and_has_hard_poll_limit():
+    from datetime import datetime,timezone,timedelta
+    origin=datetime(2026,12,9,tzinfo=timezone.utc)
+    elapsed=[0.0];calls=[]
+    def clock():return origin+timedelta(seconds=elapsed[0])
+    def select(**kw):
+        calls.append(kw);raise c.NoAdmittedCapacity("no stock")
+    def pause(seconds):elapsed[0]+=seconds
+    for seconds,expected in ((7200,600),(5420,5)):
+        elapsed[0]=0;calls.clear()
+        with pytest.raises(c.NoAdmittedCapacity,match="bounded"):
+            c.wait_for_placement(approved(),origin+timedelta(seconds=seconds),
+                select=select,clock=clock,monotonic=lambda:elapsed[0],pause=pause)
+        assert elapsed[0]==expected and len(calls)<=200
+
+def test_new_source_cannot_bypass_previous_one_shot_intent(monkeypatch):
+    activation=c.PRIOR_CAPACITY_ACTIVATION;plan=c.PRIOR_CAPACITY_PLAN
+    t={"activation":activation,"plan_ref":plan,"failure":{"stage":"region_selection"},"known_pod_ids":[],
+       "primary_cleanup_confirmed":True,"receipt_ref":None}
+    w={"activation":activation,"plan_ref":plan,"known_pod_ids":[],
+       "independent_cleanup_confirmed":True,"terminal_observed":True}
+    class Box:
+        intent=None
+        def allocation_intent(self,ref):assert ref==plan;return self.intent
+        def read_message(self,name):return t if name=="terminal-request" else w
+    box=Box()
+    monkeypatch.setattr(c,"mailbox",lambda marker:box if marker==activation else None)
+    c.verify_prior_capacity_attempt()
+    box.intent={"activation":activation}
+    with pytest.raises(PermissionError,match="consumed"):c.verify_prior_capacity_attempt()
+    box.intent=None;w["independent_cleanup_confirmed"]=False
+    with pytest.raises(PermissionError,match="reconciled"):c.verify_prior_capacity_attempt()
+
+def test_quote_error_not_misclassified_as_stock_absence():
+    class Pricing:
+        def _request(self,url,method,body):
+            if "/global-volumes/" in url:return {"id":GLOBAL}
+            if url.endswith("/datacenters"):return [{"id":"EU-CZ-1"}]
+            raise OSError("provider unavailable")
+    with pytest.raises(PermissionError,match="catalog or quote"):
+        c.placement(Pricing(),approved_region="EU-CZ-1")
+
+def test_qualified_template_has_full_history_and_no_capacity_job():
+    path=c.ROOT/"docs/operations"/c.WATCHDOG
+    text=path.read_text()
+    assert text.count("fetch-depth: 0")==2
+    assert "needs: capacity" not in text and "  capacity:" not in text
+    assert "cancel-in-progress: false" in text

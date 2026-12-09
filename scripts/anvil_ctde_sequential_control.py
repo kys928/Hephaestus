@@ -57,6 +57,12 @@ QUALIFICATION_PATHS=(*SOURCE_PATHS,str(CANDIDATE.relative_to(ROOT)),STARTUP_EVID
     QUALIFICATION_WORKFLOW,"docs/operations/anvil-ctde-retained-training-20261209.yml",
     "docs/operations/anvil-ctde-training-readiness.py","tests/test_anvil_ctde_training_readiness.py")
 PRIOR_POD="olthatsslcrsh4"
+PRIOR_CAPACITY_ACTIVATION="614f159349c6dfdef2870a35af375dec06accc64"
+PRIOR_CAPACITY_PLAN="sha256:57d74542f59d5b5ace423a983aeb8cc3d671db8782ef7e47dff89ccbe9ef425a"
+CAPACITY_WAIT_SECONDS=600
+CAPACITY_POLL_SECONDS=3
+MIN_EXECUTION_SECONDS=5400
+ALLOCATION_MARGIN_SECONDS=15
 
 def now():return datetime.now(timezone.utc)
 def load_launch():
@@ -162,8 +168,13 @@ def require_source(x):
         or run.get("head_branch")!="feature/anvil-integration" or run.get("event")!="push"):
         raise PermissionError("required exact-source successful qualification absent")
     jobs=audit.read_json(audit.GITHUB+"/actions/runs/"+str(x["cpu_run_id"])+"/jobs",token)["jobs"]
-    if len([j for j in jobs if j["name"]==QUALIFICATION_JOB and j["conclusion"]=="success"])!=1:
-        raise PermissionError("focused training readiness job absent")
+    required={QUALIFICATION_JOB,"integrity-and-activation-boundaries","original-r10-full-cpu-regression"}
+    if {j["name"] for j in jobs if j["conclusion"]=="success"}!=required or len(jobs)!=len(required):
+        raise PermissionError("complete exact-source qualification absent")
+    active=ROOT/".github/workflows"/WATCHDOG
+    template=ROOT/"docs/operations"/WATCHDOG
+    if active.read_bytes()!=template.read_bytes():
+        raise PermissionError("active workflow differs from qualified template")
     subprocess.run(["git","diff","--quiet",x["qualified_source"],"HEAD","--",*QUALIFICATION_PATHS],cwd=ROOT,check=True)
     verify_historical_runs(x,token)
     verify_baked_source_delta(x)
@@ -221,6 +232,10 @@ def region_fence(approved_region=None,approved_regions=None):
         raise PermissionError("invalid approved regions")
     return set(approved_regions)
 
+class NoAdmittedCapacity(RuntimeError):
+    """All approved placements reported no usable stock; safe read-only retry."""
+
+
 def placement(pricing=None,*,lease_seconds=LEASE_SECONDS,approved_region=None,approved_regions=None):
     fence=region_fence(approved_region,approved_regions)
     pricing=pricing or ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
@@ -252,11 +267,49 @@ def placement(pricing=None,*,lease_seconds=LEASE_SECONDS,approved_region=None,ap
     candidates=[r for r in observed if "maximum_rate" in r]
     candidates.sort(key=lambda r:({"HIGH":0,"MEDIUM":1,"LOW":2}[r["stock"]],
                                  Decimal(r["maximum_rate"]),r["region"]))
-    if not candidates:raise RuntimeError("no in-scope 96 GB GPU catalog quote in any region")
+    if not candidates:
+        if any("error" in row for row in observed):
+            raise PermissionError("GPU catalog or quote verification failed")
+        raise NoAdmittedCapacity("no in-scope 96 GB GPU catalog quote in any region")
     account=pricing.account()
     for candidate in candidates:
         if fundable(account,Decimal(candidate["maximum_rate"]),lease_seconds=lease_seconds):return candidate
     raise PermissionError("no in-scope 96 GB GPU quote is fundable")
+
+
+def wait_for_placement(x,deadline,*,select=None,clock=now,monotonic=time.monotonic,pause=time.sleep):
+    """Retry only read-only stock absence, in the prepared controller, before any intent."""
+    select=select or placement
+    stop=monotonic()+CAPACITY_WAIT_SECONDS
+    latest=deadline-timedelta(seconds=MIN_EXECUTION_SECONDS+ALLOCATION_MARGIN_SECONDS)
+    while monotonic()<stop and clock()<latest:
+        try:
+            candidate=select(lease_seconds=x["lease_seconds"],approved_regions=x["approved_regions"])
+        except NoAdmittedCapacity:
+            print("CTDE_CAPACITY_WAIT=no_admitted_stock",flush=True)
+            remaining=min(stop-monotonic(),(latest-clock()).total_seconds())
+            if remaining<=0:break
+            pause(min(CAPACITY_POLL_SECONDS,remaining))
+            continue
+        if clock()>=latest or monotonic()>=stop:
+            raise TimeoutError("capacity arrived too late for safe execution")
+        return candidate
+    raise NoAdmittedCapacity("bounded capacity wait expired; no allocation")
+
+
+def verify_prior_capacity_attempt():
+    """Never use the newly qualified plan identity to evade the previous one-shot fence."""
+    previous=mailbox(PRIOR_CAPACITY_ACTIVATION)
+    if previous.allocation_intent(PRIOR_CAPACITY_PLAN) is not None:
+        raise PermissionError("previous authorized plan consumed; reconcile before allocation")
+    t=previous.read_message("terminal-request");w=previous.read_message("terminal-review")
+    if not (t["activation"]==w["activation"]==PRIOR_CAPACITY_ACTIVATION
+        and t["plan_ref"]==w["plan_ref"]==PRIOR_CAPACITY_PLAN
+        and t["failure"]["stage"]=="region_selection"
+        and t["known_pod_ids"]==w["known_pod_ids"]==[]
+        and t["primary_cleanup_confirmed"] is True and w["independent_cleanup_confirmed"] is True
+        and w["terminal_observed"] is True and t["receipt_ref"] is None):
+        raise PermissionError("prior capacity-only failure not reconciled")
 
 
 def validate_intent(intent,identity,plan,*,lease_seconds=LEASE_SECONDS,image=IMAGE,approved_region=None,approved_regions=None):
@@ -352,17 +405,23 @@ def controller(x,identity,box,root):
         stage="allocation_fence"
         no_previous_pod(provider)
         verify_startup_predecessor(x)
+        verify_prior_capacity_attempt()
         if box.allocation_intent(plan) is not None or identity.discover(provider):
             raise PermissionError("one-use allocation already consumed")
-        stage="region_selection"
-        selected=placement(lease_seconds=x["lease_seconds"],approved_regions=x["approved_regions"])
-        provider=provider_for(selected["region"],root/"provider")
-        if now()+timedelta(minutes=90)>=deadline:raise PermissionError("insufficient lease after quote")
-        print("CTDE_SELECTED_PLACEMENT="+json.dumps(selected,sort_keys=True),flush=True)
+        # Complete TLS and live OpenAPI retrieval before the stock polling window.
+        stage="prepare_request"
         token=token_hex(32);print("::add-mask::"+token,flush=True)
         certificate,tls=new_session_tls(deadline);print("::add-mask::"+tls["ANVIL_TLS_KEY_B64"],flush=True)
         if retained:entry,cmd=["python","-u"],["/opt/anvil-runtime/source/scripts/anvil_live_pod_gateway.py"]
         else:entry,cmd=gateway_launch((ROOT/"scripts/anvil_live_pod_gateway.py").read_bytes())
+        with urlopen("https://api.runpod.io/v2/openapi.json",timeout=10) as stream:request_spec=json.load(stream)
+        # One process, already supervised. No downstream CI runner start between quote and create.
+        stage="region_selection"
+        selected=wait_for_placement(x,deadline)
+        provider=provider_for(selected["region"],root/"provider")
+        if now()+timedelta(seconds=MIN_EXECUTION_SECONDS+ALLOCATION_MARGIN_SECONDS)>=deadline:
+            raise PermissionError("insufficient lease after quote")
+        print("CTDE_SELECTED_PLACEMENT="+json.dumps(selected,sort_keys=True),flush=True)
         startup_started=now();startup_deadline=min(deadline,startup_started+timedelta(seconds=STARTUP_SECONDS))
         intent={"schema":"anvil.first-live-allocation-intent.v1","plan_ref":plan,"activation":identity.marker,
                 "operation_id":identity.operation_id,"gpu_count":GPU_COUNT,"sku":GPU_SKU,"region":selected["region"],
@@ -372,13 +431,15 @@ def controller(x,identity,box,root):
                 "startup_started":startup_started.isoformat(),"startup_deadline":startup_deadline.isoformat()}
         body=training_request(x,identity,selected,token,tls,entry,cmd,deadline,startup_deadline,intent,lock_hash,image)
         stage="validate_request_schema"
-        validate_request_schema(body,identity)
-        if now()>=startup_deadline:raise TimeoutError("startup expired before intent")
+        validate_request_schema(body,identity,spec=request_spec)
+        if now()>=startup_deadline or now()+timedelta(seconds=MIN_EXECUTION_SECONDS)>=deadline:
+            raise TimeoutError("insufficient execution window before intent")
         stage="consume_intent"
         box.consume_allocation(plan,intent)
         # Never retry this call, even on an HTTP/provider acknowledgement failure.
         stage="provider_create"
-        if now()>=startup_deadline:raise TimeoutError("startup expired before allocation")
+        if now()>=startup_deadline or now()+timedelta(seconds=MIN_EXECUTION_SECONDS)>=deadline:
+            raise TimeoutError("insufficient execution window before allocation")
         pod=provider._create_pod(body,operation_id=identity.marker,gpu_type_ids=[GPU_SKU])
         pod_id=pod["id"]
         if not re.fullmatch(r"[A-Za-z0-9]{4,40}",pod_id):raise PermissionError("invalid created Pod ID")
@@ -489,6 +550,7 @@ def watchdog(x,identity,box,root,mode):
     if mode=="prime":
         no_previous_pod(provider)
         verify_startup_predecessor(x)
+        verify_prior_capacity_attempt()
         if identity.discover(provider) or box.allocation_intent(plan) is not None:
             raise PermissionError("already allocated or consumed")
         print("CTDE_WATCHDOG_READY=true",flush=True)
