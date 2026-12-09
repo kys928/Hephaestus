@@ -1,4 +1,4 @@
-name: Anvil retained teaching live read-only inspection
+name: Anvil capacity-race terminal custody inspection
 on:
   push:
     branches: [audit/anvil-retained-admission-20261209]
@@ -35,7 +35,7 @@ jobs:
           from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
           from hephaestus.providers.runpod.anvil_live_lease import GLOBAL
           from hephaestus.providers.runpod.execution import RunPodApiError
-          marker="774d796665e779cfe1cadbb97c07564163031ad4"
+          marker="614f159349c6dfdef2870a35af375dec06accc64"
           x=c.validate_launch_record(json.loads(c.LAUNCH.read_bytes()))
           plan=digest(x); identity=SequentialPodIdentity(marker); box=c.mailbox(marker)
           def message(name):
