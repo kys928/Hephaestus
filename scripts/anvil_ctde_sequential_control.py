@@ -48,12 +48,23 @@ STARTUP_ACTIVATION="03d08885afd2b95eb61d82cd72ffe2128927193d"
 STARTUP_PLAN="sha256:8cdc0f827f85f54102d76325068a9064cb2fc9e8c49c3f7533aafc8dc9fb6d83"
 STARTUP_OBSERVED_REGION="EU-CZ-1"
 APPROVED_REGIONS=("EU-CZ-1","EUR-IS-1","EUR-IS-2")
-BAKED_SOURCE="d7d835b001c8ceb2325f0907d27f9ff544a871c1"
-PULL_SOURCE="276ffafeb75fc5d05928894ce2fb783a23cc27cd"
-HISTORICAL_IMAGE_WORKFLOW=".github/workflows/anvil-ctde-sequential-image-cpu.yml"
-HOST_ONLY_BLOBS={"scripts/anvil_ctde_registry.py":"56ab30206d6f72f01db04ce0bb8ca2b86b786377",
-    "src/hephaestus/providers/runpod/execution.py":"e72d5f72243dc674993593b82f959bfae2ade4b9"}
-QUALIFICATION_PATHS=(*SOURCE_PATHS,str(CANDIDATE.relative_to(ROOT)),STARTUP_EVIDENCE,
+BAKED_SOURCE="c58d9f4b3050381513715591aa0d53307b0cdb5b"
+OPPORTUNITY_IMAGE_RUN=48407282574
+OPPORTUNITY_IMAGE_BUILD_JOB=148679392307
+OPPORTUNITY_IMAGE_PULL_JOB=148681779105
+OPPORTUNITY_REF="sha256:bd99b62b5b63d9d70493939206cf908623220fb5b17d6e3b55e0470adaf17eec"
+OPPORTUNITY_IMAGE="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:0080b5d24f1ec3014acf650b71322a4ee5a939be044eca5264f510a076479da5"
+OPPORTUNITY_AMD64="sha256:ea0862e58fea453669b3111d557c5b5f8a3b39277bae2a802b6d29622738eecf"
+OPPORTUNITY_MANIFEST="4dde94a80c0257b9655c81699bc266e037af29b4dcaa4c6faed53b36a086427e"
+STARTUP_IMAGE="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:4139cb94be35babbc132668338c2f2c37a4e72087fe5e2cfb263e79c9dea4029"
+STARTUP_AMD64="sha256:240f3380163a6c1e225e9009cfe5fe34c3fe94f2520446d47e59222bcd9b974f"
+STARTUP_MANIFEST="0d4c0aef94c8cfabceb7dbec78760376fc9a79841641f8de3d2e5004c570ae52"
+ROLE_FAILURE_EVIDENCE="docs/evidence/anvil-ctde-role-exposure-20261209/frozen-result.json"
+ROLE_FAILURE_FREEZE="daa81ec4064dabc5a7fb936310e9dfd688598c02"
+ROLE_FAILURE_ACTIVATION="c88abe8753f5116e29978efa481acfc49704c46b"
+ROLE_FAILURE_PLAN="sha256:ac88a7897c58de73402c67a3ddbf9273878717af2e1e1bb397ba66a04a2ab47a"
+ROLE_FAILURE_POD="d0nm59mopo9x1y"
+QUALIFICATION_PATHS=(*SOURCE_PATHS,str(CANDIDATE.relative_to(ROOT)),STARTUP_EVIDENCE,ROLE_FAILURE_EVIDENCE,
     QUALIFICATION_WORKFLOW,"docs/operations/anvil-ctde-retained-training-20261209.yml",
     "docs/operations/anvil-ctde-training-readiness.py","tests/test_anvil_ctde_training_readiness.py")
 PRIOR_POD="olthatsslcrsh4"
@@ -103,8 +114,10 @@ def validate_launch_record(x):
             raise PermissionError("separate persistent storage authorization required")
     elif x.get("lease_seconds")!=LEASE_SECONDS or x["worker"].get("retention")!=RETENTION or "export" in x["worker"]:
         raise PermissionError("disposable evidence retention differs")
-    if x["worker"]["campaign"].get("epochs")!=1:
-        raise PermissionError("exact one-round scope required")
+    if (x["worker"]["campaign"].get("epochs")!=1 or x["worker"]["campaign"].get("episodes_per_role")!=1
+        or x["worker"].get("opportunity_protocol_ref")!=OPPORTUNITY_REF
+        or x["scope"]!="retained_exploratory_one_round_all_five"):
+        raise PermissionError("exact retained role-opportunity one-round scope required")
     return x
 
 def provider_for(region,root):
@@ -118,14 +131,13 @@ def mailbox(marker):
     return AnvilRetainedWriter(storage.client,REGIONAL,marker)
 
 def verify_baked_source_delta(x,target="HEAD"):
-    if x["image_source"]!=BAKED_SOURCE or x["image_build_run_id"]!=48162632254 or x["image_pull_run_id"]!=48170438187:
-        raise PermissionError("image provenance differs")
+    if (x["image_source"]!=BAKED_SOURCE or x["image_build_run_id"]!=OPPORTUNITY_IMAGE_RUN
+        or x["image_pull_run_id"]!=OPPORTUNITY_IMAGE_RUN or x["runtime_image"]!=OPPORTUNITY_IMAGE
+        or x["runtime_amd64_digest"]!=OPPORTUNITY_AMD64 or x["runtime_manifest_sha256"]!=OPPORTUNITY_MANIFEST):
+        raise PermissionError("opportunity image provenance differs")
     changed=set(subprocess.check_output(["git","diff","--name-only",BAKED_SOURCE,target,"--",*SOURCE_PATHS],cwd=ROOT,text=True).splitlines())
-    if changed!=set(HOST_ONLY_BLOBS)|{"scripts/anvil_ctde_sequential_control.py"}:
+    if changed!={"scripts/anvil_ctde_sequential_control.py"}:
         raise PermissionError("unreviewed baked worker source change")
-    for path,blob in HOST_ONLY_BLOBS.items():
-        if subprocess.check_output(["git","rev-parse",target+":"+path],cwd=ROOT,text=True).strip()!=blob:
-            raise PermissionError("host-only admission implementation differs: "+path)
     return sorted(changed)
 
 def verify_frozen_startup(x):
@@ -134,8 +146,8 @@ def verify_frozen_startup(x):
     if not (t["activation"]==w["activation"]==STARTUP_ACTIVATION and t["plan_ref"]==w["plan_ref"]==STARTUP_PLAN
         and t["failure"] is None and t["cleanup"] is True and w["cleanup"] is True
         and t["known"]==w["known"]==["d7bltlnxvddk17"] and r["pod_id"]==t["known"][0]
-        and t["scope"]["region"]==STARTUP_OBSERVED_REGION and r["image"]==x["runtime_image"]
-        and r["amd64"]==x["runtime_amd64_digest"] and t["scope"]["runtime_manifest"]==x["runtime_manifest_sha256"]
+        and t["scope"]["region"]==STARTUP_OBSERVED_REGION and r["image"]==STARTUP_IMAGE
+        and r["amd64"]==STARTUP_AMD64 and t["scope"]["runtime_manifest"]==STARTUP_MANIFEST
         and r["gpu_name"]==x["sku"] and r["compute_capability"]==[12,0] and r["cuda"]=="12.8"
         and r["bf16_cuda_probe"] is True and r["model_loaded"] is True and r["global_mount_verified"] is True
         and r["source_hashes_verified"] is True and r["local_index_verified"] is True
@@ -153,13 +165,40 @@ def verify_startup_predecessor(x):
         and prior.read_message("terminal-review")==evidence["watchdog"]):
         raise PermissionError("actual startup predecessor not independently reconciled")
 
+def verify_role_failure_evidence():
+    subprocess.run(["git","diff","--quiet",ROLE_FAILURE_FREEZE,"HEAD","--",ROLE_FAILURE_EVIDENCE],cwd=ROOT,check=True)
+    evidence=json.loads((ROOT/ROLE_FAILURE_EVIDENCE).read_bytes());t=evidence["controller"];w=evidence["watchdog"]
+    if not (evidence["run_id"]==48326486891 and evidence["activation"]==t["activation"]==w["activation"]==ROLE_FAILURE_ACTIVATION
+        and t["plan_ref"]==w["plan_ref"]==ROLE_FAILURE_PLAN and t["known_pod_ids"]==w["known_pod_ids"]==[ROLE_FAILURE_POD]
+        and t["primary_cleanup_confirmed"] is True and w["independent_cleanup_confirmed"] is True and w["terminal_observed"] is True
+        and t["failure"]["stage"]=="real_cooperative_round" and t["receipt_ref"] is None
+        and evidence["actual_actor_optimizer_updates"]==0 and evidence["scientific_claim"] is False):
+        raise PermissionError("prior consumed role-exposure failure differs")
+    return evidence
+
+def verify_role_failure_predecessor():
+    evidence=verify_role_failure_evidence();prior=mailbox(ROLE_FAILURE_ACTIVATION)
+    intent=prior.allocation_intent(ROLE_FAILURE_PLAN)
+    scope=validate_intent(intent,SequentialPodIdentity(ROLE_FAILURE_ACTIVATION),ROLE_FAILURE_PLAN,
+        image=STARTUP_IMAGE,approved_regions=APPROVED_REGIONS)
+    if not (scope["region"]=="EUR-IS-1" and intent["setup_payload_sha256"]==STARTUP_MANIFEST
+        and prior.read_message("runtime")=={"activation":ROLE_FAILURE_ACTIVATION,"plan_ref":ROLE_FAILURE_PLAN,"pod_id":ROLE_FAILURE_POD}
+        and prior.read_message("terminal-request")==evidence["controller"]
+        and prior.read_message("terminal-review")==evidence["watchdog"]):
+        raise PermissionError("prior paid attempt not independently reconciled")
+
 def verify_historical_runs(x,token):
-    for rid,source,path in ((x["image_build_run_id"],BAKED_SOURCE,HISTORICAL_IMAGE_WORKFLOW),
-        (x["image_pull_run_id"],PULL_SOURCE,HISTORICAL_IMAGE_WORKFLOW),
+    for rid,source,path in ((OPPORTUNITY_IMAGE_RUN,BAKED_SOURCE,QUALIFICATION_WORKFLOW),
         (48180024505,STARTUP_FREEZE,".github/workflows/anvil-ctde-gpu-startup-success-readback.yml")):
         run=audit.read_json(audit.GITHUB+"/actions/runs/"+str(rid),token)
         if run.get("conclusion")!="success" or run.get("head_sha")!=source or run.get("path")!=path:
             raise PermissionError("historical exact-source evidence differs")
+        if rid==OPPORTUNITY_IMAGE_RUN and (run.get("head_branch")!="research/anvil-role-opportunity-20261209" or run.get("event")!="push"):
+            raise PermissionError("opportunity image branch differs")
+    jobs=audit.read_json(audit.GITHUB+"/actions/runs/"+str(OPPORTUNITY_IMAGE_RUN)+"/jobs",token)["jobs"]
+    required={OPPORTUNITY_IMAGE_BUILD_JOB:"anvil-opportunity-image-build",OPPORTUNITY_IMAGE_PULL_JOB:"anvil-opportunity-image-pull"}
+    if {j["id"]:j["name"] for j in jobs if j["id"] in required and j["conclusion"]=="success"}!=required:
+        raise PermissionError("separate exact image build and full-pull jobs not successful")
 
 def require_source(x):
     token=os.environ["GITHUB_TOKEN"]
@@ -179,6 +218,7 @@ def require_source(x):
     verify_historical_runs(x,token)
     verify_baked_source_delta(x)
     verify_frozen_startup(x)
+    verify_role_failure_evidence()
     if subprocess.check_output(["git","rev-parse","HEAD"],cwd=ROOT,text=True).strip()!=os.environ["GITHUB_SHA"]:
         raise PermissionError("checkout differs from activation")
 
@@ -188,6 +228,8 @@ def load_image_receipt(x):
     row=json.loads(path.read_bytes());manifest=row["runtime_manifest"]
     if (row.get("schema")!="anvil.ctde-runtime-image-receipt.v1" or row.get("image")!=x["runtime_image"]
         or row.get("source_commit")!=x["image_source"] or row.get("registry_digest_verified") is not True or row.get("full_anonymous_pull_verified") is not True
+        or row.get("anonymous_registry_verified") is not True or row.get("offline_setup_smoke_passed") is not True
+        or row.get("full_pull_job_id")!=OPPORTUNITY_IMAGE_PULL_JOB
         or row.get("amd64_manifest_digest")!=x["runtime_amd64_digest"]
         or not dedicated_image(row["image"]) or row.get("runtime_manifest_sha256")!=x["runtime_manifest_sha256"]
         or sha256(canonical_bytes(manifest)).hexdigest()!=x["runtime_manifest_sha256"]
@@ -406,6 +448,7 @@ def controller(x,identity,box,root):
         no_previous_pod(provider)
         verify_startup_predecessor(x)
         verify_prior_capacity_attempt()
+        verify_role_failure_predecessor()
         if box.allocation_intent(plan) is not None or identity.discover(provider):
             raise PermissionError("one-use allocation already consumed")
         # Complete TLS and live OpenAPI retrieval before the stock polling window.
@@ -492,7 +535,8 @@ def controller(x,identity,box,root):
             raise RuntimeError("real population qualification incomplete")
         evidence=result["evidence"]
         if (digest(evidence["document"])!=evidence["sha256"] or len(canonical_bytes(evidence["document"]))!=evidence["bytes"]
-                or evidence["bytes"]>1500000):raise PermissionError("compact receipt differs")
+                or evidence["bytes"]>1500000
+                or evidence["document"].get("opportunity_protocol_ref")!=OPPORTUNITY_REF):raise PermissionError("compact receipt differs or opportunity protocol absent")
         if retained:
             validate_export_receipt(result["export"],frontier_ref=evidence["document"]["frontier_ref"],activation=identity.marker,maximum_bytes=RETAINED["maximum_export_bytes"])
         elif result.get("export") is not None:raise PermissionError("unexpected population export")
@@ -551,6 +595,7 @@ def watchdog(x,identity,box,root,mode):
         no_previous_pod(provider)
         verify_startup_predecessor(x)
         verify_prior_capacity_attempt()
+        verify_role_failure_predecessor()
         if identity.discover(provider) or box.allocation_intent(plan) is not None:
             raise PermissionError("already allocated or consumed")
         print("CTDE_WATCHDOG_READY=true",flush=True)

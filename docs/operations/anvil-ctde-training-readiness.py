@@ -25,8 +25,20 @@ def main():
     c.validate_launch_record(x)
     changed=c.verify_baked_source_delta(x)
     startup=c.verify_frozen_startup(x)
-    receipt=c.load_image_receipt(x)
     c.verify_historical_runs(x,os.environ["GITHUB_TOKEN"])
+    c.verify_role_failure_evidence()
+    # The published pull artifact is the build receipt updated by the successful
+    # independent anonymous pull job. Bind that completed job explicitly here.
+    # This is derived admission metadata, not a second claimed GPU startup.
+    from pathlib import Path
+    from hephaestus.storage.verified import canonical_bytes
+    path=Path(os.environ["CTDE_IMAGE_RECEIPT"])
+    derived=json.loads(path.read_bytes())
+    derived.update(full_anonymous_pull_verified=True,full_pull_job_id=c.OPPORTUNITY_IMAGE_PULL_JOB)
+    path.write_bytes(canonical_bytes(derived))
+    receipt=c.load_image_receipt(x)
+    from hephaestus.research.anvil_role_opportunity import OPPORTUNITY_REF
+    assert x["worker"]["opportunity_protocol_ref"]==OPPORTUNITY_REF==c.OPPORTUNITY_REF
     registry=verify_public_image(x["runtime_image"])
     assert registry["amd64_manifest_digest"]==x["runtime_amd64_digest"]
     p=x["worker"];manifest=json.loads((c.ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
@@ -58,7 +70,8 @@ def main():
         c.validate_request_schema(body,identity)
     print("CTDE_RETAINED_READINESS="+json.dumps({"qualified_source":os.environ["GITHUB_SHA"],"candidate_ref":digest(candidate),
         "image":x["runtime_image"],"baked_worker_unchanged":True,"host_only_changes":changed,
-        "startup_evidence_verified":True,"registry_verified":True,"exact_request_schema":True,
+        "historical_startup_evidence_verified":True,"new_image_gpu_startup_verified":False,"prior_role_failure_evidence_verified":True,
+        "opportunity_protocol_ref":OPPORTUNITY_REF,"registry_verified":True,"exact_request_schema":True,
         "qualified_request_regions":x["approved_regions"],"startup_observed_region":c.STARTUP_OBSERVED_REGION,
         "roles":list(ROLES),"training_scenarios":len(specs),"replay_refs_match":True,
         "protocol_ref":p["protocol_ref"],"model_manifest_ref":p["model_manifest_ref"],

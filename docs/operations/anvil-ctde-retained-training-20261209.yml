@@ -1,5 +1,5 @@
 # Qualified one-use template. Activate only after exact-source CPU PASS and approved launch record.
-name: Anvil retained five-specialist exploratory training (fresh 20261209)
+name: Anvil retained five-specialist role-opportunity training (fresh 20261210)
 on:
   push:
     branches: [feature/anvil-integration]

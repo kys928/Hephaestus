@@ -18,18 +18,18 @@
     "protected_evaluation": false,
     "production_promotion": false,
     "overlay_sha256": "4b7043bccd015f2496a32d8dc9f466af0e720aebec3fcd2747960146f4196909",
-    "runtime_image": "ghcr.io/kys928/hephaestus-anvil-runtime@sha256:4139cb94be35babbc132668338c2f2c37a4e72087fe5e2cfb263e79c9dea4029",
-    "runtime_manifest_sha256": "0d4c0aef94c8cfabceb7dbec78760376fc9a79841641f8de3d2e5004c570ae52",
-    "image_source": "d7d835b001c8ceb2325f0907d27f9ff544a871c1",
-    "image_build_run_id": 48162632254,
-    "image_pull_run_id": 48170438187,
-    "runtime_amd64_digest": "sha256:240f3380163a6c1e225e9009cfe5fe34c3fe94f2520446d47e59222bcd9b974f",
+    "runtime_image": "ghcr.io/kys928/hephaestus-anvil-runtime@sha256:0080b5d24f1ec3014acf650b71322a4ee5a939be044eca5264f510a076479da5",
+    "runtime_manifest_sha256": "4dde94a80c0257b9655c81699bc266e037af29b4dcaa4c6faed53b36a086427e",
+    "image_source": "c58d9f4b3050381513715591aa0d53307b0cdb5b",
+    "image_build_run_id": 48407282574,
+    "image_pull_run_id": 48407282574,
+    "runtime_amd64_digest": "sha256:ea0862e58fea453669b3111d557c5b5f8a3b39277bae2a802b6d29622738eecf",
     "maximum_persistent_bytes": 360000000000,
     "worker": {
       "schema": "anvil.ctde-sequential-worker.v1",
       "sku": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
       "campaign": {
-        "campaign_id": "ctde-retained-exploratory-20261209-01",
+        "campaign_id": "ctde-retained-opportunity-20261210-01",
         "seed": 271828,
         "epochs": 1,
         "episodes_per_role": 1,
@@ -62,7 +62,8 @@
         "export_reserve_seconds": 1800
       },
       "protected_evaluation": false,
-      "production_promotion": false
+      "production_promotion": false,
+      "opportunity_protocol_ref": "sha256:bd99b62b5b63d9d70493939206cf908623220fb5b17d6e3b55e0470adaf17eec"
     },
     "approved_regions": [
       "EU-CZ-1",

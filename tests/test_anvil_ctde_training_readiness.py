@@ -46,7 +46,7 @@ def test_completed_startup_pods_must_be_absent_and_competing_startup_blocked():
             raise RunPodApiError("absent",status_code=404)
         def list_pods(self):return self.rows
     p=Provider();c.no_previous_pod(p)
-    for pod in ("m2jlx6dcgwg9db","w5sb6y5exo6nox","d7bltlnxvddk17"):
+    for pod in ("m2jlx6dcgwg9db","w5sb6y5exo6nox","d7bltlnxvddk17","d0nm59mopo9x1y"):
         p.present=pod
         with pytest.raises(PermissionError):c.no_previous_pod(p)
     p.present=None;p.rows=[{"name":"hephaestus-anvil-image-pull-other"}]
@@ -158,3 +158,36 @@ def test_qualified_template_has_full_history_and_no_capacity_job():
     assert text.count("fetch-depth: 0")==2
     assert "needs: capacity" not in text and "  capacity:" not in text
     assert "cancel-in-progress: false" in text
+
+
+def test_new_opportunity_candidate_preserves_distinct_image_and_protocol():
+    x=approved()
+    assert x["runtime_image"]==c.OPPORTUNITY_IMAGE!=c.STARTUP_IMAGE
+    assert x["worker"]["opportunity_protocol_ref"]==c.OPPORTUNITY_REF
+    assert x["worker"]["campaign"]["campaign_id"]=="ctde-retained-opportunity-20261210-01"
+    with pytest.raises(PermissionError):
+        c.validate_launch_record(dict(x,worker={k:v for k,v in x["worker"].items() if k!="opportunity_protocol_ref"}))
+
+def test_previous_consumed_paid_round_must_reconcile(monkeypatch):
+    from datetime import datetime,timezone,timedelta
+    from hephaestus.providers.runpod.anvil_ctde_sequential_lease import SequentialPodIdentity
+    import copy
+    evidence=json.loads((c.ROOT/c.ROLE_FAILURE_EVIDENCE).read_bytes())
+    marker=c.ROLE_FAILURE_ACTIVATION;plan=c.ROLE_FAILURE_PLAN
+    now=datetime.now(timezone.utc)
+    intent={"activation":marker,"operation_id":SequentialPodIdentity(marker).operation_id,
+        "plan_ref":plan,"gpu_count":1,"sku":GPU_SKU,"maximum_usd":"5.60","lease_seconds":7200,
+        "disk_gb":500,"region":"EUR-IS-1","maximum_rate":"2.77","image":c.STARTUP_IMAGE,
+        "setup_payload_sha256":c.STARTUP_MANIFEST,"startup_started":now.isoformat(),
+        "startup_deadline":(now+timedelta(seconds=300)).isoformat(),
+        "deadline":(now+timedelta(seconds=6840)).isoformat()}
+    messages={"runtime":{"activation":marker,"plan_ref":plan,"pod_id":c.ROLE_FAILURE_POD},
+        "terminal-request":copy.deepcopy(evidence["controller"]),"terminal-review":copy.deepcopy(evidence["watchdog"])}
+    class Box:
+        def allocation_intent(self,ref):assert ref==plan;return intent
+        def read_message(self,name):return messages[name]
+    monkeypatch.setattr(c,"verify_role_failure_evidence",lambda:evidence)
+    monkeypatch.setattr(c,"mailbox",lambda mark:Box() if mark==marker else None)
+    c.verify_role_failure_predecessor()
+    messages["terminal-review"]["independent_cleanup_confirmed"]=False
+    with pytest.raises(PermissionError,match="reconciled"):c.verify_role_failure_predecessor()
