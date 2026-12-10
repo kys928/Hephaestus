@@ -1,4 +1,4 @@
-"""Inactive V4 FP32 joint-backward controller. Unpinned image blocks all paid execution."""
+"""Inactive V4 FP32 joint-backward controller. Exact image pins; fresh authorization required."""
 import json, os, re, sys, time, runpy
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -27,12 +27,12 @@ from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 import anvil_ctde_sequential_control as campaign
-IMAGE="UNQUALIFIED"
-CHILD="UNQUALIFIED"
-MANIFEST="UNQUALIFIED"
-SOURCE="UNQUALIFIED"
-IMAGE_SOURCE="85c6eb85a1029a78107d8b852334b5c46e1e48ca"
-IMAGE_RUN=0
+IMAGE="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:8e77b9b192a87e2fcd7bb86875f3d221f5ee988e27b62781e1578f808ed3b09f"
+CHILD="sha256:eca2f2543184199d6bdc544ad2b374d888591dcd4bfa48ddb8aff3a2e6a46c0c"
+MANIFEST="d0e4470375feba97410297219ba46a70e578bbc525fd27035632aeb20692cf8c"
+SOURCE="5f73713237014ee469f7a98ae1f60f6abf44940c726da37455b3938a0618a8e5"
+IMAGE_SOURCE="90141754c5e1ac1574406d59ba9ea6b3b253e05d"
+IMAGE_RUN=48655824352
 IMAGE_BRANCH="repair/anvil-judge-fp32-watchdog-20261210"
 BRANCH="repair/anvil-judge-fp32-admission-20261210"
 LOCK="01dd1ff5af4241ac9b6f97f02009dcf21f30836fb3fa1687576eeece96d93c92"
@@ -243,7 +243,7 @@ def require_image_source():
               "anvil-judge-fp32-watchdog-cpu","anvil-judge-fp32-image-build","anvil-judge-fp32-image-pull"}
     if {j["name"] for j in jobs if j["conclusion"]=="success"}!=required:
         raise PermissionError("complete image qualification absent")
-    expected={0:"anvil-judge-fp32-image-build",-1:"anvil-judge-fp32-image-pull"}
+    expected={149547543731:"anvil-judge-fp32-image-build",149549784496:"anvil-judge-fp32-image-pull"}
     if {j["id"]:j["name"] for j in jobs if j["id"] in expected and j["conclusion"]=="success"}!=expected:
         raise PermissionError("image build or independent pull job differs")
 
