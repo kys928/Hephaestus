@@ -1,7 +1,7 @@
 name: R10 history-preserving integrated research CPU verification
 on:
   push:
-    branches: [integration/151-r10-history-preserving-runtime-20261031, feature/anvil-integration, repair/anvil-judge-full-sequence-20261210, repair/anvil-judge-v2-admission-20261210, research/anvil-judge-numerical-consistency-20261210, repair/anvil-judge-v3-admission-20261210]
+    branches: [integration/151-r10-history-preserving-runtime-20261031, feature/anvil-integration, repair/anvil-judge-full-sequence-20261210, repair/anvil-judge-v2-admission-20261210, research/anvil-judge-numerical-consistency-20261210, repair/anvil-judge-v3-admission-20261210, repair/anvil-judge-fp32-watchdog-20261210]
   pull_request:
     branches: [main]
     paths:
@@ -516,3 +516,26 @@ jobs:
           print("JUDGE_V3_ADMISSION_SCOPE="+json.dumps(n["SCOPE"],sort_keys=True))
           print("GPU_PODS_CREATED=0")
           PY
+
+  anvil-judge-fp32-watchdog-cpu:
+    if: github.ref == 'refs/heads/repair/anvil-judge-fp32-watchdog-20261210'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q -e '.[test,peft-training,s3,independent-certification]' transformers==5.6.2
+      - name: Watchdog race and candidate joint-gradient tests
+        env:
+          OMP_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: |
+          python -m pytest -q -s tests/test_anvil_watchdog_fence.py tests/test_anvil_judge_fp32_candidate.py
+          echo 'GPU_PODS_CREATED=0'
