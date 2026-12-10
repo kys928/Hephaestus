@@ -1,7 +1,7 @@
 name: R10 history-preserving integrated research CPU verification
 on:
   push:
-    branches: [integration/151-r10-history-preserving-runtime-20261031, feature/anvil-integration, repair/anvil-judge-full-sequence-20261210, repair/anvil-judge-v2-admission-20261210, research/anvil-judge-numerical-consistency-20261210]
+    branches: [integration/151-r10-history-preserving-runtime-20261031, feature/anvil-integration, repair/anvil-judge-full-sequence-20261210, repair/anvil-judge-v2-admission-20261210, research/anvil-judge-numerical-consistency-20261210, repair/anvil-judge-v3-admission-20261210]
   pull_request:
     branches: [main]
     paths:
@@ -480,3 +480,39 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+
+  anvil-judge-v3-admission:
+    if: github.ref == 'refs/heads/repair/anvil-judge-v3-admission-20261210'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]' jsonschema
+      - name: Verify controller and exact image provenance
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: src:scripts
+        run: |
+          python -m pytest -q tests/test_anvil_judge_v3_admission.py tests/test_anvil_judge_numerics_receipts.py tests/test_anvil_judge_v2_admission.py tests/test_anvil_judge_diagnostic_controller.py
+          python - <<'PY'
+          import runpy,json
+          from datetime import datetime,timezone,timedelta
+          n=runpy.run_path("docs/operations/anvil-ctde-judge-numerics.py")
+          assert not n["APPROVAL"].exists()
+          n["require_image_source"]()
+          now=datetime.now(timezone.utc)
+          for r in n["REGIONS"]:
+              i=n["Identity"]("a"*40)
+              body=n["request_body"](i.marker,"b"*64,{},now+timedelta(seconds=720),r,now+timedelta(seconds=300))
+              body["name"]=i.name
+              body["env"].update(HEPHAESTUS_OPERATION_ID=i.operation_id,HEPHAESTUS_REQUEST_SHA256="a"*64)
+              body["env"]={k:"fixture" for k in body["env"]}
+              n["verify_schema"](body)
+          print("JUDGE_V3_ADMISSION_SCOPE="+json.dumps(n["SCOPE"],sort_keys=True))
+          print("GPU_PODS_CREATED=0")
+          PY
