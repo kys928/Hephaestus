@@ -14,6 +14,7 @@ from typing import Any, Protocol
 
 from hephaestus.infrastructure.secrets import SecretsProvider
 
+from .rejection_diagnostics import RejectionDiagnostic, read_http_error
 from .config import RunPodConfig
 from .global_placement import ApprovedGpuLease, build_global_gpu_request
 from .global_volume import GlobalVolumeConfig
@@ -25,17 +26,21 @@ from hephaestus.storage.verified import canonical_bytes
 
 
 class RunPodApiError(RuntimeError):
-    def __init__(self, message: str, *, status_code: int | None = None):
+    def __init__(self, message: str, *, status_code: int | None = None,
+                 rejection: RejectionDiagnostic | None = None):
         super().__init__(message)
         self.status_code = status_code
+        self.rejection = rejection
 
 
 class AmbiguousRunPodOperation(RunPodApiError, ExternalOperationPending):
     """Allocation outcome is unknown. A retry must reconcile, never POST again."""
 
-    def __init__(self, message: str, *, resumable: bool = True, status_code: int | None = None):
+    def __init__(self, message: str, *, resumable: bool = True, status_code: int | None = None,
+                 rejection: RejectionDiagnostic | None = None):
         ExternalOperationPending.__init__(self, message, resumable=resumable)
         self.status_code = status_code
+        self.rejection = rejection
 
 
 def no_pod_mounts(value: object) -> bool:
@@ -81,8 +86,9 @@ class UrllibRunPodTransport:
                 return int(response.status), payload
         except urllib.error.HTTPError as exc:
             raise RunPodApiError(
-                f"RunPod API request failed with HTTP {exc.code}", status_code=exc.code
-            ) from exc
+                f"RunPod API request failed with HTTP {exc.code}", status_code=exc.code,
+                rejection=read_http_error(exc),
+            ) from None
         except urllib.error.URLError as exc:
             raise RunPodApiError("RunPod API request failed at the transport layer") from exc
 
@@ -257,6 +263,7 @@ class RunPodExecutionAdapter:
                 raise AmbiguousRunPodOperation(
                     "provider acceptance is unknown; reconcile this operation before retrying",
                     status_code=exc.status_code if isinstance(exc, RunPodApiError) else None,
+                    rejection=exc.rejection if isinstance(exc, RunPodApiError) else None,
                 ) from exc
             try:
                 store.record(replace(intent, status="accepted", external_id=payload["id"]))

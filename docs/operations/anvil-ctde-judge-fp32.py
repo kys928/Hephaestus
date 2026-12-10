@@ -400,7 +400,9 @@ def main(mode):
                 failure={"stage":stage,"type":"CandidateNotQualified"}
         except Exception as e:
             failure={"stage":stage,"type":type(e).__name__}
-            if isinstance(e,RunPodApiError) and e.status_code is not None:failure["http_status"]=e.status_code
+            if isinstance(e,RunPodApiError):
+                if e.status_code is not None:failure["http_status"]=e.status_code
+                if e.rejection is not None:failure["provider_rejection"]=e.rejection.as_dict()
             if isinstance(e,WorkerOperationFailure):failure["worker"]=e.diagnostic
             print("JUDGE_REPLAY_PROBE_FAILURE="+json.dumps(failure),flush=True)
         finally:
