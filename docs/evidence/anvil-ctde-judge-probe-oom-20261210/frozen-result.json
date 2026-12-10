@@ -1,0 +1,78 @@
+{
+  "schema": "anvil.judge-replay-oom-summary.v1",
+  "run_id": 48596355496,
+  "controller": {
+    "activation": "42385e3e35f807b847d75b9f7993fbfaa7b23c56",
+    "baked_setup_verified": true,
+    "cleanup": true,
+    "elapsed_seconds": 140.027461,
+    "failure": {
+      "stage": "judge_likelihood_probe",
+      "type": "WorkerOperationFailure",
+      "worker": {
+        "exception": "WorkerOperationFailure",
+        "reason": "worker_operation_failed",
+        "returncode": 1,
+        "stage": "worker_qualify",
+        "stderr_bytes": 2394,
+        "stdout_bytes": 292,
+        "worker_exception": "OutOfMemoryError",
+        "worker_frames": [
+          "anvil_ctde_actor.py:229:logprob",
+          "anvil_ctde_actor.py:170:_rollout_step",
+          "module.py:1773:_wrapped_call_impl",
+          "module.py:1784:_call_impl",
+          "generic.py:887:wrapper",
+          "modeling_phi3.py:491:forward",
+          "module.py:1773:_wrapped_call_impl",
+          "module.py:1784:_call_impl",
+          "linear.py:125:forward"
+        ],
+        "worker_free_disk_bytes": 536854298624,
+        "worker_reason": "cuda_out_of_memory",
+        "worker_step": "cuda_qualification"
+      }
+    },
+    "gateway_ready_seconds": 25.274009,
+    "known": [
+      "qrppusz3r2jqvy"
+    ],
+    "plan_ref": "sha256:e18b9f3f5717be394d81dbaa851f7937cccf6098c5fed1d95a1c6f9f38b75a84",
+    "result": null,
+    "scope": {
+      "amd64": "sha256:ea0862e58fea453669b3111d557c5b5f8a3b39277bae2a802b6d29622738eecf",
+      "campaign": "20261210-judge-likelihood-02",
+      "disk_gb": 500,
+      "global_volume": "cmw51pjsk000007l9a0mv1jga",
+      "gpu_count": 1,
+      "gradient_probe": true,
+      "image": "ghcr.io/kys928/hephaestus-anvil-runtime@sha256:0080b5d24f1ec3014acf650b71322a4ee5a939be044eca5264f510a076479da5",
+      "lease_seconds": 900,
+      "maximum_pods": 1,
+      "maximum_rate_usd": "2.80",
+      "maximum_usd": "0.70",
+      "optimizer_steps": 0,
+      "persistent_export": false,
+      "protected_evaluation": false,
+      "regions": [
+        "EU-CZ-1",
+        "EUR-IS-1",
+        "EUR-IS-2"
+      ],
+      "role": "judge",
+      "runtime_manifest": "4dde94a80c0257b9655c81699bc266e037af29b4dcaa4c6faed53b36a086427e",
+      "schema": "anvil.judge-replay-probe.scope.v1",
+      "sku": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+      "startup_seconds": 300,
+      "worker_sha256": "e56413653f08c5a8236ae83e10c2e5aa0d569517404777948a3ba21c26b46a5c"
+    }
+  },
+  "watchdog": {
+    "activation": "42385e3e35f807b847d75b9f7993fbfaa7b23c56",
+    "cleanup": true,
+    "known": [
+      "qrppusz3r2jqvy"
+    ],
+    "plan_ref": "sha256:e18b9f3f5717be394d81dbaa851f7937cccf6098c5fed1d95a1c6f9f38b75a84"
+  }
+}

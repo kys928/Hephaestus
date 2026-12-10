@@ -58,7 +58,7 @@ def probe():
     sys.path[:0] = [str(SOURCE / "scripts"), str(SOURCE / "src"), str(IMAGE_ROOT / "overlay")]
     import torch
     from hephaestus.schemas.anvil_ctde import digest
-    from hephaestus.llm.anvil_likelihood_diagnostics import emit_phase,memory_snapshot
+    from hephaestus.llm.anvil_likelihood_diagnostics import emit_phase,memory_snapshot,emit_sample
     from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig, global_role_archive_source
     from hephaestus.production.original_cuda_identity import verified_original_roles
     from hephaestus.production.anvil_ctde import load_certified_actor
@@ -161,10 +161,17 @@ def probe():
         sample=actor.sample(obs,sample_seed,max_tokens=MAX_NEW_TOKENS)
         if not sample.tokens or not math.isfinite(sample.old_logprob):raise ValueError("invalid sampled likelihood")
         tolerance=max(.1,.002*sample.tokens)
-        rows={}
+        sample_context={"policy_ref":identity,"sample_ref":digest(asdict(sample)),"scenario_ref":spec0.identity,
+                        "prefix_ref":prefix["prefix_state_ref"],"sample_seed":sample_seed,
+                        "prompt_tokens":len(sample.prompt_ids),"sample_tokens":sample.tokens,
+                        "old_logprob":sample.old_logprob,"tolerance":tolerance,"finish":sample.finish}
+        emit_sample(sample_context)
+        rows={};phase_peaks=[]
+        def memory():
+            snapshot=memory_snapshot(torch);phase_peaks.append(snapshot["peak_allocated_bytes"]);return snapshot
         def begin(name):
             fence();gc.collect();torch.cuda.empty_cache();torch.cuda.reset_peak_memory_stats()
-            emit_phase(name,"started",memory_snapshot(torch))
+            emit_phase(name,"started",memory())
         def measure(name,a,mode,grad=False,backward=False,native=False):
             begin(name);a.likelihood_execution=mode;a.native_selected_logits=native
             a.model.eval()
@@ -183,7 +190,7 @@ def probe():
                     row["backward_executed"]=True
                     row["finite_nonzero_grad"]=bool(grads) and all(bool(torch.isfinite(g).all()) for g in grads) and any(bool(torch.count_nonzero(g)) for g in grads)
                     del grads
-                emit_phase(name,"completed",memory_snapshot(torch),terms=terms.detach().cpu().tolist(),
+                emit_phase(name,"completed",memory(),terms=terms.detach().cpu().tolist(),
                            total=value,backward=row["backward_executed"],finite=row["finite_nonzero_grad"])
                 rows[name]=row
                 a.model.zero_grad(set_to_none=True)
@@ -208,7 +215,7 @@ def probe():
         actor.reference=teacher.model;actor.reference_device=torch.device("cuda:0")
         teacher_cache=actor.cache_reference_rows(replay.sample(1,271828))
         del teacher;gc.collect();torch.cuda.empty_cache()
-        emit_phase("teacher_cache","completed",memory_snapshot(torch))
+        emit_phase("teacher_cache","completed",memory())
         measure("production_full_grad_checkpointed",actor,"full_sequence",grad=True,backward=True)
         qualified=rows["production_full_grad_checkpointed"]["within_tolerance"] and rows["production_full_grad_checkpointed"]["finite_nonzero_grad"]
         # Native selection is a distinct candidate; it cannot change the
@@ -222,7 +229,7 @@ def probe():
             "manifest_ref":MANIFEST_REF,"registry_ref":REGISTRY_REF,"role":ROLE,"model_id":spec.model_id,
             "revision":spec.revision,"adapter_sha256":spec.adapter.sha256,"policy_ref":identity,
             "staged_bytes":copied,"staged_files":len(files),"source_hashes_verified":True,"local_index_verified":True,
-            "parameter_count":parameter_count,"peak_cuda_bytes":torch.cuda.max_memory_allocated(0),
+            "parameter_count":parameter_count,"peak_cuda_bytes":max(phase_peaks),
             "scenario_ref":spec0.identity,"prefix_ref":prefix["prefix_state_ref"],"sample_seed":sample_seed,
             "sample_ref":digest(asdict(sample)),"prompt_tokens":len(sample.prompt_ids),"sample_tokens":sample.tokens,
             "finish":sample.finish,"old_logprob":sample.old_logprob,"tolerance":tolerance,"measurements":rows,
@@ -238,7 +245,7 @@ def serve_probe():
     sys.path.insert(0,str(SOURCE / "scripts"))
     import anvil_live_pod_gateway as g
     sys.path.insert(0,str(SOURCE/"src"))
-    from hephaestus.llm.anvil_likelihood_diagnostics import collect_receipts
+    from hephaestus.llm.anvil_likelihood_diagnostics import collect_receipts,collect_sample
     root = Path("/tmp/anvil-private-gateway")
     deadline = datetime.fromisoformat(os.environ["ANVIL_DEADLINE_UTC"])
     g.ACTIONS = ("setup", "qualify")
@@ -265,16 +272,18 @@ def serve_probe():
             raw_stdout=e.stdout or b""
             complete=raw_stdout[:raw_stdout.rfind(b"\n")+1]
             return {"schema":"anvil.judge-likelihood-envelope.v2","status":"timeout",
-                    "phase_receipts":collect_receipts(complete.decode("utf-8")),"result":None}
-        receipts=collect_receipts(completed.stdout.decode("utf-8"))
+                    "phase_receipts":collect_receipts(complete.decode("utf-8")),
+                    "sample":collect_sample(complete.decode("utf-8")),"result":None}
+        stdout=completed.stdout.decode("utf-8")
+        receipts=collect_receipts(stdout);sample_context=collect_sample(stdout)
         if completed.returncode:
             failure=g.command_failure("cuda_qualification",completed)
             return {"schema":"anvil.judge-likelihood-envelope.v2","status":"worker_failed",
-                    "phase_receipts":receipts,"result":None,"failure":failure.detail}
+                    "phase_receipts":receipts,"sample":sample_context,"result":None,"failure":failure.detail}
         rows = [json.loads(l.removeprefix("ANVIL_GPU_STARTUP_RESULT=")) for l in completed.stdout.decode().splitlines() if l.startswith("ANVIL_GPU_STARTUP_RESULT=")]
         if len(rows) != 1: raise RuntimeError("missing unique GPU startup result")
         return {"schema":"anvil.judge-likelihood-envelope.v2","status":"completed",
-                "phase_receipts":receipts,"result":rows[0]}
+                "phase_receipts":receipts,"sample":sample_context,"result":rows[0]}
     worker = g.Gateway(root,os.environ["ANVIL_LIVE_TOKEN"],deadline,execute)
     fd=os.open(root/"telemetry.jsonl",os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
     os.environ["ANVIL_TELEMETRY_PATH"]=str(root/"telemetry.jsonl")

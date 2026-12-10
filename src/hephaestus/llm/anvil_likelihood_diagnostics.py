@@ -6,6 +6,7 @@ can return the prefix without representing it as scientific qualification.
 """
 import json
 import math
+import re
 
 PHASES=("same_cached_no_grad","same_full_no_grad","cold_cached_no_grad",
         "cold_full_no_grad","teacher_cache","production_full_grad_checkpointed",
@@ -68,3 +69,47 @@ def emit_phase(phase,status,memory,*,terms=None,total=None,backward=False,finite
                           total=total,backward_executed=backward,finite_nonzero_grad=finite))
     emit(PREFIX+json.dumps(row,sort_keys=True,separators=(",",":"),allow_nan=False),flush=True)
     return row
+
+SAMPLE_PREFIX="ANVIL_JUDGE_SAMPLE="
+SAMPLE_KEYS={"policy_ref","sample_ref","scenario_ref","prefix_ref","sample_seed","prompt_tokens","sample_tokens","old_logprob","tolerance","finish"}
+
+def validate_sample(sample):
+    if not isinstance(sample,dict) or set(sample)!=SAMPLE_KEYS:
+        raise ValueError("invalid sample evidence")
+    if any(not isinstance(sample[k],str) or not re.fullmatch(r"sha256:[0-9a-f]{64}",sample[k]) for k in ("policy_ref","sample_ref","scenario_ref","prefix_ref")):
+        raise ValueError("invalid sample reference")
+    n=sample["sample_tokens"];p=sample["prompt_tokens"];seed=sample["sample_seed"];old=sample["old_logprob"]
+    if (type(n) is not int or not 1<=n<=MAX_TOKENS or type(p) is not int or not 1<=p<=8192
+            or p+n>8192 or type(seed) is not int or not 0<=seed<2**63
+            or type(old) not in (int,float) or not math.isfinite(old) or old>1e-5
+            or sample["tolerance"]!=max(.1,.002*n) or sample["finish"] not in ("eos","length","invalid")):
+        raise ValueError("invalid sample arithmetic or bounds")
+    return sample
+
+def emit_sample(sample,emit=print):
+    emit(SAMPLE_PREFIX+json.dumps(validate_sample(sample),sort_keys=True,separators=(",",":"),allow_nan=False),flush=True)
+
+def collect_sample(stdout):
+    samples=[line[len(SAMPLE_PREFIX):] for line in stdout.splitlines() if line.startswith(SAMPLE_PREFIX)]
+    if not samples:return None
+    if len(samples)!=1 or len(samples[0])>2048:raise ValueError("duplicate or oversized sample evidence")
+    return validate_sample(json.loads(samples[0]))
+
+def validate_receipt_list(rows,sample):
+    if not isinstance(rows,list) or len(rows)>2*len(PHASES):
+        raise ValueError("invalid phase list")
+    if sample is not None:validate_sample(sample)
+    if rows and sample is None:raise ValueError("unbound phase evidence")
+    for i,row in enumerate(rows):
+        validate_row(row)
+        if row["phase"]!=PHASES[i//2] or row["status"]!=("completed" if i%2 else "started"):
+            raise ValueError("phase order differs")
+        if row["memory"]["total_bytes"]!=rows[0]["memory"]["total_bytes"]:
+            raise ValueError("GPU memory identity differs")
+        if row["terms"] and len(row["terms"])!=sample["sample_tokens"]:
+            raise ValueError("sample token count differs")
+        if i%2:
+            for k in ("peak_allocated_bytes","peak_reserved_bytes"):
+                if row["memory"][k]<rows[i-1]["memory"][k]:
+                    raise ValueError("phase peak regressed")
+    return rows
