@@ -5,7 +5,6 @@ from pathlib import Path
 from hashlib import sha256
 from shutil import disk_usage
 from tempfile import TemporaryDirectory
-from concurrent.futures import ThreadPoolExecutor
 
 IMAGE_ROOT = Path("/opt/anvil-runtime")
 SOURCE = IMAGE_ROOT / "source"
@@ -37,6 +36,24 @@ def likelihood_result(value,old,tokens):
     return {"logprob":value if finite else None,"absolute_delta":delta,
             "within_tolerance":finite and delta<=tolerance}
 
+def stage_judge_snapshot(entry,cache,volume,deadline,progress=lambda **_:None):
+    """Reuse the actual training worker's canonical acquired/priority routing,
+    source hash verification, and offline index checks for Judge alone.
+    The caller first admits the exact full manifest and historical receipt.
+    """
+    from anvil_ctde_sequential_stage import _copy_cached_population
+    expected_bytes=sum(item["bytes"] for item in entry["files"].values())
+    expected_files=len(entry["files"])
+    receipt=_copy_cached_population({"judge":entry},cache,volume=volume,deadline=deadline,
+        progress=progress,workers=8,expected_bytes=expected_bytes,expected_files=expected_files)
+    if (receipt["payload_bytes"]!=expected_bytes or receipt["files"]!=expected_files
+        or receipt["source_sha256_verified_during_copy"] is not True
+        or receipt["local_index_verified"] is not True):
+        raise PermissionError("Judge staging evidence differs")
+    # The internal five-role helper labels its receipt with the full ROLES set;
+    # never reuse that metadata as evidence of other specialists in this probe.
+    return receipt["payload_bytes"],receipt["files"]
+
 def probe():
     sys.path[:0] = [str(SOURCE / "scripts"), str(SOURCE / "src"), str(IMAGE_ROOT / "overlay")]
     import torch
@@ -45,8 +62,6 @@ def probe():
     from hephaestus.production.original_cuda_identity import verified_original_roles
     from hephaestus.production.anvil_ctde import load_certified_actor
     from anvil_ctde_active_cache import historical_acquisition
-    from anvil_ctde_sequential_stage import PRIORITY_DIR
-    from anvil_stage_priority_models import open_regular, validate_offline_index
     from hephaestus.training.anvil_sequential import checkpoint_layers
     from hephaestus.llm.anvil_ctde_prompt_date import freeze_sequential_template
     from hephaestus.research.anvil_role_opportunity import prepare_opportunity
@@ -109,34 +124,11 @@ def probe():
         if root.resolve() != root or root.is_relative_to(volume.mount_path) or free < ROLE_BYTES + 1_000_000_000:
             raise PermissionError("private scratch unavailable")
         cache = root / "base-cache"
-        relative = Path("models--" + spec.model_id.replace("/", "--")) / "snapshots" / spec.revision
-        src = volume.mount_path / PRIORITY_DIR / relative
-        dst = cache / relative
-        if src.resolve(strict=True) != src:
-            raise PermissionError("noncanonical source snapshot")
-        dst.mkdir(parents=True, mode=0o700)
         stage("model_staging")
-        def copy(item):
-            name, info = item
-            if Path(name).name != name or name.startswith("."):
-                raise PermissionError("unexpected model member")
-            count = info["bytes"]; remaining = count; h = sha256()
-            with open_regular(src / name, count) as stream, (dst / name).open("xb") as target:
-                while remaining:
-                    fence()
-                    block = stream.read(min(remaining, 8 << 20))
-                    if not block: raise ValueError("truncated source")
-                    h.update(block); target.write(block); remaining -= len(block)
-                if h.hexdigest() != info["sha256"]: raise ValueError("model digest differs")
-            if (dst / name).stat().st_size != count: raise ValueError("local model length differs")
-            (dst / name).chmod(0o400)
-            return count
-        cores = len(os.sched_getaffinity(0)) if hasattr(os,"sched_getaffinity") else (os.cpu_count() or 1)
-        with ThreadPoolExecutor(max_workers=max(1,min(8,cores-2))) as pool:
-            copied = sum(pool.map(copy, sorted(files.items(), key=lambda item:-item[1]["bytes"])))
-        fence(); stage("model_manifest")
-        if copied != ROLE_BYTES: raise ValueError("staging incomplete")
-        validate_offline_index(dst, files)
+        copied,staged_files=stage_judge_snapshot(entry,cache,volume,deadline,
+            progress=lambda **row:telemetry_emit("cache",rank=0,stage="model_staging",**row))
+        fence();stage("model_manifest")
+        if copied!=ROLE_BYTES or staged_files!=ROLE_FILES:raise ValueError("Judge staging incomplete")
         stage("judge_load"); fence()
         torch.cuda.reset_peak_memory_stats(0)
         torch.manual_seed(271828);torch.set_num_threads(2)

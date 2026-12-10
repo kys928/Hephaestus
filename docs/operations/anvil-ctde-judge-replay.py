@@ -38,8 +38,12 @@ FAILURE_ACTIVATION="648e241f6341f39bb1549ad95dcb9be81c7bb7ba"
 FAILURE_PLAN="sha256:388bb95424e1e951309ea1ea99193ffc0ea92331479fd17c2e5905931c2a96f4"
 FAILURE_POD="yh0earpmaol0fz"
 FAILURE_PATH="docs/evidence/anvil-ctde-judge-likelihood-20261210/frozen-result.json"
+PRIOR_PROBE_ACTIVATION="ba1b98e0dd872afee6aedadd5bf0e1401cf7b3c4"
+PRIOR_PROBE_PLAN="sha256:c85b4e6aa08043634883022aed2ebd1e43e9dc8cfce66c46828c50cc02fbbd4c"
+PRIOR_PROBE_POD="oc843qnono4c98"
+PRIOR_PROBE_PATH="docs/evidence/anvil-ctde-judge-probe-cache-20261210/frozen-result.json"
 APPROVAL=ROOT/"configs/research/anvil_ctde_judge_replay_launch.json"
-SCOPE={"schema":"anvil.judge-replay-probe.scope.v1","campaign":"20261210-judge-likelihood-01",
+SCOPE={"schema":"anvil.judge-replay-probe.scope.v1","campaign":"20261210-judge-likelihood-02",
     "image":IMAGE,"amd64":CHILD,"runtime_manifest":MANIFEST,"worker_sha256":sha256(WORKER).hexdigest(),
     "regions":list(REGIONS),"sku":GPU_SKU,"gpu_count":1,"disk_gb":DISK_GB,"global_volume":GLOBAL,
     "maximum_rate_usd":str(MAX_RATE),"maximum_usd":str(MAX_COST),"lease_seconds":LEASE,
@@ -100,6 +104,26 @@ def predecessor(provider):
     except RunPodApiError as e:
         if e.status_code!=404:raise
     else:raise PermissionError("previous likelihood-failure Pod remains")
+    verify_previous_probe(provider)
+
+def verify_previous_probe(provider):
+    frozen=json.loads((ROOT/PRIOR_PROBE_PATH).read_bytes())
+    prior=mailbox(PRIOR_PROBE_ACTIVATION)
+    intent=prior.allocation_intent(PRIOR_PROBE_PLAN)
+    t=frozen["controller"];w=frozen["watchdog"]
+    if not (intent and intent["activation"]==t["activation"]==w["activation"]==PRIOR_PROBE_ACTIVATION
+        and intent["plan_ref"]==t["plan_ref"]==w["plan_ref"]==PRIOR_PROBE_PLAN
+        and digest(intent["placement"])==PRIOR_PROBE_PLAN
+        and t["scope"]==intent["placement"] and t["baked_setup_verified"] is True
+        and t["known"]==w["known"]==[PRIOR_PROBE_POD]
+        and t["cleanup"] is True and w["cleanup"] is True and t["result"] is None
+        and t["failure"]["worker"]["worker_exception"]=="FileNotFoundError"
+        and prior.read_message("terminal-request")==t and prior.read_message("terminal-review")==w):
+        raise PermissionError("previous consumed diagnostic not reconciled")
+    try:provider.get_pod(PRIOR_PROBE_POD)
+    except RunPodApiError as e:
+        if e.status_code!=404:raise
+    else:raise PermissionError("previous diagnostic Pod remains")
 
 def require_source():
     import subprocess
