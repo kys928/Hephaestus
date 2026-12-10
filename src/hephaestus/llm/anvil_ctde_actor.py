@@ -117,7 +117,7 @@ class HFCooperativeActor:
     object never downloads weights, mutates frozen artifacts, provisions GPUs,
     or performs automatic promotion.
     """
-    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None,autocast_bf16=False,likelihood_execution="full_sequence",progress=None):
+    def __init__(self,model,tokenizer,identity:PolicyIdentity,*,load_kind="causal_lm",reference=None,execution_device=None,reference_device=None,token_selector=None,autocast_bf16=False,likelihood_execution="full_sequence",progress=None,native_selected_logits=False):
         self.model=model;self.tokenizer=tokenizer;self.identity=identity;self.load_kind=load_kind
         self.reference=reference
         self.reference_logits={}
@@ -132,6 +132,8 @@ class HFCooperativeActor:
         self.reference_device=torch.device(reference_device) if reference_device is not None else None
         self.token_selector=token_selector
         self.autocast_bf16=autocast_bf16
+        # Native output-head slicing is opt-in until exact-model qualification.
+        self.native_selected_logits=bool(native_selected_logits)
         if likelihood_execution not in ("full_sequence","matched_cached"):
             raise ValueError("unknown likelihood execution mode")
         self.likelihood_execution=likelihood_execution
@@ -150,15 +152,32 @@ class HFCooperativeActor:
         ids=tuple(encoded["input_ids"][0].tolist())
         if not ids or len(ids)>MAX_CONTEXT_TOKENS:raise ValueError("actor prompt exceeds bound")
         return ids
-    def _logits(self,ids,model=None):
+    def _logits(self,ids,model=None,positions=None):
         import torch
         model=self.model if model is None else model
         device=(self.reference_device if model is self.reference and self.reference_device is not None else
                 self.device if model is self.model else model.get_input_embeddings().weight.device)
         x=torch.tensor([ids],device=device,dtype=torch.long)
+        kwargs={}
+        if positions is not None:
+            start,stop=positions
+            if not 0<=start<stop<=len(ids):raise ValueError("invalid logit positions")
+            if self.native_selected_logits:
+                from inspect import signature
+                if "logits_to_keep" not in signature(model.forward).parameters:
+                    raise RuntimeError("native selected logits not admitted by model forward")
+                kwargs["logits_to_keep"]=torch.arange(start,stop,device=device,dtype=torch.long)
         with torch.autocast(device_type=device.type,dtype=torch.bfloat16,
                             enabled=self.autocast_bf16 and device.type=="cuda",cache_enabled=False):
-            return model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False).logits[0].float()
+            logits=model(input_ids=x,attention_mask=torch.ones_like(x),use_cache=False,**kwargs).logits[0]
+            if positions is not None:
+                if kwargs:
+                    if logits.shape[0]!=stop-start:raise RuntimeError("native selected logits shape differs")
+                else:
+                    if logits.shape[0]!=len(ids):raise RuntimeError("full-sequence logits shape differs")
+                    logits=logits[start:stop]
+            # Cast only the positions participating in the exact objective.
+            return logits.float()
     def _rollout_step(self,prompt,generated,past):
         """One shared causal forward for sampling and matched differentiable replay."""
         import torch
@@ -211,7 +230,15 @@ class HFCooperativeActor:
                             digest(schema_for(observation)),finish)
     def logprob(self,observation,sample):
         """Differentiable exact sequence log-probability, including EOS."""
+        return self.likelihood_terms(observation,sample).sum()
+
+    def likelihood_terms(self,observation,sample):
+        """Per-token exact masked terms; preserves the complete causal input."""
         import torch
+        if (self.likelihood_execution=="matched_cached" and torch.is_grad_enabled()
+            and self.device.type=="cuda" and self.autocast_bf16
+            and any(p.requires_grad and p.dtype==torch.float32 for p in self.model.parameters())):
+            raise RuntimeError("unqualified differentiable cached mixed-precision replay")
         if self.dirty:raise PermissionError("updated actor must be checkpointed before likelihood replay")
         if sample.policy_ref!=self.identity.checkpoint_ref or sample.grammar_ref!=digest(schema_for(observation)):
             raise PermissionError("off-policy or grammar identity mismatch")
@@ -221,14 +248,15 @@ class HFCooperativeActor:
         terms=[]
         past=None
         if self.likelihood_execution=="full_sequence":
-            logits=self._logits(sample.prompt_ids+sample.generated_ids)
+            start=len(sample.prompt_ids)-1
+            logits=self._logits(sample.prompt_ids+sample.generated_ids,positions=(start,start+sample.tokens))
         for i,tok in enumerate(sample.generated_ids):
             if self.likelihood_execution=="matched_cached":
                 # Keep the cache attached to the autograd graph. Detaching it
                 # would drop gradients through earlier keys and values.
                 row,past=self._rollout_step(sample.prompt_ids,sample.generated_ids[:i],past)
             else:
-                row=logits[len(sample.prompt_ids)+i-1]
+                row=logits[i]
             allowed=self.grammar.mask(matcher,row.device)
             if not bool(allowed[tok]):raise ValueError("retained token violates mask")
             lp=torch.log_softmax(row.masked_fill(~allowed,float("-inf")),dim=-1)
@@ -237,7 +265,27 @@ class HFCooperativeActor:
             self.grammar.consume(matcher,tok)
             if self.progress:self.progress("likelihood",i+1,len(sample.generated_ids))
         if not terms:raise ValueError("empty sampled trajectory")
-        return torch.stack(terms).sum()
+        return torch.stack(terms)
+
+    def compare_likelihood_paths(self,observation,sample):
+        """Read-only cached/full term comparison; no gradients or policy mutation."""
+        import torch
+        before=self.likelihood_execution
+        rows={}
+        try:
+            with torch.no_grad():
+                for mode in ("matched_cached","full_sequence"):
+                    self.likelihood_execution=mode
+                    rows[mode]=self.likelihood_terms(observation,sample).detach().cpu()
+        finally:
+            self.likelihood_execution=before
+        cached,full=rows["matched_cached"],rows["full_sequence"]
+        delta=(cached-full).abs()
+        return {"cached_terms":cached.tolist(),"full_terms":full.tolist(),
+                "absolute_deltas":delta.tolist(),"max_absolute_delta":float(delta.max()),
+                "cached_total":float(cached.sum()),"full_total":float(full.sum()),
+                "sampled_total":sample.old_logprob,"sample_tokens":sample.tokens}
+
     def cache_reference_rows(self,replay_rows):
         """Cache the exact frozen teacher logits for this admitted microbatch.
         The teacher can then be released before backpropagation/optimizer state
@@ -255,7 +303,7 @@ class HFCooperativeActor:
             key=digest(row)
             if key not in self.reference_logits:
                 with torch.no_grad():
-                    logits=self._logits(ids,self.reference)[start-1:-1]
+                    logits=self._logits(ids,self.reference,positions=(start-1,len(ids)-1))
                     self.reference_logits[key]=logits.detach().to("cpu",copy=True).contiguous()
         self.reference=None
         self.reference_device=None
@@ -274,9 +322,9 @@ class HFCooperativeActor:
             if set(row)!={"input_ids","assistant_start"}:raise ValueError("invalid role replay record")
             ids=tuple(row["input_ids"]); start=row["assistant_start"]
             if not 0<start<len(ids)<=MAX_CONTEXT_TOKENS:raise ValueError("invalid replay boundary")
-            logits=self._logits(ids)[start-1:-1]
+            logits=self._logits(ids,positions=(start-1,len(ids)-1))
             with torch.no_grad():
-                if self.reference is not None:teacher=self._logits(ids,self.reference)[start-1:-1].to(logits.device)
+                if self.reference is not None:teacher=self._logits(ids,self.reference,positions=(start-1,len(ids)-1)).to(logits.device)
                 else:
                     if digest(row) not in self.reference_logits:raise PermissionError("uncached teacher replay row")
                     teacher=self.reference_logits[digest(row)].to(logits.device)

@@ -1,7 +1,7 @@
 name: R10 history-preserving integrated research CPU verification
 on:
   push:
-    branches: [integration/151-r10-history-preserving-runtime-20261031, feature/anvil-integration]
+    branches: [integration/151-r10-history-preserving-runtime-20261031, feature/anvil-integration, repair/anvil-judge-full-sequence-20261210]
   pull_request:
     branches: [main]
     paths:

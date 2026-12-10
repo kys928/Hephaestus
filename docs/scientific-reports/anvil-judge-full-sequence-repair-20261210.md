@@ -1,0 +1,11 @@
+# Judge full-sequence replay repair candidate — 2026-12-10
+
+Status: CPU candidate, not qualified on CUDA. No fresh paid authorization.
+
+Source: failed run [48596355496](https://github.com/kys928/Hephaestus/actions/runs/48596355496), activation 42385e3e35f807b847d75b9f7993fbfaa7b23c56. Controller 149329974199 reported a CUDA OutOfMemoryError at logprob / _rollout_step / Phi3 linear forward, no returned result, baked setup verified, cleanup true. Independent watchdog 149329973505 recorded cleanup true for qrppusz3r2jqvy. Scope consumed. No likelihood values recovered.
+
+The diagnostic ran uncheckpointed alternatives before production and discarded intermediate rows. Repeated uncached BF16 conversions of FP32 trainable weights can be retained by autograd. This is a plausible contributor, not proof of the failing allocation. CPU PyTorch 2.10.0 miniature linear test retained 2/8/32/64 MiB after 1/4/16/32 forwards, versus 2 MiB throughout with one shared cached context; at 32 forwards the relative gradient difference was 1.5625%. The shared-cache variant is not adopted.
+
+Changes: select target rows before FP32 conversion while preserving every input token; native logits_to_keep is opt-in, explicit, shape-checked and unavailable without declared model support. Exact per-token cached/full no-grad comparison restores prior mode. CUDA mixed-precision differentiable cached replay fails closed pending memory-bounded gradient qualification. No likelihood tolerance, model, data, training objective, checkpoint identity, or protected evaluation change.
+
+Remaining: run pinned CPU CI; add exact Phi-4 CPU FP32 reference and GPU per-token comparison; independently qualify native output selection and gradients against the original full logits implementation; redesign diagnostic with independent phase receipts and memory counters, remove unsafe alternate gradient path or implement proven recomputation; reconcile the latest consumed receipt into a new one-shot source before any new paid qualification. Baked image still contains old actor code; a reviewed rebuilt runtime and exact image admission are required. No training/promotion authorized.
