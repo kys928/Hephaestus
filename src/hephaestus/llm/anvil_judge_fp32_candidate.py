@@ -67,7 +67,7 @@ def qualify_joint_backward(actor,records,replay,rows,*,progress=lambda *_:None):
         raise PermissionError("unbound numerical profile or invalid advantage")
     actor.model.zero_grad(set_to_none=True)
     layers=checkpoint_layers(actor.model)
-    evidence=[];cooperative=None;preservation=None
+    evidence=[];cooperative=None;preservation=None;hooks=[]
     try:
         with judge_fp32(actor):
             for i,(obs,bound,advantage) in enumerate(records):
@@ -91,7 +91,14 @@ def qualify_joint_backward(actor,records,replay,rows,*,progress=lambda *_:None):
             # Preserve the actual accumulated gradients while measuring the
             # incremental role preservation objective by scalar loss and
             # final gradient evidence. Do not retain a second gradient copy.
-            values=[]
+            values=[];incoming={"tensors":0,"finite":True,"nonzero":False}
+            def inspect_gradient(g):
+                incoming["tensors"]+=1
+                incoming["finite"]=incoming["finite"] and bool(torch.isfinite(g).all())
+                incoming["nonzero"]=incoming["nonzero"] or bool(torch.count_nonzero(g))
+                return g
+            for p in actor.model.parameters():
+                if p.requires_grad:hooks.append(p.register_hook(inspect_gradient))
             for i,r in enumerate(rows):
                 progress("preservation",i)
                 nll,kl=actor.preservation_loss([r])
@@ -100,9 +107,10 @@ def qualify_joint_backward(actor,records,replay,rows,*,progress=lambda *_:None):
                 (loss/len(rows)).backward()
                 values.append(dict(nll=float(nll.detach()),kl=float(kl.detach())))
                 del nll,kl,loss
-            preservation=dict(rows=values,accumulated_gradient=_gradient_summary(actor.model))
-            qualified=cooperative["finite"] and cooperative["nonzero"] and preservation["accumulated_gradient"]["finite"] and preservation["accumulated_gradient"]["nonzero"]
+            preservation=dict(rows=values,incoming_gradient=incoming,accumulated_gradient=_gradient_summary(actor.model))
+            qualified=cooperative["finite"] and cooperative["nonzero"] and incoming["tensors"]>0 and incoming["finite"] and incoming["nonzero"] and preservation["accumulated_gradient"]["finite"] and preservation["accumulated_gradient"]["nonzero"]
             return dict(profile_ref=PROFILE_REF,checkpoint_layers=layers,likelihoods=evidence,
                 cooperative_gradient=cooperative,preservation_gradient=preservation,qualified=bool(qualified),optimizer_steps=0)
     finally:
+        for h in hooks:h.remove()
         actor.model.zero_grad(set_to_none=True)
