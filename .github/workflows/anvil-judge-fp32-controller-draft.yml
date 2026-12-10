@@ -15,7 +15,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: python -m pip install -q -e '.[test,s3,independent-certification]' jsonschema
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]' jsonschema numpy==2.1.2
       - run: |
           PYTHONPATH=src:scripts python -m pytest -q tests/test_anvil_judge_fp32_admission.py tests/test_anvil_watchdog_fence.py tests/test_anvil_judge_fp32_receipts.py
           echo 'GPU_PODS_CREATED=0'
