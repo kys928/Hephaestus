@@ -15,3 +15,9 @@ Remaining: run pinned CPU CI; add exact Phi-4 CPU FP32 reference and GPU per-tok
 Run 48608730023: 1639 passed, 24 skipped, 9 warnings; integrity 49 passed. The two integration-branch-only readiness jobs were skipped. This is not the four-job launch admission.
 
 Next predeclared check: pinned Torch 2.8.0 and Transformers 5.6.2, randomly initialized miniature Phi3ForCausalLM, eager and SDPA attention, masked likelihood and all parameter gradients vs uncheckpointed original FP32 objective. Both default and opt-in native selected logits are checked with layer checkpointing; cached/full no-grad per-token differences must be <= 1e-5 on this fixture. Gradient comparisons use rtol 5e-5, atol 2e-6. These are fixture-specific regression tolerances, not revised production acceptance criteria. No actual Phi-4 weights or CUDA are used. A failure is a blocking result, not a reason to loosen criteria.
+
+## Phi fixture gate and inactive v2 worker
+
+Run 48620495012: full CPU regression 1641 passed, 24 skipped, 9 warnings; integrity 49 passed; dedicated pinned Phi tests 8 passed. Eager/SDPA with default/native logits each max per-token absolute difference 2.384185791015625e-7. All fixture gradient checks passed. Integration-only readiness jobs skipped.
+
+The inactive v2 worker draft emits bounded numeric receipts before and after each phase, including allocated/reserved/peak/free GPU bytes and token log-likelihood terms without token IDs. It omits uncheckpointed gradient and differentiable cached probes. It performs the default checkpointed gradient path before native selection. It returns partial receipts on worker failure or timeout. CPU tests validate receipt ordering, bounds, arithmetic and incomplete prefixes. This is not yet a launchable workflow: controller-side envelope verification, authenticated receipt persistence, exact source/image rebuild and new custody/approval are mandatory. The historical v1 controller and worker are unchanged.
