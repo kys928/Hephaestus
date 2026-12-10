@@ -150,3 +150,27 @@ jobs:
           print("JUDGE_PROBE_REQUEST_SCHEMA_VALID=true")
           print("JUDGE_PROBE_SCOPE="+__import__("json").dumps(n["SCOPE"],sort_keys=True))
           PY
+
+  anvil-phi3-cpu-numerical-reference:
+    if: github.ref == 'refs/heads/repair/anvil-judge-full-sequence-20261210'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q -e '.[test,peft-training]' transformers==5.6.2
+      - name: Pinned Phi architecture numerical and memory contracts
+        env:
+          OMP_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          HF_HUB_OFFLINE: '1'
+          TRANSFORMERS_OFFLINE: '1'
+        run: |
+          python -m pytest -q -s tests/test_anvil_likelihood_memory.py tests/test_anvil_phi3_likelihood.py
+          echo 'RANDOM_MINIATURE_PHI3_ONLY=true'
+          echo 'GPU_PODS_CREATED=0'
