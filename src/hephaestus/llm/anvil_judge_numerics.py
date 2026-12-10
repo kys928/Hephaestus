@@ -185,3 +185,79 @@ def prefix_replay_terms(actor,observation,sample,*,precision,checkpointed):
             return _masked(prefix_row(actor.model,x,precision),allowed,token)
         terms.append(checkpoint(term,ids,masks[i],use_reentrant=False) if checkpointed else term(ids,masks[i]))
     return torch.stack(terms)
+
+def original_profile(actor,observation,sample):
+    """Actual existing actor methods without changing the original CUDA flags."""
+    import torch
+    cfg=actor.model.config
+    old=actor.likelihood_execution
+    before=actor.autocast_bf16
+    if not before or old not in ("matched_cached","full_sequence"):
+        raise PermissionError("original BF16 actor required")
+    with torch.no_grad():
+        result=actor.compare_likelihood_paths(observation,sample)
+    if actor.likelihood_execution!=old or actor.autocast_bf16!=before:
+        raise RuntimeError("original profile changed")
+    return dict(attention=cfg._attn_implementation,
+                tf32_matmul=torch.backends.cuda.matmul.allow_tf32,
+                tf32_cudnn=torch.backends.cudnn.allow_tf32,
+                matmul_precision=torch.get_float32_matmul_precision(),
+                cached_terms=result["cached_terms"],full_terms=result["full_terms"],
+                cached_total=math.fsum(result["cached_terms"]),full_total=math.fsum(result["full_terms"]),
+                absolute_delta=abs(math.fsum(result["full_terms"])-math.fsum(result["cached_terms"])))
+
+def matched_candidate(actor,observation,seed,*,precision,attention,mode,cap,deadline_check=lambda:None):
+    """Fresh matched-policy sample and zero-step backward. No mutation of model weights.
+
+    Run within an explicitly selected numerical profile. Prefix mode is
+    experimental, never exported as a production policy sample. Gradient
+    evidence is finite/nonzero only, not full-model reference equivalence.
+    """
+    import torch
+    from hephaestus.llm.anvil_ctde_actor import PolicySample,schema_for
+    from hephaestus.schemas.anvil_ctde import digest
+    from hephaestus.training.anvil_sequential import checkpoint_layers
+    if mode not in ("full","prefix") or not 1<=cap<=384:raise ValueError("invalid candidate")
+    if not any(p.requires_grad for p in actor.model.parameters()):
+        raise PermissionError("trainable master weights required")
+    before=actor.autocast_bf16;old=actor.likelihood_execution;native=actor.native_selected_logits
+    actor.model.zero_grad(set_to_none=True)
+    try:
+        with execution_profile(actor.model,actor.device,precision,attention):
+            actor.autocast_bf16=precision=="bf16" and actor.device.type=="cuda"
+            actor.native_selected_logits=False
+            deadline_check()
+            if mode=="full":
+                # CPU BF16 actor autocast semantics differ; this path is hardware-only for BF16.
+                if precision=="bf16" and actor.device.type!="cuda":raise PermissionError("full BF16 candidate requires CUDA")
+                sample=actor.sample(observation,seed,max_tokens=cap)
+                actor.likelihood_execution="full_sequence"
+                layers=checkpoint_layers(actor.model)
+                terms=actor.likelihood_terms(observation,sample)
+            else:
+                generated,old_terms=prefix_candidate_sample(actor,observation,seed,precision=precision,max_tokens=cap)
+                sample=PolicySample({},actor.prompt_ids(observation),generated,math.fsum(old_terms),
+                                    actor.identity.checkpoint_ref,digest(schema_for(observation)),
+                                    "eos" if generated[-1]==actor.eos else "length")
+                layers=0
+                terms=prefix_replay_terms(actor,observation,sample,precision=precision,checkpointed=True)
+            deadline_check()
+            total=float(terms.detach().sum());tol=max(.1,.002*sample.tokens)
+            error=abs(total-sample.old_logprob)
+            backward=False;finite=False;grad_count=0
+            if math.isfinite(error) and error<=tol and terms.requires_grad:
+                terms.sum().backward()
+                backward=True
+                grads=[p.grad for p in actor.model.parameters() if p.grad is not None]
+                grad_count=len(grads)
+                finite=bool(grads) and all(bool(torch.isfinite(g).all()) for g in grads) and any(bool(torch.count_nonzero(g)) for g in grads)
+                del grads
+            return dict(mode=mode,precision=precision,attention=attention,tokens=sample.tokens,
+                        sample_ref=digest(dict(prompt=sample.prompt_ids,generated=sample.generated_ids,
+                                               precision=precision,attention=attention,mode=mode)),
+                        sampled_total=sample.old_logprob,replay_total=total,absolute_delta=error,tolerance=tol,
+                        within_tolerance=math.isfinite(error) and error<=tol,backward_executed=backward,
+                        finite_nonzero_grad=finite,gradient_tensor_count=grad_count,checkpoint_layers=layers)
+    finally:
+        actor.model.zero_grad(set_to_none=True)
+        actor.autocast_bf16=before;actor.likelihood_execution=old;actor.native_selected_logits=native
