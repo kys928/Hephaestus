@@ -16,6 +16,7 @@ SCHEMA="anvil.judge-likelihood-envelope.v2"
 OOM_ACTIVATION="42385e3e35f807b847d75b9f7993fbfaa7b23c56"
 OOM_PLAN="sha256:e18b9f3f5717be394d81dbaa851f7937cccf6098c5fed1d95a1c6f9f38b75a84"
 OOM_POD="qrppusz3r2jqvy"
+JUDGE_ADAPTER_SHA256="086d6b779fc27bd70f9e5a3c4cbfc056490a203da192d719bf23d65ff5660abd"
 IDENTITY={"schema":"anvil.judge-likelihood-probe.v2",
           "gpu_name":"NVIDIA RTX PRO 6000 Blackwell Server Edition","compute_capability":[12,0],
           "torch":"2.8.0+cu128","cuda":"12.8","global_mount_verified":True,
@@ -65,7 +66,7 @@ def verify_envelope(envelope,pod_id):
         raise ValueError("GPU capacity differs")
     if result["peak_cuda_bytes"]!=max(r["memory"]["peak_allocated_bytes"] for r in rows):
         raise ValueError("phase peak summary differs")
-    if not isinstance(result["adapter_sha256"],str) or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}",result["adapter_sha256"]):
+    if result["adapter_sha256"]!=JUDGE_ADAPTER_SHA256:
         raise ValueError("adapter reference differs")
     completed={r["phase"]:r for r in rows if r["status"]=="completed" and r["phase"]!="teacher_cache"}
     measurements=result["measurements"]
@@ -126,3 +127,39 @@ def verify_previous_oom(provider,box,frozen):
     except RunPodApiError as e:
         if e.status_code!=404:raise
     else:raise PermissionError("previous OOM Pod remains")
+
+def run_qualified_diagnostic(client,box,*,activation,plan_ref,pod_id,expected_setup,startup_deadline,deadline,read_provider):
+    """Run only the post-allocation portion, after caller's approved launch fence.
+
+    This routine has no allocation or teardown capability. Its caller owns
+    mandatory cleanup and an independent watchdog, even on any exception.
+    """
+    required={"source_sha256","lock_sha256","setup_payload_sha256"}
+    if (not isinstance(expected_setup,dict) or set(expected_setup)!=required
+            or any(not isinstance(v,str) or not re.fullmatch(r"[a-f0-9]{64}",v) for v in expected_setup.values())):
+        raise PermissionError("missing exact baked setup pins")
+    if startup_deadline.tzinfo is None or deadline.tzinfo is None or startup_deadline>deadline:
+        raise ValueError("invalid bounded deadlines")
+    # Verify the exact consumed intent before touching the gateway.
+    intent=box.allocation_intent(plan_ref)
+    if (not isinstance(intent,dict) or intent.get("activation")!=activation or intent.get("plan_ref")!=plan_ref
+            or digest(intent.get("placement"))!=plan_ref):
+        raise PermissionError("missing or differing consumed intent")
+    read_provider()
+    setup=client.execute_setup(b"{}",deadline=startup_deadline)
+    if setup!=expected_setup:raise PermissionError("baked setup differs")
+    read_provider()
+    client.deadline=deadline
+    return execute_and_retain(client,box,activation=activation,plan_ref=plan_ref,pod_id=pod_id)
+
+def qualify_then_cleanup(*,run,cleanup):
+    """Compose the post-allocation stage with caller-owned mandatory teardown.
+
+    Even a rejected receipt or failed custody write triggers cleanup. A cleanup
+    failure is fatal, never a successful qualification. No retry or allocation.
+    """
+    try:
+        return run()
+    finally:
+        if cleanup() is not True:
+            raise RuntimeError("mandatory diagnostic cleanup not confirmed")

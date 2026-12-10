@@ -7,7 +7,7 @@ import pytest
 from hephaestus.schemas.anvil_ctde import digest
 from hephaestus.providers.runpod.execution import RunPodApiError
 from hephaestus.providers.runpod.anvil_judge_diagnostic import (
-    IDENTITY,SCHEMA,OOM_ACTIVATION,OOM_PLAN,OOM_POD,verify_envelope,execute_and_retain,verify_previous_oom)
+    IDENTITY,SCHEMA,OOM_ACTIVATION,OOM_PLAN,OOM_POD,JUDGE_ADAPTER_SHA256,verify_envelope,execute_and_retain,verify_previous_oom,run_qualified_diagnostic,qualify_then_cleanup)
 from hephaestus.llm.anvil_likelihood_diagnostics import PHASES,collect_sample,emit_sample
 
 REF="sha256:"+"a"*64
@@ -29,7 +29,7 @@ def fixture():
                          backward_executed=grad,finite_nonzero_grad=grad))
         if terms:measures[phase]=dict(logprob=-3.,absolute_delta=0.,within_tolerance=True,
                grad_enabled=grad,requires_grad=grad,backward_executed=grad,finite_nonzero_grad=grad)
-    result=dict(IDENTITY,**SAMPLE,pod_id=POD,vram_bytes=96*1024**3,adapter_sha256=REF,
+    result=dict(IDENTITY,**SAMPLE,pod_id=POD,vram_bytes=96*1024**3,adapter_sha256=JUDGE_ADAPTER_SHA256,
                 parameter_count=100,peak_cuda_bytes=15,measurements=measures,
                 activation_checkpoint_layers=2,teacher_cache_bytes=100,production_replay_qualified=True)
     return dict(schema=SCHEMA,status="completed",sample=dict(SAMPLE),phase_receipts=rows,result=result)
@@ -38,7 +38,7 @@ def test_controller_recomputes_complete_verdict():
     r=verify_envelope(fixture(),POD)
     assert r["production_replay_qualified"] and r["native_replay_qualified"]
 
-@pytest.mark.parametrize("kind",["wrong_pod","sample","peak","terms","verdict","gradient","extra"])
+@pytest.mark.parametrize("kind",["wrong_pod","sample","peak","terms","verdict","gradient","extra","adapter"])
 def test_controller_rejects_tampered_result(kind):
     f=fixture()
     if kind=="wrong_pod":f["result"]["pod_id"]="otherpod"
@@ -48,6 +48,7 @@ def test_controller_rejects_tampered_result(kind):
     if kind=="verdict":f["result"]["production_replay_qualified"]=False
     if kind=="gradient":f["result"]["measurements"]["production_full_grad_checkpointed"]["finite_nonzero_grad"]=False
     if kind=="extra":f["result"]["untrusted"]="raw"
+    if kind=="adapter":f["result"]["adapter_sha256"]="b"*64
     with pytest.raises((ValueError,PermissionError)):verify_envelope(f,POD)
 
 def test_partial_is_retained_but_never_qualified():
@@ -93,3 +94,35 @@ def test_previous_oom_requires_authentic_receipts_and_absence():
     with pytest.raises(PermissionError):verify_previous_oom(SimpleNamespace(get_pod=lambda _:{}),box,f)
     box.docs["terminal-review"]=dict(w,cleanup=False)
     with pytest.raises(PermissionError):verify_previous_oom(SimpleNamespace(get_pod=absent),box,f)
+
+def test_post_allocation_orchestration_preserves_setup_and_custody_order():
+    from datetime import datetime,timezone,timedelta
+    events=[];scope={"test":"fixture"};plan=digest(scope);activation="a"*40
+    box=Box(dict(activation=activation,plan_ref=plan,placement=scope))
+    pins=dict(source_sha256="a"*64,lock_sha256="b"*64,setup_payload_sha256="c"*64)
+    now=datetime.now(timezone.utc);deadline=now+timedelta(seconds=30)
+    def setup(raw,deadline):
+        events.append("setup");return pins
+    def execute(name,raw):
+        events.append("qualify");return fixture()
+    client=SimpleNamespace(execute_setup=setup,execute=execute)
+    result=qualify_then_cleanup(run=lambda:run_qualified_diagnostic(client,box,activation=activation,
+        plan_ref=plan,pod_id=POD,expected_setup=pins,startup_deadline=now,deadline=deadline,
+        read_provider=lambda:events.append("provider")),cleanup=lambda:events.append("cleanup") or True)
+    assert events==["provider","setup","provider","qualify","cleanup"]
+    assert client.deadline==deadline and result==box.docs["telemetry-000000"]
+
+def test_failed_setup_never_qualifies_and_cleanup_is_mandatory():
+    from datetime import datetime,timezone,timedelta
+    events=[];scope={"test":"fixture"};plan=digest(scope);activation="a"*40
+    box=Box(dict(activation=activation,plan_ref=plan,placement=scope))
+    pins=dict(source_sha256="a"*64,lock_sha256="b"*64,setup_payload_sha256="c"*64)
+    now=datetime.now(timezone.utc)
+    client=SimpleNamespace(execute_setup=lambda *a,**k:{},execute=lambda *a:pytest.fail("unexpected qualification"))
+    with pytest.raises(PermissionError,match="baked setup differs"):
+        qualify_then_cleanup(run=lambda:run_qualified_diagnostic(client,box,activation=activation,
+            plan_ref=plan,pod_id=POD,expected_setup=pins,startup_deadline=now,deadline=now+timedelta(seconds=30),
+            read_provider=lambda:None),cleanup=lambda:events.append("cleanup") or True)
+    assert events==["cleanup"] and not box.docs
+    with pytest.raises(RuntimeError,match="cleanup not confirmed"):
+        qualify_then_cleanup(run=lambda:{"qualified":True},cleanup=lambda:False)

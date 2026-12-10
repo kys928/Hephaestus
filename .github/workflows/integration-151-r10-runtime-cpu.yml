@@ -174,3 +174,126 @@ jobs:
           python -m pytest -q -s tests/test_anvil_likelihood_memory.py tests/test_anvil_phi3_likelihood.py
           echo 'RANDOM_MINIATURE_PHI3_ONLY=true'
           echo 'GPU_PODS_CREATED=0'
+
+  anvil-judge-repair-image-build:
+    if: github.ref == 'refs/heads/repair/anvil-judge-full-sequence-20261210'
+    needs: [integrity-and-activation-boundaries, original-r10-full-cpu-regression, anvil-phi3-cpu-numerical-reference]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v4
+        with:
+          name: anvil-ctde-qualified-overlay
+          run-id: 48140321475
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ctde-overlay
+      - name: Verify unchanged scientific baseline and install source assembly dependencies
+        run: |
+          git diff --exit-code 5284209dc294843dfd305954c3c3faead325bb5b HEAD -- configs/research/anvil_ctde_acceptance.json configs/models requirements-anvil-live.lock requirements-anvil-constrained-cpu.lock src/hephaestus/training/anvil_ctde_campaign.py src/hephaestus/training/anvil_ctde_sequential_campaign.py src/hephaestus/policy/anvil_ctde.py src/hephaestus/control/anvil_cooperative.py
+          python -m pip install -q -e '.[s3,independent-certification]'
+          docker pull --platform linux/amd64 runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851
+      - name: Assemble dedicated immutable runtime on CPU
+        run: |
+          PYTHONPATH=src:scripts python scripts/anvil_ctde_image_build.py "$RUNNER_TEMP/anvil-image-context" "$RUNNER_TEMP/ctde-overlay/overlay.tar.gz"
+          docker build --platform linux/amd64 --network none --file deploy/anvil-runtime.Dockerfile --tag "ghcr.io/kys928/hephaestus-anvil-runtime:judge-repair-$GITHUB_SHA" "$RUNNER_TEMP/anvil-image-context"
+      - name: Run actual baked setup in network isolation
+        run: |
+          docker run --rm --network none --platform linux/amd64 --entrypoint python "ghcr.io/kys928/hephaestus-anvil-runtime:judge-repair-$GITHUB_SHA" /opt/anvil-runtime/source/scripts/qualify_anvil_baked_runtime.py
+      - name: Test actual baked likelihood implementation in network isolation
+        run: |
+          python -m pip install -q --target "$RUNNER_TEMP/qa-python" pytest==8.4.2
+          docker run --rm --network none --platform linux/amd64 --entrypoint python -e PYTHONPATH=/opt/anvil-runtime/overlay:/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/qa-python -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -v "$PWD/tests:/qa:ro" -v "$RUNNER_TEMP/qa-python:/qa-python:ro" "ghcr.io/kys928/hephaestus-anvil-runtime:judge-repair-$GITHUB_SHA" -c 'import torch,pytest,transformers,hephaestus.llm.anvil_ctde_actor as m; assert m.__file__.startswith("/opt/anvil-runtime/source/"); assert torch.__version__=="2.8.0+cu128" and transformers.__version__=="5.6.2" and not torch.cuda.is_available(); raise SystemExit(pytest.main(["-q","-p","no:cacheprovider","/qa/test_anvil_likelihood_memory.py","/qa/test_anvil_phi3_likelihood.py","/qa/test_anvil_likelihood_diagnostics.py"]))'
+      - name: Publish qualified image and exact digest receipt
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/kys928/hephaestus-anvil-runtime:judge-repair-$GITHUB_SHA"
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          docker image inspect "$image" --format '{{json .RepoDigests}}' > "$RUNNER_TEMP/repo-digests.json"
+          docker logout ghcr.io
+          PYTHONPATH=src:scripts python - <<'PY'
+          import os,json
+          from hashlib import sha256
+          from pathlib import Path
+          from anvil_ctde_registry import verify_public_image
+          from hephaestus.storage.verified import canonical_bytes
+          from hephaestus.providers.runpod.anvil_ctde_sequential_lease import dedicated_image
+          temp=Path(os.environ["RUNNER_TEMP"])
+          refs=[r for r in json.loads((temp/"repo-digests.json").read_bytes()) if dedicated_image(r)]
+          assert len(refs)==1,refs
+          image=refs[0]
+          raw=(temp/"anvil-image-context"/"runtime.json").read_bytes();manifest=json.loads(raw)
+          assert raw==canonical_bytes(manifest) and manifest["source_commit"]==os.environ["GITHUB_SHA"]
+          row={"schema":"anvil.ctde-runtime-image-receipt.v1","image":image,"source_commit":os.environ["GITHUB_SHA"],
+               "runtime_manifest":manifest,"runtime_manifest_sha256":sha256(raw).hexdigest(),
+               "registry_digest_verified":True,"offline_setup_smoke_passed":True}
+          try:row.update(verify_public_image(image))
+          except Exception as exc:
+              row.update(anonymous_registry_verified=False,anonymous_registry_error=type(exc).__name__)
+          out=temp/"ctde-image-receipt";out.mkdir()
+          (out/"runtime-image.json").write_bytes(canonical_bytes(row))
+          print("CTDE_RUNTIME_IMAGE_RECEIPT="+json.dumps(row,sort_keys=True),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-judge-repair-runtime-image
+          path: ${{ runner.temp }}/ctde-image-receipt/runtime-image.json
+          if-no-files-found: error
+          retention-days: 30
+
+  anvil-judge-repair-image-pull:
+    if: github.ref == 'refs/heads/repair/anvil-judge-full-sequence-20261210'
+    needs: anvil-judge-repair-image-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v4
+        with:
+          name: anvil-ctde-runtime-image
+          path: ${{ runner.temp }}/image-receipt
+      - name: Anonymous exact full image pull and offline setup
+        run: |
+          python -m pip install -q -e '.[s3,independent-certification]'
+          PYTHONPATH=src:scripts python - <<'PY'
+          import json,os
+          from pathlib import Path
+          from anvil_ctde_registry import verify_public_image
+          p=Path(os.environ["RUNNER_TEMP"])/"image-receipt"/"runtime-image.json"
+          doc=json.loads(p.read_bytes())
+          assert doc["source_commit"]==os.environ["GITHUB_SHA"]
+          live=verify_public_image(doc["image"])
+          assert live["anonymous_registry_verified"] is True
+          doc.update(live)
+          p.write_text(json.dumps(doc,sort_keys=True))
+          PY
+          image="$(python -c 'import os,json;print(json.load(open(os.environ["RUNNER_TEMP"]+"/image-receipt/runtime-image.json"))["image"])')"
+          docker pull --platform linux/amd64 "$image"
+          docker run --rm --network none --platform linux/amd64 --entrypoint python "$image" /opt/anvil-runtime/source/scripts/qualify_anvil_baked_runtime.py
+          echo 'CTDE_JUDGE_REPAIR_ANONYMOUS_FULL_PULL=true'
+          echo 'GPU_PODS_CREATED=0'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-judge-repair-qualified-image
+          path: ${{ runner.temp }}/image-receipt/runtime-image.json
+          if-no-files-found: error
+          retention-days: 30
