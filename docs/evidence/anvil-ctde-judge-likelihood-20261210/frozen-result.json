@@ -1,0 +1,207 @@
+{
+  "schema": "anvil.judge-likelihood-failure-summary.v1",
+  "run_id": 48552443774,
+  "activation": "648e241f6341f39bb1549ad95dcb9be81c7bb7ba",
+  "controller": {
+    "activation": "648e241f6341f39bb1549ad95dcb9be81c7bb7ba",
+    "compact_evidence_ref": null,
+    "elapsed_seconds": 3642.814226,
+    "failure": {
+      "cause_chain": [
+        {
+          "http_status": null,
+          "type": "WorkerOperationFailure"
+        }
+      ],
+      "detail": {
+        "exception": "WorkerOperationFailure",
+        "reason": "worker_operation_failed",
+        "returncode": 1,
+        "stage": "worker_qualify",
+        "stderr_bytes": 372681,
+        "stdout_bytes": 32958,
+        "worker_exception": "ValueError",
+        "worker_frames": [
+          "anvil_ctde_sequential_worker.py:204:<module>",
+          "anvil_ctde_sequential_worker.py:162:run",
+          "anvil_ctde_sequential_campaign.py:109:run",
+          "anvil_sequential.py:182:update",
+          "anvil_ctde.py:152:optimize_role"
+        ],
+        "worker_free_disk_bytes": 478652923904,
+        "worker_reason": "likelihood_replay_mismatch",
+        "worker_step": "cuda_qualification"
+      },
+      "stage": "real_cooperative_round",
+      "type": "WorkerOperationFailure"
+    },
+    "known_pod_ids": [
+      "yh0earpmaol0fz"
+    ],
+    "operator_review": {
+      "failed": true,
+      "pod_id": "yh0earpmaol0fz",
+      "receipt_ref": null,
+      "until": "2026-12-10T14:06:22.420195+00:00"
+    },
+    "plan_ref": "sha256:388bb95424e1e951309ea1ea99193ffc0ea92331479fd17c2e5905931c2a96f4",
+    "primary_cleanup_confirmed": true,
+    "receipt_ref": null,
+    "scientific_claim": false,
+    "selected": {
+      "maximum_rate": "2.77",
+      "region": "EU-CZ-1",
+      "sku": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+      "stock": "LOW",
+      "vram_per_gpu_gb": 96
+    },
+    "telemetry": {
+      "chunks_retained": 592,
+      "complete_through_final_drain": true,
+      "cursor": 4428773,
+      "events_received": 40199,
+      "final_drain_observed": true,
+      "last_chunk_ref": "sha256:5920c7eae6cffc58d5d253ca1bedab581e1b5408aed1d15cd382126a658f8650",
+      "poll_errors": 1,
+      "queue_gap": false,
+      "retained_cursor": 4428773,
+      "retention_errors": 0
+    }
+  },
+  "watchdog": {
+    "activation": "648e241f6341f39bb1549ad95dcb9be81c7bb7ba",
+    "independent_cleanup_confirmed": true,
+    "known_pod_ids": [
+      "yh0earpmaol0fz"
+    ],
+    "plan_ref": "sha256:388bb95424e1e951309ea1ea99193ffc0ea92331479fd17c2e5905931c2a96f4",
+    "schema": "anvil.ctde-runtime-review.v1",
+    "scientific_claim": false,
+    "startup_timeout": false,
+    "terminal_observed": true
+  },
+  "opportunity_events": [
+    {
+      "anchor": "judge",
+      "credit": 0,
+      "decisions": 1,
+      "kind": "opportunity",
+      "phase": "trace",
+      "rank": 0,
+      "scripted_experiments": 0,
+      "scripted_steps": 0,
+      "termination": "stop_unresolved",
+      "ts_ms": 1796908240384
+    },
+    {
+      "anchor": "judge",
+      "credit": 1,
+      "decisions": 1,
+      "kind": "opportunity",
+      "phase": "credit",
+      "rank": 0,
+      "scripted_experiments": 0,
+      "scripted_steps": 0,
+      "termination": "stop_unresolved",
+      "ts_ms": 1796908241134
+    },
+    {
+      "anchor": "diagnosis",
+      "credit": 0,
+      "decisions": 3,
+      "kind": "opportunity",
+      "phase": "trace",
+      "rank": 0,
+      "scripted_experiments": 0,
+      "scripted_steps": 1,
+      "termination": "finish",
+      "ts_ms": 1796908317753
+    },
+    {
+      "anchor": "diagnosis",
+      "credit": 3,
+      "decisions": 3,
+      "kind": "opportunity",
+      "phase": "credit",
+      "rank": 0,
+      "scripted_experiments": 0,
+      "scripted_steps": 1,
+      "termination": "finish",
+      "ts_ms": 1796908706290
+    },
+    {
+      "anchor": "planner",
+      "credit": 0,
+      "decisions": 8,
+      "kind": "opportunity",
+      "phase": "trace",
+      "rank": 0,
+      "scripted_experiments": 0,
+      "scripted_steps": 2,
+      "termination": "turn_limit",
+      "ts_ms": 1796908923603
+    },
+    {
+      "anchor": "planner",
+      "credit": 8,
+      "decisions": 8,
+      "kind": "opportunity",
+      "phase": "credit",
+      "rank": 0,
+      "scripted_experiments": 0,
+      "scripted_steps": 2,
+      "termination": "turn_limit",
+      "ts_ms": 1796909982612
+    },
+    {
+      "anchor": "controller",
+      "credit": 0,
+      "decisions": 11,
+      "kind": "opportunity",
+      "phase": "trace",
+      "rank": 0,
+      "scripted_experiments": 0,
+      "scripted_steps": 3,
+      "termination": "finish",
+      "ts_ms": 1796910166235
+    },
+    {
+      "anchor": "controller",
+      "credit": 11,
+      "decisions": 11,
+      "kind": "opportunity",
+      "phase": "credit",
+      "rank": 0,
+      "scripted_experiments": 0,
+      "scripted_steps": 3,
+      "termination": "finish",
+      "ts_ms": 1796911546192
+    },
+    {
+      "anchor": "evaluator",
+      "credit": 0,
+      "decisions": 1,
+      "kind": "opportunity",
+      "phase": "trace",
+      "rank": 0,
+      "scripted_experiments": 1,
+      "scripted_steps": 4,
+      "termination": "invalid_action",
+      "ts_ms": 1796911559150
+    },
+    {
+      "anchor": "evaluator",
+      "credit": 1,
+      "decisions": 1,
+      "kind": "opportunity",
+      "phase": "credit",
+      "rank": 0,
+      "scripted_experiments": 1,
+      "scripted_steps": 4,
+      "termination": "invalid_action",
+      "ts_ms": 1796911571338
+    }
+  ],
+  "actor_optimizer_updates": 0,
+  "scientific_claim": false
+}
