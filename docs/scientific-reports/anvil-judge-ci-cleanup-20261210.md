@@ -1,0 +1,5 @@
+# Branch-local CI cleanup — 2026-12-10
+
+Run 48653580952 failed exactly one test: the historical V3 post-run custody audit remained active in the descendant repair tree. 1698 tests passed, 24 skipped, 9 warnings. The audit was completed successfully in 48650111655 and remains immutable in commit 566e0ca371a471605ff479d2ea877803f3077216; retire its active workflow in this branch, preserve its evidence and original audit branch. Do not modify the allowlist.
+
+This repair branch keeps only five current jobs in the R10 workflow: integrity/activation, full regression, focused FP32/watchdog, image build, independent image pull. Earlier branch-specific jobs and triggers are preserved in Git history and unchanged on their own branches. This branch-local workflow is not a proposed replacement for mainline CI. Run the existing workflow allowlist test in the early integrity gate as well as the full regression so an active-workflow mistake fails promptly. No provider credentials or paid activation added.
