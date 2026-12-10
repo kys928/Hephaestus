@@ -269,7 +269,7 @@ jobs:
         with: {python-version: '3.12'}
       - uses: actions/download-artifact@v4
         with:
-          name: anvil-ctde-runtime-image
+          name: anvil-judge-repair-runtime-image
           path: ${{ runner.temp }}/image-receipt
       - name: Anonymous exact full image pull and offline setup
         run: |
