@@ -1,0 +1,40 @@
+{
+  "scope": {
+    "amd64": "sha256:702f13e4198bd0f41fcec76091360deb4b380fc62e2edbbc008fcb7309b17021",
+    "campaign": "20261211-judge-fp32-joint-02",
+    "disk_gb": 500,
+    "global_volume": "cmw51pjsk000007l9a0mv1jga",
+    "gpu_count": 1,
+    "gradient_probe": true,
+    "image": "ghcr.io/kys928/hephaestus-anvil-runtime@sha256:66e11b17679e67cef0e539a458e7a4744696d83dde941c196a2e4081bdcd4982",
+    "image_run_id": 48669831342,
+    "image_source": "76c9796d32a3bf59c0ebda929b5d8179582f803c",
+    "lease_seconds": 900,
+    "maximum_pods": 1,
+    "maximum_rate_usd": "2.80",
+    "maximum_usd": "0.70",
+    "minimum_long_sample": 64,
+    "natural_sample_count": 6,
+    "natural_token_cap": 384,
+    "optimizer_steps": 0,
+    "persistent_export": false,
+    "production_qualification": false,
+    "profile_ref": "sha256:9cd5a037fe86141f8ada79e79b0825d6439932c9c6817203f91d4d65c6ac7ab7",
+    "protected_evaluation": false,
+    "regions": [
+      "EU-CZ-1",
+      "EUR-IS-1",
+      "EUR-IS-2"
+    ],
+    "role": "judge",
+    "runtime_manifest": "371be047bb03f224fc4a8d7c159822b1ee20d17ff5aa28e03304733412d61714",
+    "schema": "anvil.judge-fp32.scope.v1",
+    "sku": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "startup_seconds": 300,
+    "teacher_rows": 4,
+    "worker_sha256": "6ebe2d034ab897e074e7444db0bebcbe8795cf369465689a3b9e8d910ae05827"
+  },
+  "authorized": true,
+  "qualified_source": "d2c9cbc9be2adfe9bfea2ec34cedc9ae442a8333",
+  "cpu_run_id": 48673752343
+}
