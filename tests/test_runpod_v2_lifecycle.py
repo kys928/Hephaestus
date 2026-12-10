@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from hephaestus.providers.runpod.config import RunPodConfig, RunPodConfigurationError
-from hephaestus.providers.runpod.execution import AmbiguousRunPodOperation
+from hephaestus.providers.runpod.execution import AmbiguousRunPodOperation, RunPodApiError
 from hephaestus.schemas.external_operation import ExternalOperation
 from hephaestus.state.external_operation_store import ExternalOperationStore
 from hephaestus.storage.sqlite import SQLiteStateRepository
@@ -114,3 +114,62 @@ def test_v1_intent_cannot_be_ignored_by_new_version(tmp_path):
     with pytest.raises(AmbiguousRunPodOperation, match="legacy v1 intent"):
         _create(_adapter(tmp_path, provider))
     assert provider.posts == 0
+
+
+def _mountless_cpu(adapter, **changes):
+    body = {"name": "volume-free-cpu", "image": "test-image:immutable",
+            "cpu": {"id": "cpu3c", "vcpuCount": 2}, "cloud": "SECURE",
+            "dataCenterIds": ["EU-CZ-1"], "disk": 5, "entrypoint": ["python"],
+            "cmd": ["worker.py"], "env": {}}
+    return adapter._create_pod({**body, **changes}, operation_id="volume-free-test")
+
+
+@pytest.mark.parametrize("representation", [None, {}, {"network": []}])
+def test_mountless_cpu_reconciles_without_duplicate_post(tmp_path, representation):
+    provider = AcceptingProvider(timeout_after_accept=True)
+    with pytest.raises(AmbiguousRunPodOperation):
+        _mountless_cpu(_adapter(tmp_path, provider))
+    assert "mounts" not in provider.pods[0]
+    if representation is not None:
+        provider.pods[0]["mounts"] = representation
+    assert _mountless_cpu(_adapter(tmp_path, provider))["id"] == "pod-1"
+    assert provider.posts == 1
+
+
+@pytest.mark.parametrize("mounts", [{"network": [{"volumeId": "foreign", "path": "/workspace"}]}, [], {"unknown": []}])
+def test_mountless_cpu_rejects_unexpected_or_malformed_mounts(tmp_path, mounts):
+    provider = AcceptingProvider(crash_after_accept=True)
+    with pytest.raises(ControllerCrash):
+        _mountless_cpu(_adapter(tmp_path, provider))
+    provider.pods[0]["mounts"] = mounts
+    with pytest.raises(AmbiguousRunPodOperation, match="does not match"):
+        _mountless_cpu(_adapter(tmp_path, provider))
+    assert provider.posts == 1
+
+
+def test_invalid_mount_array_rejected_before_provider_or_intent(tmp_path):
+    provider = AcceptingProvider()
+    with pytest.raises(ValueError, match="mounts must be an object or omitted"):
+        _mountless_cpu(_adapter(tmp_path, provider), mounts=[])
+    assert provider.posts == provider.gets == 0
+    assert not (tmp_path / "runpod-operations.sqlite3").exists()
+
+
+@pytest.mark.parametrize("transport_raises", [True, False])
+def test_create_preserves_http_status_without_repeating_post(tmp_path, transport_raises):
+    class Rejecting(AcceptingProvider):
+        def request(self, method, url, **kwargs):
+            if method == "POST":
+                self.posts += 1
+                if transport_raises:
+                    raise RunPodApiError("private response detail", status_code=422)
+                return 422, {"detail": "private response detail"}
+            return super().request(method, url, **kwargs)
+    provider = Rejecting()
+    with pytest.raises(AmbiguousRunPodOperation) as error:
+        _mountless_cpu(_adapter(tmp_path, provider))
+    assert error.value.status_code == 422
+    assert "private response detail" not in str(error.value)
+    with pytest.raises(AmbiguousRunPodOperation):
+        _mountless_cpu(_adapter(tmp_path, provider))
+    assert provider.posts == 1

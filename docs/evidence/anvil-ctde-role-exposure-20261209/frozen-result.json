@@ -1,0 +1,124 @@
+{
+  "schema": "anvil.ctde-failed-cooperative-round-summary.v1",
+  "run_id": 48326486891,
+  "activation": "c88abe8753f5116e29978efa481acfc49704c46b",
+  "controller": {
+    "activation": "c88abe8753f5116e29978efa481acfc49704c46b",
+    "compact_evidence_ref": null,
+    "elapsed_seconds": 1238.207354,
+    "failure": {
+      "cause_chain": [
+        {
+          "http_status": null,
+          "type": "WorkerOperationFailure"
+        }
+      ],
+      "detail": {
+        "exception": "WorkerOperationFailure",
+        "operation_stage": "diagnosis_rollout",
+        "reason": "worker_operation_failed",
+        "returncode": 1,
+        "stage": "worker_qualify",
+        "stderr_bytes": 67255,
+        "stdout_bytes": 5923,
+        "worker_exception": "RuntimeError",
+        "worker_frames": [
+          "anvil_ctde_sequential_worker.py:191:<module>",
+          "anvil_ctde_sequential_worker.py:149:run",
+          "anvil_ctde_sequential_campaign.py:99:run",
+          "anvil_ctde_campaign.py:86:collect_epoch"
+        ],
+        "worker_free_disk_bytes": 478766759936,
+        "worker_reason": "nonzero_exit",
+        "worker_step": "cuda_qualification"
+      },
+      "stage": "real_cooperative_round",
+      "type": "WorkerOperationFailure"
+    },
+    "known_pod_ids": [
+      "d0nm59mopo9x1y"
+    ],
+    "operator_review": {
+      "failed": true,
+      "pod_id": "d0nm59mopo9x1y",
+      "receipt_ref": null,
+      "until": "2026-12-09T15:00:01.976602+00:00"
+    },
+    "plan_ref": "sha256:ac88a7897c58de73402c67a3ddbf9273878717af2e1e1bb397ba66a04a2ab47a",
+    "primary_cleanup_confirmed": true,
+    "receipt_ref": null,
+    "scientific_claim": false,
+    "selected": {
+      "maximum_rate": "2.77",
+      "region": "EUR-IS-1",
+      "sku": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+      "stock": "LOW",
+      "vram_per_gpu_gb": 96
+    },
+    "telemetry": {
+      "chunks_retained": 199,
+      "complete_through_final_drain": true,
+      "cursor": 674282,
+      "events_received": 5384,
+      "final_drain_observed": true,
+      "last_chunk_ref": "sha256:428875344dd4b5ad85e75dca7f4c64633c860e10f08c4fba7e7ca6966d3b9db3",
+      "poll_errors": 0,
+      "queue_gap": false,
+      "retained_cursor": 674282,
+      "retention_errors": 0
+    }
+  },
+  "watchdog": {
+    "activation": "c88abe8753f5116e29978efa481acfc49704c46b",
+    "independent_cleanup_confirmed": true,
+    "known_pod_ids": [
+      "d0nm59mopo9x1y"
+    ],
+    "plan_ref": "sha256:ac88a7897c58de73402c67a3ddbf9273878717af2e1e1bb397ba66a04a2ab47a",
+    "schema": "anvil.ctde-runtime-review.v1",
+    "scientific_claim": false,
+    "startup_timeout": false,
+    "terminal_observed": true
+  },
+  "stage_counts": {
+    "gateway_ready": 1,
+    "setup_payload_received": 1,
+    "setup": 1,
+    "setup_manifest_verified": 1,
+    "setup_assets_linked": 1,
+    "setup_environment_imports": 1,
+    "setup_ready": 1,
+    "qualify": 1,
+    "cuda_probe": 1,
+    "model_staging": 1,
+    "model_manifest": 1,
+    "replay_judge_tokenizer": 1,
+    "replay_judge_rows": 1,
+    "replay_judge_manifest": 1,
+    "replay_diagnosis_tokenizer": 1,
+    "replay_diagnosis_rows": 1,
+    "replay_diagnosis_manifest": 1,
+    "replay_planner_tokenizer": 1,
+    "replay_planner_rows": 1,
+    "replay_planner_manifest": 1,
+    "replay_controller_tokenizer": 1,
+    "replay_controller_rows": 1,
+    "replay_controller_manifest": 1,
+    "replay_evaluator_tokenizer": 1,
+    "replay_evaluator_rows": 1,
+    "replay_evaluator_manifest": 1,
+    "cooperative_round": 1,
+    "judge_load": 1,
+    "judge_rollout": 6,
+    "diagnosis_load": 31,
+    "diagnosis_rollout": 31,
+    "evaluator_load": 2,
+    "evaluator_rollout": 2,
+    "planner_load": 28,
+    "planner_rollout": 28
+  },
+  "rollout_stage_counts_are_combined_original_and_counterfactual": true,
+  "optimizer_stage_count": 0,
+  "actual_actor_optimizer_updates": 0,
+  "scientific_claim": false
+}

@@ -1,0 +1,92 @@
+{
+  "schema": "anvil.ctde-retained-training-proposal.v1",
+  "status": "not_authorized_not_launchable",
+  "purpose": "First real exploratory full-population round; not confirmatory three-seed training.",
+  "engineering_evidence_ref": "sha256:788a9b549ad16c5811562563ac5b47d9b12acd54aef347177b2b943f9801a942",
+  "engineering_activation": "c865b35d4cbd9da895d2cebf0463445a78b2642e",
+  "cpu_validation": {
+    "source": "da566f3befc01a5a19d190d09a51d43e462d5c65",
+    "run_id": 48131811595
+  },
+  "worker": {
+    "schema": "anvil.ctde-sequential-worker.v1",
+    "sku": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "campaign": {
+      "campaign_id": "ctde-retained-exploratory-20261208-01",
+      "seed": 271828,
+      "epochs": 1,
+      "episodes_per_role": 1,
+      "alternatives": 1,
+      "replay_batch": 1,
+      "token_budget": 8192,
+      "turn_budget": 32,
+      "experiment_budget": 4,
+      "archive_probability": 0.3,
+      "critic_mix": 0.25
+    },
+    "protocol_ref": "sha256:0f20e053b83b032f7d4a9b52544aae8d083b58ae81165cd2e1ec67bd9b08ff94",
+    "registry_ref": "sha256:b48e3bb7cdc7f397cbdfb99384786c0d4b9c81e5ef0d404df6575f5a34a01b7d",
+    "model_manifest_ref": "sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885",
+    "train_scenarios_ref": "sha256:a1686f8f4a679dac2c659270a2f1c1d0d3501b92e1788b453516af2a51fcc718",
+    "replay_refs": {
+      "judge": "sha256:5175cf51c446e02aed6b4413d2bfadd976047be0dd9d4d9425bdc58760998a70",
+      "diagnosis": "sha256:5bf7ffd6a3fb234066ba69921d47c8873e82131daf08776f896ed79a64eca7ef",
+      "planner": "sha256:5ab9b177641e1921879843eed45c60d14ad5974a9339f40fc6cbaf7e19535337",
+      "controller": "sha256:dafeef5d4a936e246746ef74dcaa252440f4c0d32d801da3e2bcfaf7860069b8",
+      "evaluator": "sha256:2546acce2568b95aebdb1f0c648059a9aac4940dee36c1441e2fec331237c682"
+    },
+    "retention": {
+      "mode": "retained_one_round",
+      "retain_weights": true,
+      "retain_optimizer": true,
+      "maximum_evidence_bytes": 1500000,
+      "maximum_export_bytes": 360000000000,
+      "review_seconds": 600,
+      "export_reserve_seconds": 1800
+    },
+    "protected_evaluation": false,
+    "production_promotion": false
+  },
+  "proposed_hardware": {
+    "backend": "single_gpu_sequential_full_weights_cpu_adamw",
+    "nominal_vram_gb": 96,
+    "minimum_host_ram_gib": 128,
+    "minimum_free_scratch_bytes": 493174400444,
+    "sku": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "existing_controller_disk_gb": 500,
+    "actual_free_scratch_must_be_verified": true
+  },
+  "historical_compute_scope": {
+    "maximum_rate_usd": "2.80",
+    "lease_seconds": 7200,
+    "maximum_usd": "5.60",
+    "estimate_not_new_authorization": true,
+    "full_round_duration_unmeasured": true
+  },
+  "persistent_storage": {
+    "maximum_bytes": 360000000000,
+    "estimated_incremental_monthly_usd_upper_at_historical_rate": "32.40",
+    "actual_provider_billing_unverified": true,
+    "approved": false
+  },
+  "activation_authorized": false,
+  "persistent_storage_approved": false,
+  "confirmatory_training_authorized": false,
+  "protected_evaluation": false,
+  "production_promotion": false,
+  "required_before_activation": [
+    "exact-source CPU qualification success",
+    "fresh stock and funding",
+    "explicit compute and recurring storage approval",
+    "validate sufficient local scratch and reserve for export and review",
+    "fresh one-use controller and independent watchdog launch"
+  ],
+  "subsequent_confirmatory_gates": [
+    "measured five-role actual runtime and replay stability",
+    "durable population export and independent cold restore",
+    "matched frozen-vs-trained development assessment and retention",
+    "independent custodian seal and exposure authority before confirmatory training",
+    "multi-round archive and export recovery qualification",
+    "fixed protocol three seeds and preservation-only control for cooperation-specific claims"
+  ]
+}

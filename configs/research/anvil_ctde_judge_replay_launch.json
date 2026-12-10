@@ -1,0 +1,32 @@
+{
+  "scope": {
+    "schema": "anvil.judge-replay-probe.scope.v1",
+    "campaign": "20261210-judge-likelihood-02",
+    "image": "ghcr.io/kys928/hephaestus-anvil-runtime@sha256:0080b5d24f1ec3014acf650b71322a4ee5a939be044eca5264f510a076479da5",
+    "amd64": "sha256:ea0862e58fea453669b3111d557c5b5f8a3b39277bae2a802b6d29622738eecf",
+    "runtime_manifest": "4dde94a80c0257b9655c81699bc266e037af29b4dcaa4c6faed53b36a086427e",
+    "worker_sha256": "e56413653f08c5a8236ae83e10c2e5aa0d569517404777948a3ba21c26b46a5c",
+    "regions": [
+      "EU-CZ-1",
+      "EUR-IS-1",
+      "EUR-IS-2"
+    ],
+    "sku": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "gpu_count": 1,
+    "disk_gb": 500,
+    "global_volume": "cmw51pjsk000007l9a0mv1jga",
+    "maximum_rate_usd": "2.80",
+    "maximum_usd": "0.70",
+    "lease_seconds": 900,
+    "startup_seconds": 300,
+    "maximum_pods": 1,
+    "role": "judge",
+    "optimizer_steps": 0,
+    "gradient_probe": true,
+    "persistent_export": false,
+    "protected_evaluation": false
+  },
+  "authorized": true,
+  "qualified_source": "44b3ed273df4dd8129c1de0835d615f776e155d3",
+  "cpu_run_id": 48586793393
+}

@@ -1,7 +1,7 @@
 name: R10 history-preserving integrated research CPU verification
 on:
   push:
-    branches: [integration/151-r10-history-preserving-runtime-20261031]
+    branches: [integration/151-r10-history-preserving-runtime-20261031, feature/anvil-integration]
   pull_request:
     branches: [main]
     paths:
@@ -12,6 +12,7 @@ on:
       - '.github/workflows/integration-151-r10-runtime-cpu.yml'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: integrated-r10-cpu-${{ github.ref }}
   cancel-in-progress: true
@@ -83,3 +84,69 @@ jobs:
           echo 'INTEGRATED_CPU_REGRESSIONS_PASSED=true'
           echo 'Genuine r10 45/5/96 evidence remains at independent source; no fresh science asserted.'
           echo 'GPU_PODS_CREATED=0'
+
+  anvil-retained-training-readiness:
+    if: github.ref == 'refs/heads/feature/anvil-integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]' jsonschema numpy==2.1.2
+      - uses: actions/download-artifact@v4
+        with:
+          name: anvil-opportunity-qualified-image
+          run-id: 48407282574
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ctde-image
+      - name: Exact-source training readiness, provider schema and frozen startup evidence
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CTDE_IMAGE_RECEIPT: ${{ runner.temp }}/ctde-image/runtime-image.json
+        run: |
+          PYTHONPATH=src:scripts python -m pytest -q tests/test_active_workflow_allowlist.py tests/test_runpod_v2_lifecycle.py tests/test_runpod_provider.py tests/test_external_allocation_recovery.py tests/test_anvil_ctde_training_readiness.py tests/test_anvil_ctde_startup.py tests/test_anvil_ctde_sequential_lease.py tests/test_anvil_ctde_registry.py tests/test_anvil_ctde_sequential_diagnostics.py tests/test_anvil_ctde_gpu_startup_probe.py
+          PYTHONPATH=src:scripts python docs/operations/anvil-ctde-training-readiness.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-ctde-runtime-image
+          path: ${{ runner.temp }}/ctde-image/runtime-image.json
+          if-no-files-found: error
+          retention-days: 30
+
+
+  anvil-judge-likelihood-readiness:
+    if: github.ref == 'refs/heads/feature/anvil-integration'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]' jsonschema
+      - name: Offline Judge probe contract and public provider schema
+        run: |
+          PYTHONPATH=src:scripts python -m pytest -q tests/test_anvil_judge_likelihood_probe.py
+          PYTHONPATH=src:scripts python - <<'PY'
+          import runpy
+          from datetime import datetime,timezone,timedelta
+          from hephaestus.providers.runpod.anvil_ctde_sequential_lease import SequentialPodIdentity
+          n=runpy.run_path("docs/operations/anvil-ctde-judge-replay.py")
+          assert not n["APPROVAL"].exists()
+          now=datetime.now(timezone.utc)
+          for r in n["REGIONS"]:
+              i=n["Identity"]("a"*40)
+              body=n["request_body"](i.marker,"b"*64,{},now+timedelta(seconds=720),r,now+timedelta(seconds=300))
+              body["name"]=i.name
+              body["env"].update(HEPHAESTUS_OPERATION_ID=i.operation_id,HEPHAESTUS_REQUEST_SHA256="a"*64)
+              body["env"]={k:"fixture" for k in body["env"]}
+              n["verify_schema"](body)
+          print("JUDGE_PROBE_REQUEST_SCHEMA_VALID=true")
+          print("JUDGE_PROBE_SCOPE="+__import__("json").dumps(n["SCOPE"],sort_keys=True))
+          PY

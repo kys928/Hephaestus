@@ -1,0 +1,277 @@
+{
+  "controller": {
+    "files": {
+      "config.json": {
+        "bytes": 727,
+        "sha256": "5beea1a4a34c62782bfb2f911c606741a3bab8f92d80a118fa053c28af12e8ba"
+      },
+      "generation_config.json": {
+        "bytes": 238,
+        "sha256": "835fffe355c9438e7a25be099b3fccaa98350b83451f9fd2d99512e74f1ade48"
+      },
+      "merges.txt": {
+        "bytes": 1671839,
+        "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3"
+      },
+      "model-00001-of-00003.safetensors": {
+        "bytes": 3957900840,
+        "sha256": "75311d91bb08cf0b882913da464a1e722a31fb44db35208663487efb7a3d8ed6"
+      },
+      "model-00002-of-00003.safetensors": {
+        "bytes": 3987450520,
+        "sha256": "0b48adbb1f60e901153d91907ba11ce63bd4b8b584482e730f48808d055dfba1"
+      },
+      "model-00003-of-00003.safetensors": {
+        "bytes": 99630640,
+        "sha256": "7dd39ccca5e4de123c74c14af44c9bf2eb75df33b4614382af0134528e060d5d"
+      },
+      "model.safetensors.index.json": {
+        "bytes": 32819,
+        "sha256": "d6c42883a895dfef5b0080ed2116a1bcd764f558406b98923d675978a1abf29c"
+      },
+      "tokenizer.json": {
+        "bytes": 11422654,
+        "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+      },
+      "tokenizer_config.json": {
+        "bytes": 9377,
+        "sha256": "a62ff0a2472a0fa1b8eaabcb57c59b58afa42a22831dc141400b6e0cf2b65ce3"
+      },
+      "vocab.json": {
+        "bytes": 2776833,
+        "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      }
+    },
+    "model_id": "Qwen/Qwen3-4B-Instruct-2507",
+    "payload_bytes": 8060896487,
+    "revision": "cdbee75f17c01a7cc42f958dc650907174af0554"
+  },
+  "diagnosis": {
+    "files": {
+      "chat_template.jinja": {
+        "bytes": 12207,
+        "sha256": "6b5044075f09f4daa57beebe2d989d9fbe67dea351f220e1a84e19ddc893f2c2"
+      },
+      "config.json": {
+        "bytes": 1579,
+        "sha256": "c89d1a0b4f237d2892ce911d1fe03e9e5a4834579f7149ebc715a4c3fa564214"
+      },
+      "generation_config.json": {
+        "bytes": 131,
+        "sha256": "e0923390059f84a9180b00e5501778acc45ea9856cd7f2fd68208b360927c677"
+      },
+      "model-00001-of-00002.safetensors": {
+        "bytes": 4967581832,
+        "sha256": "2fe8ca14c36eb7f76f70d9f4a3196532e622683f6c2ea74a33e122f771e362e7"
+      },
+      "model-00002-of-00002.safetensors": {
+        "bytes": 2730659224,
+        "sha256": "68c1cb14d59a8013f7b6ba511dfddffcec7a9c971a8bb31af3889c1e4d5a3124"
+      },
+      "model.safetensors.index.json": {
+        "bytes": 45577,
+        "sha256": "7829dcf0040e34f1172b401563fcbb27cc3c5a0244ef01e6af18b7a64d63a81e"
+      },
+      "params.json": {
+        "bytes": 1096,
+        "sha256": "d15587c57574d2a92c66ff2552c6db5173d4c440ad47f7454dc51bad0ecaeb59"
+      },
+      "processor_config.json": {
+        "bytes": 976,
+        "sha256": "ece2373c2ae391bce18785a1810543bc6173a1f28b6767cffab2c35dbea5f002"
+      },
+      "special_tokens_map.json": {
+        "bytes": 147085,
+        "sha256": "486a0ad6c426d698f63d5332a78923f0529789f6f0a32fbc86433cd7dcc14693"
+      },
+      "tekken.json": {
+        "bytes": 16753777,
+        "sha256": "e29d19ea32eb7e26e6c0572d57cb7f9eca0f4420e0e0fe6ae1cf3be94da1c0d6"
+      },
+      "tokenizer.json": {
+        "bytes": 17078110,
+        "sha256": "577575622324b2e099e2648be26bdeb5e5815ffe66d7004e9e3ddbf421db6bf1"
+      },
+      "tokenizer_config.json": {
+        "bytes": 198076,
+        "sha256": "f3a437d1214f6b61c8eae19d1256b0ebbf567793f6dcc1f63f4a30b829f85235"
+      }
+    },
+    "model_id": "mistralai/Ministral-3-3B-Reasoning-2512",
+    "payload_bytes": 7732479670,
+    "revision": "4a36357c811bf511a7b625d132e12f22408aac91"
+  },
+  "evaluator": {
+    "files": {
+      "added_tokens.json": {
+        "bytes": 207,
+        "sha256": "bb33d55934aa82d29cc62f3d19cdbc60f315763f6ccee21bdfd8b3bde2f33d3b"
+      },
+      "config.json": {
+        "bytes": 790,
+        "sha256": "1313edf0d39dcf7ed35a072d341ec11b516c12acc4267cfb6d248c6bdcdddcb7"
+      },
+      "generation_config.json": {
+        "bytes": 132,
+        "sha256": "9c95e80167f08fbeb1feba239e0749507c25d18ffab43ffa10887821eed21c38"
+      },
+      "merges.txt": {
+        "bytes": 441810,
+        "sha256": "303127a244b0078878156c17229f36d11b7a3a3f8e47b7cfdbb304ff46be5030"
+      },
+      "model-00001-of-00004.safetensors": {
+        "bytes": 4974694288,
+        "sha256": "b309f7b9e116fafc27c1100629bfcccbcebdab18a4bf7df7accfa728260dc57e"
+      },
+      "model-00002-of-00004.safetensors": {
+        "bytes": 4991447808,
+        "sha256": "f2e40f157f0139e4b67bbaa4b10efa351162c062771cb543b143c6916a687266"
+      },
+      "model-00003-of-00004.safetensors": {
+        "bytes": 4970460032,
+        "sha256": "5cf5203a027b7055c995a9d4bdb3a4c9dd44849ae6c9eefa6a16852a816bea76"
+      },
+      "model-00004-of-00004.safetensors": {
+        "bytes": 1405169256,
+        "sha256": "76ac0c0dbd790a1e003d2fc098a297bfe82a422c129046e9d4e67e6ed3d820f0"
+      },
+      "model.safetensors.index.json": {
+        "bytes": 29836,
+        "sha256": "c3a88218300666c35343b129857d4e8583ee1b15bf68d90ab976f51744560379"
+      },
+      "special_tokens_map.json": {
+        "bytes": 801,
+        "sha256": "21ce694081bb9ae1bd4bc64549e72e0799ebb74705e6b650e3585d85b71ebdc1"
+      },
+      "tokenizer.json": {
+        "bytes": 3476578,
+        "sha256": "91168e938f05796aa6dcca7e485e4b30ab52785320c7a6391ecef86e6c84681e"
+      },
+      "tokenizer_config.json": {
+        "bytes": 9930,
+        "sha256": "f65a6a5a911424c85f157c40cfbdf06e025814c755480ba2e998d7fba1178664"
+      },
+      "vocab.json": {
+        "bytes": 776995,
+        "sha256": "80ab859339a2525fdfbda14bc39df02dffb824aefdaf86426217bbb146d17e01"
+      }
+    },
+    "model_id": "ibm-granite/granite-3.3-8b-instruct",
+    "payload_bytes": 16346508463,
+    "revision": "51dd4bc2ade4059a6bd87649d68aa11e4fb2529b"
+  },
+  "judge": {
+    "files": {
+      "added_tokens.json": {
+        "bytes": 249,
+        "sha256": "d4f2aceb0f20b71dd1f4bcc7e052e4412946bf281840b8f83d39f259571af486"
+      },
+      "config.json": {
+        "bytes": 2504,
+        "sha256": "ac65d86061d3d0d704ee2511fd0eb8713ef19eb6eedba17c3080a4165d5b933b"
+      },
+      "generation_config.json": {
+        "bytes": 168,
+        "sha256": "3e3f48753753f92d2b958679151861d4fd7bf26e4dfc41fd47056116c4914dcd"
+      },
+      "merges.txt": {
+        "bytes": 2418348,
+        "sha256": "856ce61180bb689282eed6b3a6838bb1f438399be23aefe9d20eb379791fb4ad"
+      },
+      "model-00001-of-00002.safetensors": {
+        "bytes": 4903637712,
+        "sha256": "bc703090b63eda16f639fa4de7ac54635c23105ab1da2f6ec4d3403151d38ee6"
+      },
+      "model-00002-of-00002.safetensors": {
+        "bytes": 2768428504,
+        "sha256": "7ff79b9d2d31076bac2663393451f6530f4fc8ca49b09002116c92c373dba983"
+      },
+      "model.safetensors.index.json": {
+        "bytes": 16273,
+        "sha256": "613a98d5e5716ca96fa75931abedc9c5a5d95f488ce4d62df71e639fe3ac6c59"
+      },
+      "special_tokens_map.json": {
+        "bytes": 587,
+        "sha256": "aff38493227d813e29fcf8406e8e90062f1f031aa47d589325e9c31d89ac7cc3"
+      },
+      "tokenizer.json": {
+        "bytes": 15524095,
+        "sha256": "382cc235b56c725945e149cc25f191da667c836655efd0857b004320e90e91ea"
+      },
+      "tokenizer_config.json": {
+        "bytes": 2932,
+        "sha256": "9c9b6bc0c94d95f69f826c41069a3e8b387ac3ced89601d201886e99240ac9db"
+      },
+      "vocab.json": {
+        "bytes": 3910310,
+        "sha256": "6cb65a857824fa6615bb1782d95d882617a8bbce1da0317118586b36f39e98bd"
+      }
+    },
+    "model_id": "microsoft/Phi-4-mini-instruct",
+    "payload_bytes": 7693941682,
+    "revision": "cfbefacb99257ffa30c83adab238a50856ac3083"
+  },
+  "planner": {
+    "files": {
+      "chat_template.jinja": {
+        "bytes": 12207,
+        "sha256": "6b5044075f09f4daa57beebe2d989d9fbe67dea351f220e1a84e19ddc893f2c2"
+      },
+      "config.json": {
+        "bytes": 1547,
+        "sha256": "5aae04beb9f2a9949eb1df870cf47ba292012a066bdcdcb115a9ac43425f8086"
+      },
+      "generation_config.json": {
+        "bytes": 131,
+        "sha256": "e0923390059f84a9180b00e5501778acc45ea9856cd7f2fd68208b360927c677"
+      },
+      "model-00001-of-00004.safetensors": {
+        "bytes": 4984292952,
+        "sha256": "c6ad362f18a10e9e8dc8f1f3951ed0854aeaf427c1531a5b87a2daddf31fb2b2"
+      },
+      "model-00002-of-00004.safetensors": {
+        "bytes": 4999804256,
+        "sha256": "970b5e0a46bc5f4021082b7e1087f61473d9d13cb2a483d0feb8388e2b64d251"
+      },
+      "model-00003-of-00004.safetensors": {
+        "bytes": 4915917680,
+        "sha256": "0b7b28ed7e8435c1867c155639fa9212a87d881752d0c4051e7c84726ebd4748"
+      },
+      "model-00004-of-00004.safetensors": {
+        "bytes": 2936108304,
+        "sha256": "9d3f5740cd785771e26e914b1af5fb7098bceb931b89078563fb8688472c9248"
+      },
+      "model.safetensors.index.json": {
+        "bytes": 52675,
+        "sha256": "639a9c27a864b0be21e9e0fd1313f120d24c45563723797ebf611c6fce75b822"
+      },
+      "params.json": {
+        "bytes": 1098,
+        "sha256": "f1436e0548c9d66a1bd3db0e3b7c82734bd8c1b64788fa4a6c366a5e12901931"
+      },
+      "processor_config.json": {
+        "bytes": 976,
+        "sha256": "ece2373c2ae391bce18785a1810543bc6173a1f28b6767cffab2c35dbea5f002"
+      },
+      "special_tokens_map.json": {
+        "bytes": 147085,
+        "sha256": "486a0ad6c426d698f63d5332a78923f0529789f6f0a32fbc86433cd7dcc14693"
+      },
+      "tekken.json": {
+        "bytes": 16753777,
+        "sha256": "e29d19ea32eb7e26e6c0572d57cb7f9eca0f4420e0e0fe6ae1cf3be94da1c0d6"
+      },
+      "tokenizer.json": {
+        "bytes": 17078110,
+        "sha256": "577575622324b2e099e2648be26bdeb5e5815ffe66d7004e9e3ddbf421db6bf1"
+      },
+      "tokenizer_config.json": {
+        "bytes": 198076,
+        "sha256": "f3a437d1214f6b61c8eae19d1256b0ebbf567793f6dcc1f63f4a30b829f85235"
+      }
+    },
+    "model_id": "mistralai/Ministral-3-8B-Reasoning-2512",
+    "payload_bytes": 17870368874,
+    "revision": "81eaece1948f3875421d9a45bc55487d10e2d894"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "anvil.operator-launch.v1",
+  "execution_id": "operator-20261129-scientific-v2-01",
+  "plan_ref": "sha256:b1cb064ea4142b8f597a1c5048ee82e1cc8e24af222667dc692e44e51c30ebad",
+  "maximum_usd": "0.65",
+  "lease_seconds": 2400,
+  "maximum_pods": 1,
+  "global_volume": "cmw51pjsk000007l9a0mv1jga",
+  "regional_volume": "cviwpryzao",
+  "cpu_run_id": 46283108600,
+  "overlay_sha256": "20f3371fcb0784b4135cf06399e26b20421facd28959ea04152cfa70d6bdb4e9",
+  "predecessor": {
+    "execution_id": "operator-20261129-overlay-391a3d4e",
+    "activation": "33fcc37663b412a69455a09372c46c69cb304a31",
+    "pod_id": "9iq5ox66ss6t1k",
+    "packet_ref": "sha256:0878710dca92134ed900ff9e07239cebe1e23d2eca0382d650633a588d1a0db0",
+    "review_ref": "sha256:a6cb967a82f5a6035dfccf5bf176f49f250553687129f99a7026ff501aa8179b",
+    "plan_ref": "sha256:a7d8d0e9bf44fec0981b5639fc3bce1d735865ed9fa0ab44256df6c6b63e1950",
+    "accepted_count": 1
+  }
+}

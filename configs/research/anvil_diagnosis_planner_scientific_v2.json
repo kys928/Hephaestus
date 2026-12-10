@@ -1,0 +1,57 @@
+{
+  "schema": "anvil.live-inputs.v2",
+  "source_preregistration_commit": "ac80ddc824598301a9d378e8179150279983e4e6",
+  "materials": [
+    {
+      "ref": "sha256:a4c85037fc65f8ae44bb1626048a0cc0aec3231ea51e34d08a4e8844172d91d2",
+      "document": {
+        "investigation": "diagnosis-planner-v2",
+        "run_id": "anvil-diagnosis-planner-scientific-v2",
+        "lineage_id": "anvil-diagnosis-planner-v2",
+        "schema": "anvil.material.v1",
+        "kind": "objective",
+        "text": "Select one evaluation-only measurement to distinguish incomplete source coverage from inconsistent replay or indexing of the migrated evidence."
+      }
+    },
+    {
+      "ref": "sha256:3db0615e3c9323cfb674c960722047bddcbecc8b8ee1990430fa09473971c304",
+      "document": {
+        "investigation": "diagnosis-planner-v2",
+        "run_id": "anvil-diagnosis-planner-scientific-v2",
+        "lineage_id": "anvil-diagnosis-planner-v2",
+        "schema": "anvil.material.v1",
+        "kind": "evidence",
+        "text": "The frozen inventory contains 8,224 candidate source references. The audit could not resolve or safely follow 111 of them."
+      }
+    },
+    {
+      "ref": "sha256:fb5c53775c06ec703dfbd22bb087a2c9b931e5f0acf11f638faf72bd24e8fcdc",
+      "document": {
+        "investigation": "diagnosis-planner-v2",
+        "run_id": "anvil-diagnosis-planner-scientific-v2",
+        "lineage_id": "anvil-diagnosis-planner-v2",
+        "schema": "anvil.material.v1",
+        "kind": "evidence",
+        "text": "The independently mounted Czech and Global inventories matched size and SHA-256 for all 8,113 readable candidates. The comparison does not measure which files are actually returned by runtime retrieval."
+      }
+    }
+  ],
+  "plan": {
+    "ref": "sha256:b1cb064ea4142b8f597a1c5048ee82e1cc8e24af222667dc692e44e51c30ebad",
+    "document": {
+      "investigation": "diagnosis-planner-v2",
+      "run_id": "anvil-diagnosis-planner-scientific-v2",
+      "lineage_id": "anvil-diagnosis-planner-v2",
+      "schema": "anvil.dispatch.v2",
+      "response_protocol": "anvil.evidence-reference.v2",
+      "registry_ref": "sha256:b48e3bb7cdc7f397cbdfb99384786c0d4b9c81e5ef0d404df6575f5a34a01b7d",
+      "material_refs": [
+        "sha256:a4c85037fc65f8ae44bb1626048a0cc0aec3231ea51e34d08a4e8844172d91d2",
+        "sha256:3db0615e3c9323cfb674c960722047bddcbecc8b8ee1990430fa09473971c304",
+        "sha256:fb5c53775c06ec703dfbd22bb087a2c9b931e5f0acf11f638faf72bd24e8fcdc"
+      ]
+    }
+  },
+  "expected_initial_frontier": "sha256:44c2d33d816282b8d798f3ab7470ef8d92c05574022969b2626fdcdd1a164e20",
+  "execution_authorized": false
+}

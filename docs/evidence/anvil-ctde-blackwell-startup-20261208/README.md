@@ -1,0 +1,11 @@
+# Repaired Blackwell startup and original Diagnosis model admission — 2026-12-08
+
+**PASS — bounded GPU startup qualification only.** Controller and independent watchdog [48179141330](https://github.com/kys928/Hephaestus/actions/runs/48179141330), activation `03d08885afd2b95eb61d82cd72ffe2128927193d`. Exact one-use intent `sha256:8cdc0f827f85f54102d76325068a9064cb2fc9e8c49c3f7533aafc8dc9fb6d83`, pod `d7bltlnxvddk17`, EU-CZ-1.
+
+- 49 host regression tests passed; live RunPod REST v2 schema accepted. GPU allocation, authenticated gateway HTTP 200 after 44.870102 seconds, baked setup 5.796228 seconds, total startup 190.074897 seconds (300-second cap). Controller terminal duration 204.933363 seconds.
+- Exact Blackwell Server Edition, 96 GB nominal VRAM, compute capability 12.0, Torch 2.8.0+cu128, CUDA 12.8; actual BF16 arithmetic passed.
+- Global mount, immutable manifest, historical acquisition receipt, 12 files / 7732479670 bytes hash-verified during private local staging, tensor index verified. Certified Diagnosis `mistralai/Ministral-3-3B-Reasoning-2512`, revision `4a36357c811bf511a7b625d132e12f22408aac91`, adapter SHA-256 `534d1929d76fc64d07d8d36e85115d5660c113e63b022206bd500d288bdff32c`; full-weight merged actor successfully loaded and frozen on CUDA. 3849090048 total parameters, 15411076096 peak allocated CUDA bytes.
+- Actual host memory 187999997952 bytes and scratch free 536854327296 bytes both pass full-training admission thresholds; scratch required 493174400444 bytes. Actual all-five capacity/throughput and checkpoint export are not measured by this test.
+- Controller and watchdog both report exact pod termination. No optimizer updates, no persistent model writes, no protected evaluation or promotion. At USD 2.77/h, controller duration implies roughly USD 0.158, not an invoice.
+- `frozen-result.json` contains the exact parsed controller and watchdog terminal documents emitted in the successful jobs; not a new scientific training receipt. CPU and failed GPU diagnostic evidence remain intact. Paid startup trigger retired after success.
+- Next: separately admitted funded full-population exploratory campaign, subject to fresh source, stock, compute funding and persistent-storage scope. Do not spend remaining credit on redundant startup qualification.

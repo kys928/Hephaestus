@@ -118,6 +118,10 @@ class RoleMasteryContract:
             raise ValueError("certified base model identity/revision drift from frozen contract")
 
     def prompt(self, task: RoleTask) -> str:
+        from hephaestus.schemas.anvil_scientific import SCIENTIFIC_STAGES
+        if task.stage_name in SCIENTIFIC_STAGES:
+            from hephaestus.llm.anvil_scientific_protocol import render
+            return render(self, task)
         cfg = self.profile(task.role)
         if not task.situation.strip() or len(task.situation) > 12_000:
             raise ValueError("role situation must be nonempty and bounded")
@@ -155,12 +159,12 @@ class RoleMasteryContract:
             "Do not reveal hidden reasoning."
         )
 
-    def parse(self, role: str, raw: str, allowed_refs: set[str]) -> RoleAnswer:
+    def parse(self, role: str, raw: str, allowed_refs: set[str], *, project_reasoning=True) -> RoleAnswer:
         cfg = self.profile(role)
         # The two Mistral3 reasoning models have documented end-of-thinking
         # projections in their original frozen training configuration.
         projected = raw.strip()
-        for stop in cfg.get("reasoning_projection", []):
+        for stop in (cfg.get("reasoning_projection", []) if project_reasoning else []):
             if stop in projected:
                 projected = projected.rsplit(stop, 1)[-1].strip()
         try:
