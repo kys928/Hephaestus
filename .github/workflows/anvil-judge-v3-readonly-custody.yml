@@ -43,7 +43,7 @@ jobs:
               image=n["verify_public_image"](n["IMAGE"])
               assert image["amd64_manifest_digest"]==n["CHILD"]
               price=n["ReadOnlyRunPodPricing"](bearer_token=os.environ["RUNPOD_API_KEY"])
-              assert price._request("https://api.runpod.io/v3/global-volumes/"+n["GLOBAL"],"GET",None).get("id")==n["GLOBAL"]
+              assert price._request("https://api.runpod.io/v2/global-volumes/"+n["GLOBAL"],"GET",None).get("id")==n["GLOBAL"]
               print("JUDGE_V3_CUSTODY="+json.dumps(dict(previous_runs_reconciled=True,previous_oom_pod_absent=True,previous_v2_pod_absent=True,previous_v2_numeric_receipt_verified=True,scope_unconsumed=True,global_volume_verified=True,registry_verified=True,allocation=False)),flush=True)
               account=price.account()
               rate=n["MAX_RATE"]
@@ -53,7 +53,7 @@ jobs:
               if not funded:raise PermissionError("funding gate failed")
               candidates=[]
               for region in n["REGIONS"]:
-                  row=price._request("https://api.runpod.io/v3/catalog/datacenters/"+region+"?include=GPU_AVAILABILITY","GET",None)
+                  row=price._request("https://api.runpod.io/v2/catalog/datacenters/"+region+"?include=GPU_AVAILABILITY","GET",None)
                   assert row["id"]==region
                   hits=[r for r in row.get("gpuAvailability",[]) if r.get("id")==n["GPU_SKU"]]
                   state=hits[0].get("availability","UNKNOWN") if len(hits)==1 else "UNKNOWN"
