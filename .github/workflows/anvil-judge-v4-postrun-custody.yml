@@ -1,0 +1,61 @@
+name: Judge V4 post-run independent read-only custody
+on:
+  push:
+    branches: [audit/anvil-judge-v4-postrun-20261210]
+    paths: [.github/workflows/anvil-judge-v4-postrun-custody.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -q -e '.[s3,independent-certification]' jsonschema numpy==2.1.2
+      - name: Verify consumed intent, terminal records and current provider absence without mutations
+        env:
+          PYTHONPATH: src:scripts
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: |
+          python - <<'PY'
+          import json,os,runpy,time
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          n=runpy.run_path("docs/operations/anvil-ctde-judge-fp32.py")
+          assert not n["APPROVAL"].exists() and not (Path(".github/workflows")/n["WORKFLOW"]).exists()
+          n["require_image_source"]()
+          f=json.loads(Path("docs/evidence/anvil-ctde-judge-v4-joint-20261210/frozen-result.json").read_bytes());t=f["controller"];w=f["watchdog"];marker="e3cf137ada3bb4eae672659a6c8eaae08713c68c";plan=n["PLAN"]
+          jobs=n["audit"].read_json(n["audit"].GITHUB+"/actions/runs/48664255586/jobs",os.environ["GITHUB_TOKEN"])["jobs"]
+          assert {(j["id"],j["name"],j["conclusion"]) for j in jobs}=={(149573029602,"controller","failure"),(149573029095,"watchdog","failure")}
+          assert t["activation"]==w["activation"]==marker and t["plan_ref"]==w["plan_ref"]==plan
+          assert t["scope"]==n["SCOPE"] and t["known"]==w["known"]==[] and t["create_state"]=="attempted"
+          assert t["failure"]==dict(stage="create",type="AmbiguousRunPodOperation",http_status=400)
+          assert t["result"] is None and t["baked_setup_verified"] is False
+          assert w["cleanup"] is False and w["closed"] is False and w["observed_live"] is False
+          box=n["mailbox"](marker);intent=box.allocation_intent(plan)
+          assert intent["activation"]==marker and intent["plan_ref"]==plan and intent["placement"]==t["scope"]
+          assert box.read_message("terminal-request")==t and box.read_message("terminal-review")==w
+          request=box.read_message("watchdog-create-request");grant=box.read_message("watchdog-create-grant")
+          assert request["activation"]==grant["activation"]==marker and request["plan_ref"]==grant["plan_ref"]==plan
+          assert grant["request_ref"]==n["digest"](request)
+          assert all(request[k]==intent[k] for k in ("region","rate","deadline"))
+          with TemporaryDirectory() as tmp:
+              p=n["provider_for"](intent["region"],Path(tmp))
+              n["predecessor"](p)
+              identity=n["Identity"](marker)
+              assert not identity.discover(p)
+              time.sleep(3)
+              assert not identity.discover(p)
+              n["no_previous_pod"](p)
+          account=n["ReadOnlyRunPodPricing"](bearer_token=os.environ["RUNPOD_API_KEY"]).account()
+          print("JUDGE_V4_POSTRUN="+json.dumps(dict(terminal_records_verified=True,scope_consumed=True,grant_verified=True,current_exact_pod_absent=True,competing_pods_absent=True,independent_watchdog_success=False,controller_cleanup=t["cleanup"],scientific_execution=False,production_qualified=False,balance_usd=str(account.credit_balance_usd),existing_hourly_usd=str(account.already_spending_usd_per_hour),allocation=False)),flush=True)
+          PY
