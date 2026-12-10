@@ -1,0 +1,21 @@
+name: Judge FP32 controller draft qualification (no allocation)
+on:
+  push:
+    branches: [repair/anvil-judge-fp32-admission-20261210]
+    paths: [.github/workflows/anvil-judge-fp32-controller-draft.yml, docs/operations/anvil-ctde-judge-fp32.py, tests/test_anvil_judge_fp32_admission.py]
+permissions:
+  contents: read
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install -q -e '.[test,s3,independent-certification]' jsonschema
+      - run: |
+          PYTHONPATH=src:scripts python -m pytest -q tests/test_anvil_judge_fp32_admission.py tests/test_anvil_watchdog_fence.py tests/test_anvil_judge_fp32_receipts.py
+          echo 'GPU_PODS_CREATED=0'
