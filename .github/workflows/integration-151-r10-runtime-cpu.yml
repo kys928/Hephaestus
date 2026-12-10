@@ -1,7 +1,7 @@
 name: R10 history-preserving integrated research CPU verification
 on:
   push:
-    branches: [repair/anvil-judge-fp32-v5-admission-20261211]
+    branches: [research/anvil-judge-length-coverage-20261211]
   pull_request:
     branches: [main]
     paths:
@@ -85,38 +85,40 @@ jobs:
           echo 'Genuine r10 45/5/96 evidence remains at independent source; no fresh science asserted.'
           echo 'GPU_PODS_CREATED=0'
 
-  anvil-judge-fp32-v5-admission:
-    if: github.ref == 'refs/heads/repair/anvil-judge-fp32-v5-admission-20261211'
+  anvil-judge-length-coverage-design:
+    if: github.ref == 'refs/heads/research/anvil-judge-length-coverage-20261211'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: python -m pip install -q -e '.[test,s3,independent-certification]' jsonschema numpy==2.1.2
-      - name: Verify exact V5 controller scope and unchanged worker
+      - run: python -m pip install -q -e '.[test,independent-certification]' numpy==2.1.2
+      - name: Materialize training-only prospective roster, without generation
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: src:scripts
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
         run: |
-          python -m pytest -q tests/test_active_workflow_allowlist.py tests/test_anvil_judge_fp32_v5_admission.py tests/test_anvil_watchdog_fence.py tests/test_anvil_judge_fp32_receipts.py tests/test_runpod_rejection_diagnostics.py
+          python -m pytest -q tests/test_anvil_judge_length_coverage.py
           python - <<'PY'
-          import runpy,json
-          from datetime import datetime,timezone,timedelta
-          n=runpy.run_path("docs/operations/anvil-ctde-judge-fp32-v5.py")
-          assert not n["APPROVAL"].exists()
-          n["require_image_source"]()
-          now=datetime.now(timezone.utc)
-          for r in n["REGIONS"]:
-              i=n["Identity"]("a"*40)
-              body=n["request_body"](i.marker,"b"*64,{},now+timedelta(seconds=720),r,now+timedelta(seconds=300))
-              body["name"]=i.name
-              body["env"].update(HEPHAESTUS_OPERATION_ID=i.operation_id,HEPHAESTUS_REQUEST_SHA256="a"*64)
-              body["env"]={k:"fixture" for k in body["env"]}
-              n["verify_schema"](body)
-          print("JUDGE_V5_ADMISSION_SCOPE="+json.dumps(n["SCOPE"],sort_keys=True))
+          import json,os
+          from pathlib import Path
+          from hephaestus.research.anvil_judge_length_coverage import opportunities,manifest
+          from hephaestus.schemas.anvil_ctde import digest
+          m=manifest(opportunities())
+          p=Path(os.environ["RUNNER_TEMP"])/"judge-length-roster.json"
+          p.write_text(json.dumps(m,sort_keys=True,indent=2)+"\n")
+          print("JUDGE_LENGTH_ROSTER_REF="+digest(m))
+          print("JUDGE_LENGTH_ROSTER="+json.dumps(m,sort_keys=True))
+          print("MODEL_GENERATION_ATTEMPTS=0")
           print("GPU_PODS_CREATED=0")
           PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-judge-length-roster
+          path: ${{ runner.temp }}/judge-length-roster.json
+          if-no-files-found: error
+          retention-days: 30
