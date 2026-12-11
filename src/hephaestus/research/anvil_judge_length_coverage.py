@@ -178,3 +178,13 @@ def coverage_verdict(samples, roster):
             "valid_eos":len(valid),"non_eos":len(lengths)-len(valid),
             "phase_lengths":by_phase,"coverage_passed":any(n>=64 for n in valid),
             "production_qualified":False}
+
+# Exact materialized manifest from independent CPU design qualification
+# 48677540377 / 149619480483. Do not select again based on model outputs.
+FROZEN_ROSTER_REF = "sha256:870ea34065ef0c7a4161a122c5896fad39d962f1da45352b36c9758a7e197e32"
+
+def frozen_opportunities():
+    rows = opportunities()
+    if digest(manifest(rows)) != FROZEN_ROSTER_REF:
+        raise PermissionError("materialized roster differs from qualified frozen manifest")
+    return rows
