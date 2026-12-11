@@ -98,7 +98,7 @@ jobs:
       - run: |
           python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -q -e '.[test,peft-training,s3,independent-certification]' transformers==5.6.2
-      - name: Watchdog race and candidate joint-gradient tests
+      - name: Watchdog, frozen input and candidate joint-gradient tests
         env:
           OMP_NUM_THREADS: '1'
           MKL_NUM_THREADS: '1'

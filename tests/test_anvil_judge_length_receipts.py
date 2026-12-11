@@ -54,3 +54,20 @@ def test_joint_requires_24_and_exact_tolerance():
     with pytest.raises(ValueError):validate_data("joint_backward",data)
     data["likelihoods"].append(dict(tokens=42,absolute_delta=.2,tolerance=.1,within_tolerance=True,backward_executed=True))
     with pytest.raises(ValueError):validate_data("joint_backward",data)
+
+def test_exact_frozen_inputs_are_host_independent(monkeypatch):
+    from hephaestus.research import anvil_judge_length_coverage as c
+    def forbidden(*args,**kwargs):raise AssertionError("runtime must not regenerate floating-point sandbox state")
+    monkeypatch.setattr(c,"opportunities",forbidden)
+    monkeypatch.setattr(c,"prepare",forbidden)
+    assert digest(manifest(c.frozen_opportunities()))==FROZEN_ROSTER_REF
+
+def test_frozen_inputs_reject_tampering_and_preserve_integer_seeds():
+    from hephaestus.research.anvil_judge_length_coverage import load_frozen_inputs,FROZEN_INPUTS_REF
+    from hephaestus.research.anvil_judge_length_frozen_inputs import FROZEN_INPUTS_JSON
+    doc=json.loads(FROZEN_INPUTS_JSON)
+    assert digest(doc)==FROZEN_INPUTS_REF
+    assert all(type(r["seed"]) is int for r in doc["rows"])
+    assert [r.seed for r in load_frozen_inputs(FROZEN_INPUTS_JSON)]==[r["seed"] for r in doc["rows"]]
+    doc["rows"][0]["observation"]["objective"]+=" changed"
+    with pytest.raises(PermissionError,match="digest differs"):load_frozen_inputs(json.dumps(doc))

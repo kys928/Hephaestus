@@ -183,8 +183,47 @@ def coverage_verdict(samples, roster):
 # 48677540377 / 149619480483. Do not select again based on model outputs.
 FROZEN_ROSTER_REF = "sha256:870ea34065ef0c7a4161a122c5896fad39d962f1da45352b36c9758a7e197e32"
 
-def frozen_opportunities():
-    rows = opportunities()
-    if digest(manifest(rows)) != FROZEN_ROSTER_REF:
+FROZEN_INPUTS_REF = "sha256:d4b3d6e9f9044f15ad53e4627cc79eee294cbd47cd05ee5999f27a09930253ce"
+
+def load_frozen_inputs(raw):
+    """Admit exact materialized inputs, independent of BLAS or host CPU.
+
+    The original prefix-state and observation hashes were obtained by executing
+    the real legal sandbox. Runtime replays the *same* observations, not a
+    numerically close re-creation. Selection, seed rule, and full manifest
+    remain independently checked. No relaxation of the original digest.
+    """
+    import json
+    from hephaestus.schemas.anvil_ctde import digest
+    doc=json.loads(raw)
+    if not isinstance(doc,dict) or digest(doc)!=FROZEN_INPUTS_REF:
+        raise PermissionError("frozen input digest differs")
+    if set(doc)!={"schema","roster_ref","rows"} or doc["schema"]!="anvil.judge-length-frozen-inputs.v1" or doc["roster_ref"]!=FROZEN_ROSTER_REF or not isinstance(doc["rows"],list) or len(doc["rows"])!=24:
+        raise PermissionError("frozen input schema differs")
+    specs=select_specs()
+    rows=[]
+    for row,(spec,phase) in zip(doc["rows"],((s,p) for s in specs for p in DESIGN["phases"]),strict=True):
+        if set(row)!={"scenario_ref","phase","seed","prefix_ref","observation","receipt"}:
+            raise PermissionError("frozen opportunity schema differs")
+        obs=row["observation"];receipt=row["receipt"]
+        expected_seed=slot_seed(int(sha256(f'{DESIGN["design_id"]}:{spec.identity}:{phase}'.encode()).hexdigest()[:15],16),"judge",int(phase=="review"))
+        if row["scenario_ref"]!=spec.identity or row["phase"]!=phase or type(row["seed"]) is not int or row["seed"]!=expected_seed or row["seed"] in V5_SEEDS:
+            raise PermissionError("frozen opportunity identity differs")
+        if not isinstance(obs,dict) or obs.get("role")!="judge" or obs.get("phase")!=phase or obs.get("turn")!=(5 if phase=="review" else 0):
+            raise PermissionError("frozen actor view differs")
+        if receipt["schema"]!="anvil.judge-length-opportunity.v1" or receipt["design_ref"]!=DESIGN_REF or receipt["scenario_ref"]!=spec.identity or receipt["phase"]!=phase or receipt["seed"]!=expected_seed or receipt["prefix_state_ref"]!=row["prefix_ref"] or receipt["observation_ref"]!=digest(obs):
+            raise PermissionError("frozen prefix or observation differs")
+        if receipt["scripted_model_tokens"]!=0 or receipt["scripted_actor_credit"] is not False or receipt["sandbox_experiments"]!=int(phase=="review"):
+            raise PermissionError("frozen setup authority differs")
+        if not isinstance(receipt["scripted_actions"],list) or len(receipt["scripted_actions"])!=(5 if phase=="review" else 0) or receipt["reserved_budget_units"]!=len(receipt["scripted_actions"]):
+            raise PermissionError("frozen scripted prefix differs")
+        rows.append(Opportunity(spec,phase,expected_seed,row["prefix_ref"],obs,receipt))
+    if digest(manifest(rows))!=FROZEN_ROSTER_REF:
         raise PermissionError("materialized roster differs from qualified frozen manifest")
-    return rows
+    return tuple(rows)
+
+def frozen_opportunities():
+    # Deliberately do not run the synthetic target lab here. Its exact original
+    # actor-visible output is a retained experimental input.
+    from hephaestus.research.anvil_judge_length_frozen_inputs import FROZEN_INPUTS_JSON
+    return load_frozen_inputs(FROZEN_INPUTS_JSON)
