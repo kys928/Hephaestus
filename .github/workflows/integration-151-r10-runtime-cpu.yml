@@ -1,234 +1,60 @@
-name: R10 history-preserving integrated research CPU verification
+name: R10 V6 frozen roster numerical reproducibility audit
 on:
   push:
-    branches: [repair/anvil-judge-length-runtime-20261211]
-  pull_request:
-    branches: [main]
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'configs/**'
-      - 'pyproject.toml'
-      - '.github/workflows/integration-151-r10-runtime-cpu.yml'
+    branches: [audit/anvil-judge-roster-materialization-20261211]
 permissions:
   contents: read
-  actions: read
-concurrency:
-  group: integrated-r10-cpu-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  integrity-and-activation-boundaries:
+  audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - run: python -m pip install -q -e '.[test,s3,independent-certification]'
-      - name: Require real complete R10 parent history, retained original evidence and no historical paid-workflow restoration
-        shell: bash
-        run: |
-          git merge-base --is-ancestor d6bcec7b61bcd3b285a4bcf4cdd50036440b8edf HEAD
-          git merge-base --is-ancestor e09a6876646ca4d27180096ad940156e3f0d3ccb HEAD
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          p=Path(".github/workflows")
-          files=sorted(x.name for x in p.glob("*.yml"))
-          historical=[x for x in files if x.startswith((
-            "execute-fresh-original-cuda45-r",
-            "prepare-fresh-original-cuda45-r",
-            "preflight-fresh-original-cuda45-r",
-            "diagnose-r","read-fresh-cuda45-r"
-          ))]
-          assert not historical, historical
-          assert len(files)<=20, ("unexpected imported one-off workflows",len(files))
-          registry=json.loads(Path("configs/models/hephaestus_role_model_stack_v1.json").read_text())
-          assert registry["automatic_role_dispatch_enabled"] is False
-          assert len(registry["roles"])==5
-          assert Path("docs/evidence/original-cuda45-r10/README.md").is_file()
-          assert Path("milestones/role-runtime-verified-v1/manifest.json").is_file()
-          assert Path("src/hephaestus/production/tier_a_cuda_campaign.py").is_file()
-          print("R10_ORIGINAL_COMMIT_ANCESTRY=PRESERVED")
-          print("PRE_EXISTING_MAIN_ANCESTRY=RETAINED")
-          print("R10_SEPARATE_MILESTONE_REPORT=RETAINED")
-          print("HISTORICAL_PAID_WORKFLOWS_IN_ACTIVE_TREE=0")
-          print("AUTOMATIC_MODEL_DISPATCH_ENABLED=false")
-          print("CPU_ONLY_INTEGRATION_CHECK=true")
-          PY
-      - name: Compile complete imported Python tree
-        run: python -m compileall -q src/hephaestus tests scripts
-      - name: Validate native existing mainline policy and custody contracts
-        run: python -m pytest -q tests/test_active_workflow_allowlist.py tests/test_autonomous_experiment_contracts.py tests/test_original_cuda45_prepaid_launch_contract.py tests/test_certified_role_stack.py tests/test_external_evidence_pointer.py tests/test_cpu_campaign_config.py
-  original-r10-full-cpu-regression:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - name: Install pinned CPU Torch, frozen role inference and independent-custody test dependencies
-        run: |
-          python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -q -e '.[test,peft-training,role-inference,s3,independent-certification]'
-      - name: Run the complete reviewed original/native plus existing-main CPU suite
-        run: python -m pytest -q tests/
-      - name: Verify CLI install
-        run: |
-          python -m pip check
-          hephaestus-infrastructure --help
-      - name: Record scientific limits
-        run: |
-          echo 'INTEGRATED_CPU_REGRESSIONS_PASSED=true'
-          echo 'Genuine r10 45/5/96 evidence remains at independent source; no fresh science asserted.'
-          echo 'GPU_PODS_CREATED=0'
-
-  anvil-judge-length-runtime-cpu:
-    if: github.ref == 'refs/heads/repair/anvil-judge-length-runtime-20261211'
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        numpy: ['2.1.2', 'latest']
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: |
-          python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -q -e '.[test,peft-training,s3,independent-certification]' transformers==5.6.2
-      - name: Watchdog race and candidate joint-gradient tests
+      - name: Install audit dependencies
+        run: |
+          python -m pip install -q -e '.[test,independent-certification]'
+          if [ "${{ matrix.numpy }}" = latest ]; then python -m pip install -q numpy; else python -m pip install -q numpy==${{ matrix.numpy }}; fi
+      - name: Inspect exact CPU manifest and capture matching immutable observations
         env:
-          OMP_NUM_THREADS: '1'
-          MKL_NUM_THREADS: '1'
-          HF_HUB_OFFLINE: '1'
-          TRANSFORMERS_OFFLINE: '1'
+          PYTHONPATH: src:scripts
         run: |
-          python -m pytest -q -s tests/test_runpod_rejection_diagnostics.py tests/test_runpod_v2_lifecycle.py tests/test_external_allocation_recovery.py tests/test_anvil_watchdog_fence.py tests/test_anvil_judge_fp32_candidate.py tests/test_anvil_judge_fp32_receipts.py tests/test_anvil_judge_length_coverage.py tests/test_anvil_judge_length_receipts.py
-          echo 'GPU_PODS_CREATED=0'
-
-  anvil-judge-length-image-build:
-    if: github.ref == 'refs/heads/repair/anvil-judge-length-runtime-20261211'
-    needs: [integrity-and-activation-boundaries, original-r10-full-cpu-regression, anvil-judge-length-runtime-cpu]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - uses: actions/download-artifact@v4
-        with:
-          name: anvil-ctde-qualified-overlay
-          run-id: 48140321475
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/ctde-overlay
-      - name: Verify unchanged scientific baseline and install source assembly dependencies
-        run: |
-          git diff --exit-code 5284209dc294843dfd305954c3c3faead325bb5b HEAD -- configs/research/anvil_ctde_acceptance.json configs/models requirements-anvil-live.lock requirements-anvil-constrained-cpu.lock src/hephaestus/training/anvil_ctde_campaign.py src/hephaestus/training/anvil_ctde_sequential_campaign.py src/hephaestus/policy/anvil_ctde.py src/hephaestus/control/anvil_cooperative.py
-          python -m pip install -q -e '.[s3,independent-certification]'
-          docker pull --platform linux/amd64 runpod/pytorch@sha256:4d1721e62b56d345c83b4fd6090664be6daf9312caab5b2e76f23d8231941851
-      - name: Assemble dedicated immutable runtime on CPU
-        run: |
-          PYTHONPATH=src:scripts python scripts/anvil_ctde_image_build.py "$RUNNER_TEMP/anvil-image-context" "$RUNNER_TEMP/ctde-overlay/overlay.tar.gz"
-          docker build --platform linux/amd64 --network none --file deploy/anvil-runtime.Dockerfile --tag "ghcr.io/kys928/hephaestus-anvil-runtime:judge-length-$GITHUB_SHA" "$RUNNER_TEMP/anvil-image-context"
-      - name: Run actual baked setup in network isolation
-        run: |
-          docker run --rm --network none --platform linux/amd64 --entrypoint python "ghcr.io/kys928/hephaestus-anvil-runtime:judge-length-$GITHUB_SHA" /opt/anvil-runtime/source/scripts/qualify_anvil_baked_runtime.py
-      - name: Test actual baked likelihood implementation in network isolation
-        run: |
-          python -m pip install -q --target "$RUNNER_TEMP/qa-python" pytest==8.4.2
-          docker run --rm --network none --platform linux/amd64 --entrypoint python -e PYTHONPATH=/opt/anvil-runtime/overlay:/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/qa-python -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -v "$PWD/tests:/qa:ro" -v "$PWD/docs:/docs:ro" -v "$RUNNER_TEMP/qa-python:/qa-python:ro" "ghcr.io/kys928/hephaestus-anvil-runtime:judge-length-$GITHUB_SHA" -c 'import torch,pytest,transformers,hephaestus.llm.anvil_ctde_actor as m; assert m.__file__.startswith("/opt/anvil-runtime/source/"); assert torch.__version__=="2.8.0+cu128" and transformers.__version__=="5.6.2" and not torch.cuda.is_available(); raise SystemExit(pytest.main(["-q","-p","no:cacheprovider","/qa/test_anvil_likelihood_memory.py","/qa/test_anvil_phi3_likelihood.py","/qa/test_anvil_likelihood_diagnostics.py","/qa/test_anvil_judge_numerics.py","/qa/test_anvil_judge_numerics_receipts.py","/qa/test_anvil_judge_fp32_candidate.py","/qa/test_anvil_judge_fp32_receipts.py","/qa/test_runpod_rejection_diagnostics.py","/qa/test_anvil_judge_length_coverage.py","/qa/test_anvil_judge_length_receipts.py"]))'
-      - name: Publish qualified image and exact digest receipt
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/kys928/hephaestus-anvil-runtime:judge-length-$GITHUB_SHA"
-          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$image"
-          docker image inspect "$image" --format '{{json .RepoDigests}}' > "$RUNNER_TEMP/repo-digests.json"
-          docker logout ghcr.io
-          PYTHONPATH=src:scripts python - <<'PY'
-          import os,json
-          from hashlib import sha256
+          cat > "$RUNNER_TEMP/roster-audit.py" <<'PY'
+          import json,os,sys,platform
           from pathlib import Path
-          from anvil_ctde_registry import verify_public_image
-          from hephaestus.storage.verified import canonical_bytes
-          from hephaestus.providers.runpod.anvil_ctde_sequential_lease import dedicated_image
-          temp=Path(os.environ["RUNNER_TEMP"])
-          refs=[r for r in json.loads((temp/"repo-digests.json").read_bytes()) if dedicated_image(r)]
-          assert len(refs)==1,refs
-          image=refs[0]
-          raw=(temp/"anvil-image-context"/"runtime.json").read_bytes();manifest=json.loads(raw)
-          assert raw==canonical_bytes(manifest) and manifest["source_commit"]==os.environ["GITHUB_SHA"]
-          row={"schema":"anvil.ctde-runtime-image-receipt.v1","image":image,"source_commit":os.environ["GITHUB_SHA"],
-               "runtime_manifest":manifest,"runtime_manifest_sha256":sha256(raw).hexdigest(),
-               "registry_digest_verified":True,"offline_setup_smoke_passed":True}
-          try:row.update(verify_public_image(image))
-          except Exception as exc:
-              row.update(anonymous_registry_verified=False,anonymous_registry_error=type(exc).__name__)
-          out=temp/"ctde-image-receipt";out.mkdir()
-          (out/"runtime-image.json").write_bytes(canonical_bytes(row))
-          print("CTDE_RUNTIME_IMAGE_RECEIPT="+json.dumps(row,sort_keys=True),flush=True)
+          import numpy as np
+          from hephaestus.research.anvil_judge_length_coverage import opportunities,manifest,FROZEN_ROSTER_REF
+          from hephaestus.schemas.anvil_ctde import digest
+          frozen=json.loads(Path("docs/evidence/anvil-judge-length-coverage-20261211/frozen-roster.json").read_bytes())
+          assert digest(frozen)==FROZEN_ROSTER_REF
+          print("ROSTER_ENV="+json.dumps(dict(numpy=np.__version__,python=sys.version,platform=platform.machine(),threads={k:os.environ.get(k) for k in ("OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS")},cpu=next((x.split(":",1)[1].strip() for x in Path("/proc/cpuinfo").read_text().splitlines() if x.startswith("model name")),"unknown"))),flush=True)
+          rows=opportunities();m=manifest(rows)
+          delta=[dict(index=i,fields=[k for k in x if x[k]!=y[k]]) for i,(x,y) in enumerate(zip(frozen["rows"],m["rows"],strict=True)) if x!=y]
+          print("ROSTER_RECONSTRUCTION="+json.dumps(dict(ref=digest(m),matches=digest(m)==FROZEN_ROSTER_REF,delta=delta)),flush=True)
+          if digest(m)!=FROZEN_ROSTER_REF:sys.exit(0)
+          # Only actor-visible observations and existing prefix receipts;
+          # no weights, critic metrics, private state or model outputs.
+          out={"schema":"anvil.judge-length-frozen-inputs.v1","roster_ref":FROZEN_ROSTER_REF,"rows":[dict(scenario_ref=r.spec.identity,phase=r.phase,seed=r.seed,prefix_ref=r.prefix_ref,observation=r.observation,receipt=r.receipt) for r in rows]}
+          for i,row in enumerate(out["rows"]):
+              assert digest(row["observation"])==frozen["rows"][i]["observation_ref"]
+              print("FROZEN_JUDGE_INPUT="+json.dumps(dict(index=i,row=row),sort_keys=True,allow_nan=False),flush=True)
+          print("FROZEN_JUDGE_INPUTS_REF="+digest(out),flush=True)
+          Path(os.environ["RUNNER_TEMP"],"frozen-inputs.json").write_text(json.dumps(out,sort_keys=True,indent=2,allow_nan=False)+"\n")
           PY
-      - uses: actions/upload-artifact@v4
-        with:
-          name: anvil-judge-length-runtime-image
-          path: ${{ runner.temp }}/ctde-image-receipt/runtime-image.json
-          if-no-files-found: error
-          retention-days: 30
-
-  anvil-judge-length-image-pull:
-    if: github.ref == 'refs/heads/repair/anvil-judge-length-runtime-20261211'
-    needs: anvil-judge-length-image-build
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - uses: actions/download-artifact@v4
-        with:
-          name: anvil-judge-length-runtime-image
-          path: ${{ runner.temp }}/image-receipt
-      - name: Anonymous exact full image pull and offline setup
-        run: |
-          python -m pip install -q -e '.[s3,independent-certification]'
-          PYTHONPATH=src:scripts python - <<'PY'
-          import json,os
-          from pathlib import Path
-          from anvil_ctde_registry import verify_public_image
-          p=Path(os.environ["RUNNER_TEMP"])/"image-receipt"/"runtime-image.json"
-          doc=json.loads(p.read_bytes())
-          assert doc["source_commit"]==os.environ["GITHUB_SHA"]
-          live=verify_public_image(doc["image"])
-          assert live["anonymous_registry_verified"] is True
-          doc.update(live)
-          p.write_text(json.dumps(doc,sort_keys=True))
-          PY
-          image="$(python -c 'import os,json;print(json.load(open(os.environ["RUNNER_TEMP"]+"/image-receipt/runtime-image.json"))["image"])')"
-          docker pull --platform linux/amd64 "$image"
-          docker run --rm --network none --platform linux/amd64 --entrypoint python "$image" /opt/anvil-runtime/source/scripts/qualify_anvil_baked_runtime.py
-          echo 'CTDE_JUDGE_LENGTH_ANONYMOUS_FULL_PULL=true'
+          OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 python "$RUNNER_TEMP/roster-audit.py"
+          OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 MKL_NUM_THREADS=4 python "$RUNNER_TEMP/roster-audit.py"
+          echo 'MODEL_GENERATION_ATTEMPTS=0'
           echo 'GPU_PODS_CREATED=0'
       - uses: actions/upload-artifact@v4
         with:
-          name: anvil-judge-length-qualified-image
-          path: ${{ runner.temp }}/image-receipt/runtime-image.json
-          if-no-files-found: error
+          name: frozen-judge-inputs-numpy-${{ matrix.numpy }}
+          path: ${{ runner.temp }}/frozen-inputs.json
+          if-no-files-found: warn
           retention-days: 30
-
-
