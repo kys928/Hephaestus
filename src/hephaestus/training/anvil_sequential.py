@@ -20,6 +20,7 @@ from hephaestus.training.anvil_ctde_checkpoint import save_role_checkpoint,verif
 TRAINING_RUNTIME_REF=digest(TRAINING_RUNTIME)
 
 def cpu_optimizer_bytes(optimizer):
+    if callable(getattr(optimizer,"moment_bytes",None)):return optimizer.moment_bytes()
     import torch
     values=[v for state in optimizer.cpu.state.values() for v in state.values() if isinstance(v,torch.Tensor)]
     if any(v.device.type!="cpu" for v in values):raise RuntimeError("optimizer moments escaped CPU")
@@ -104,9 +105,14 @@ def tensor_fingerprint(value):
     h=sha256()
     def visit(x):
         if isinstance(x,torch.Tensor):
-            t=x.detach().contiguous().reshape(-1).cpu()
+            flat=x.detach().contiguous().reshape(-1)
             h.update(str((tuple(x.shape),str(x.dtype))).encode())
-            h.update(memoryview(t.view(torch.uint8).numpy()))
+            # Hash in bounded contiguous slices; do not stage a whole giant
+            # embedding or output projection on host just to fingerprint it.
+            cap=max(1,(16*1024**2)//x.element_size())
+            for start in range(0,flat.numel(),cap):
+                t=flat[start:start+cap].cpu()
+                h.update(memoryview(t.view(torch.uint8).numpy()))
         elif isinstance(x,dict):
             h.update(b"{")
             for key in sorted(x,key=lambda k:(type(k).__name__,repr(k))):
@@ -129,7 +135,7 @@ class LazyPolicy:
         return self.runtime.sample(self.identity,observation,seed,max_tokens)
 
 class SequentialRuntime:
-    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True,verify_reload=False,report=None,checkpoint_verifier=verify_checkpoint,training_runtime_ref=None):
+    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True,verify_reload=False,report=None,checkpoint_verifier=verify_checkpoint,training_runtime_ref=None,optimizer_factory=None,optimizer_profile_ref=None):
         self.root=Path(root).resolve()
         self.root.mkdir(parents=True,exist_ok=True)
         self.load_actor=load_actor
@@ -143,6 +149,11 @@ class SequentialRuntime:
                          "adamw":self.adamw,"activation_checkpointing":self.activation_checkpointing,
                          "verify_reload":self.verify_reload}
         if training_runtime_ref:binding["training_runtime_ref"]=training_runtime_ref
+        if (optimizer_factory is None)!=(optimizer_profile_ref is None):
+            raise PermissionError("optimizer factory/profile must be bound together")
+        self.optimizer_factory=optimizer_factory or CPUAdamW
+        self.optimizer_profile_ref=optimizer_profile_ref
+        if optimizer_profile_ref:binding["optimizer_profile_ref"]=optimizer_profile_ref
         self.ref=digest(binding)
         self._active=None;self.report=report or (lambda role,phase:None);self.checkpoint_verifier=checkpoint_verifier
 
@@ -199,11 +210,14 @@ class SequentialRuntime:
             teacher_cache_bytes=actor.cache_reference_rows(rows) if hasattr(actor,"cache_reference_rows") else 0
             gc.collect()
             if torch.cuda.is_available():torch.cuda.empty_cache()
-            optimizer=CPUAdamW(actor.model,**self.adamw)
+            optimizer=self.optimizer_factory(actor.model,**self.adamw)
+            bounded=callable(getattr(optimizer,"checkpoint_fingerprint",None))
             if restore_optimizer:
-                state=torch.load(self.path(identity)/"optimizer.pt",map_location="cpu",weights_only=True)
-                optimizer.load_state_dict(state)
-                state=None
+                if bounded:optimizer.load_checkpoint(self.path(identity))
+                else:
+                    state=torch.load(self.path(identity)/"optimizer.pt",map_location="cpu",weights_only=True)
+                    optimizer.load_state_dict(state)
+                    state=None
             self.report(identity.role,"optimizer")
             # Teacher cache uses the original BF16 semantics above. Keep the
             # Judge profile active across replay AND checkpoint recomputation
@@ -220,25 +234,38 @@ class SequentialRuntime:
                            activation_checkpoint_layers=layers,
                            optimizer_device="cpu",teacher_cache_bytes=teacher_cache_bytes,
                            peak_cuda_allocated_bytes=(torch.cuda.max_memory_allocated() if torch.cuda.is_available() else 0))
-            expected=(tensor_fingerprint(actor.model.state_dict()),tensor_fingerprint(optimizer.state_dict())) if self.verify_reload else None
+            if bounded:
+                receipt.update(optimizer_profile_ref=self.optimizer_profile_ref,
+                    optimizer_storage="sharded_local_fp32",optimizer_workers=optimizer.workers_used,
+                    optimizer_cpu_tensor_bytes=optimizer.moment_bytes(),
+                    optimizer_resident_full_moments=False)
+            expected=(tensor_fingerprint(actor.model.state_dict()),
+                optimizer.checkpoint_fingerprint() if bounded else tensor_fingerprint(optimizer.state_dict())) if self.verify_reload else None
             self.report(identity.role,"checkpoint_save")
             checkpoint=save_role_checkpoint(self.root,actor,optimizer,receipt,reuse_identical=True)
             if checkpoint["policy_ref"]==identity.checkpoint_ref:
                 raise RuntimeError("update did not publish a new checkpoint")
             if expected is not None:
+                optimizer_class=type(optimizer)
+                if bounded:optimizer.close()
                 del actor,optimizer
                 actor=None;optimizer=None
                 self.release()
                 self.report(identity.role,"checkpoint_restore")
                 updated=PolicyIdentity(identity.role,checkpoint["policy_ref"])
                 self.verify(updated)
-                actor=self._load(updated,True)
+                # Cold verification needs weights, not a second frozen teacher
+                # or a full 66 GiB resident optimizer state.
+                actor=self._load(updated,not bounded)
                 actor.reference=None
-                optimizer=CPUAdamW(actor.model,**self.adamw)
-                state=torch.load(self.path(updated)/"optimizer.pt",map_location="cpu",weights_only=True)
-                optimizer.load_state_dict(state)
-                state=None
-                observed=(tensor_fingerprint(actor.model.state_dict()),tensor_fingerprint(optimizer.state_dict()))
+                if bounded:
+                    observed=(tensor_fingerprint(actor.model.state_dict()),optimizer_class.verify_checkpoint(self.path(updated)))
+                else:
+                    optimizer=CPUAdamW(actor.model,**self.adamw)
+                    state=torch.load(self.path(updated)/"optimizer.pt",map_location="cpu",weights_only=True)
+                    optimizer.load_state_dict(state)
+                    state=None
+                    observed=(tensor_fingerprint(actor.model.state_dict()),tensor_fingerprint(optimizer.state_dict()))
                 if observed!=expected:raise RuntimeError("cold checkpoint state differs from updated tensors")
                 checkpoint["cold_reload_verified"]=True
                 checkpoint["tensor_fingerprints"]={"model":expected[0],"optimizer":expected[1]}
@@ -247,5 +274,6 @@ class SequentialRuntime:
             self.report(identity.role,"complete")
             return receipt,checkpoint
         finally:
+            if optimizer is not None and callable(getattr(optimizer,"close",None)):optimizer.close()
             del actor,optimizer,state
             self.release()

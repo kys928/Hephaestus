@@ -6,7 +6,13 @@ from hephaestus.schemas.anvil_ctde import digest,PolicyIdentity
 from hephaestus.training.anvil_sequential import SequentialRuntime
 
 class ManualSequentialRuntime(SequentialRuntime):
-    def __init__(self,*args,role_memory,recovery,retain_role,restore_role,**kwargs):
+    def __init__(self,*args,role_memory,recovery,retain_role,restore_role,bounded_optimizer=False,**kwargs):
+        if bounded_optimizer:
+            from hephaestus.training.anvil_bounded_adamw import BoundedCPUAdamW,PROFILE_REF
+            from pathlib import Path
+            scratch=Path(args[0] if args else kwargs["root"])/".optimizer-work"
+            kwargs.update(optimizer_factory=lambda model,**hyper:BoundedCPUAdamW(model,scratch=scratch,**hyper),
+                          optimizer_profile_ref=PROFILE_REF)
         super().__init__(*args,**kwargs)
         self._rollout_cache=OrderedDict()
         self.role_memory=role_memory

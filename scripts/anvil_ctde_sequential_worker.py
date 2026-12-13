@@ -77,7 +77,7 @@ def run(plan,expected_ref,root,*,manual_operator=False):
     host_bytes=int(next(x.split()[1] for x in meminfo if x.startswith("MemTotal:")))*1024
     cgroup=Path("/sys/fs/cgroup/memory.max")
     if cgroup.is_file() and cgroup.read_text().strip()!="max":host_bytes=min(host_bytes,int(cgroup.read_text().strip()))
-    if host_bytes<128*1024**3:raise RuntimeError("insufficient host RAM for offloaded optimizer")
+    if not manual_operator and host_bytes<128*1024**3:raise RuntimeError("insufficient host RAM for offloaded optimizer")
     prop=torch.cuda.get_device_properties(0)
     if (plan["sku"]!=SKU or prop.name not in (SKU,"NVIDIA RTX PRO 6000 Blackwell Server Edition")
             or prop.total_memory<90*1024**3 or (prop.major,prop.minor)!=(12,0)):
@@ -111,8 +111,13 @@ def run(plan,expected_ref,root,*,manual_operator=False):
     manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
     if digest(manifest)!=plan["model_manifest_ref"]:raise PermissionError("model manifest differs")
     from anvil_ctde_training_memory import memory_plan,admit_memory
-    memory=memory_plan(manifest)
+    memory=memory_plan(manifest,bounded_optimizer=manual_operator)
+    if manual_operator:
+        from hephaestus.training.anvil_bounded_adamw import PROFILE_REF,host_memory
+        if plan.get("optimizer_profile_ref")!=PROFILE_REF:raise PermissionError("manual optimizer profile differs")
+        host_bytes,available=host_memory()
     observed=admit_memory(memory,host_bytes,torch.cuda.mem_get_info()[0])
+    if manual_operator:observed["available_host_bytes"]=available
     print("ANVIL_TRAINING_MEMORY_PREFLIGHT="+json.dumps({"estimate":memory,"observed":observed},sort_keys=True),flush=True)
     if root.resolve()!=root or not root.is_dir() or root.stat().st_mode&0o077:
         raise PermissionError("private canonical worker root required")
@@ -174,7 +179,7 @@ def run(plan,expected_ref,root,*,manual_operator=False):
         store=ManualCheckpointStore(root,volume.mount_path/"anvil-ctde-population-exports-v1"/activation,
             retention["maximum_export_bytes"],deadline)
         runtime_type=ManualSequentialRuntime
-        runtime_options=dict(role_memory=memory["roles"],recovery=recovery,retain_role=store.retain,restore_role=store.restore)
+        runtime_options=dict(role_memory=memory["roles"],recovery=recovery,retain_role=store.retain,restore_role=store.restore,bounded_optimizer=True)
     runtime=runtime_type(root/"weights",load_actor=specialists,execution_ref=execution_ref,
                              activation_checkpointing=True,verify_reload=True,training_runtime_ref=TRAINING_RUNTIME_REF,
                              report=lambda role,phase:report_stage(role+"_"+phase),checkpoint_verifier=checkpoint_verifier,**runtime_options)

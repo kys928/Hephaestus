@@ -52,10 +52,15 @@ def test_recover_original_completed_trajectories_and_only_missing_branch(tmp_pat
     assert all(weight(b,results[0]["roles"][r]["policy_ref"]).item()!=-1. for r in ROLES)
     assert study.recovery.matching("anvil.ctde-counterfactual-branch.v1",lambda d:digest(d)==missing_ref)[1] is not None
 
-def test_persisted_role_is_restored_not_reoptimized(tmp_path,monkeypatch):
+@pytest.mark.parametrize("bounded_optimizer",[False,True])
+def test_persisted_role_is_restored_not_reoptimized(tmp_path,monkeypatch,bounded_optimizer):
     from pathlib import Path
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"))
     from anvil_ctde_manual_persistence import ManualCheckpointStore
+    if bounded_optimizer:
+        from hephaestus.training import anvil_bounded_adamw
+        monkeypatch.setattr(anvil_bounded_adamw,"host_memory",lambda:(94_000_000_000,80*1024**3))
+        monkeypatch.setattr(anvil_bounded_adamw,"available_cores",lambda:16)
     remote=tmp_path/"records";recovery=RecoveryRecords(remote,plan(),resume=False)
     export=tmp_path/"export"
     a=tmp_path/"first";a.mkdir()
@@ -66,7 +71,7 @@ def test_persisted_role_is_restored_not_reoptimized(tmp_path,monkeypatch):
         old.runtime=ManualSequentialRuntime(root/"weights",load_actor=old.runtime.load_actor,
             execution_ref=OPPORTUNITY_REF,adamw={"lr":.01},activation_checkpointing=False,
             verify_reload=True,role_memory={r:{"estimated_fp32_weights_bytes":4} for r in ROLES},
-            recovery=recovery,retain_role=store.retain,restore_role=store.restore)
+            recovery=recovery,retain_role=store.retain,restore_role=store.restore,bounded_optimizer=bounded_optimizer)
         return manual(old,recovery)
     first=build(a,recovery,lambda ref,phase:phase!="actor_update:diagnosis")
     with pytest.raises(PermissionError):first.run([spec()])
@@ -79,6 +84,14 @@ def test_persisted_role_is_restored_not_reoptimized(tmp_path,monkeypatch):
     assert not any(role=="judge" for role,_ in loaded)
     assert result["roles"]["judge"]["policy_ref"]==saved[0]["checkpoint"]["policy_ref"]
     assert result["actual_actor_optimizer_updates"]==5
+    if bounded_optimizer:
+        from hephaestus.training.anvil_bounded_adamw import BoundedCPUAdamW
+        for role in ROLES:
+            record=resumed.journal.read(result["roles"][role]["receipt_ref"])
+            path=b/"weights"/("policy-"+result["roles"][role]["policy_ref"][7:])
+            assert record["receipt"]["optimizer_storage"]=="sharded_local_fp32"
+            assert record["receipt"]["changed_parameters"]>0
+            assert BoundedCPUAdamW.verify_checkpoint(path)==record["checkpoint"]["tensor_fingerprints"]["optimizer"]
     assert len([d for d in resumed.recovery.documents.values() if d["schema"]=="anvil.manual-role-update.v1"])==5
     from anvil_ctde_sequential_export import export_population,verify_export
     receipt=export_population(root=b,journal=resumed.journal,frontier_ref=resumed.frontiers.frontiers()[-1]["frontier_ref"],

@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--region",choices=["EU-CZ-1","EUR-IS-1","EUR-IS-2"])
     args=parser.parse_args()
     manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
-    estimate=memory_plan(manifest)
+    estimate=memory_plan(manifest,bounded_optimizer=True)
     print("ANVIL_TRAINING_MEMORY_ESTIMATE="+json.dumps(estimate,sort_keys=True),flush=True)
     print("ANVIL_TRAINING_RUNTIME="+json.dumps(TRAINING_RUNTIME,sort_keys=True),flush=True)
     needed=checkpoint_budget(manifest,1)+sum(x["bytes"] for e in manifest.values() for x in e["files"].values())
@@ -51,13 +51,13 @@ def main():
     if disk_usage("/tmp").free<needed:raise RuntimeError("insufficient actual scratch")
     prop=torch.cuda.get_device_properties(0)
     if prop.name!="NVIDIA RTX PRO 6000 Blackwell Server Edition" or torch.cuda.device_count()!=1:raise PermissionError("exact GPU differs")
-    mem=int(next(x.split()[1] for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemTotal:")))*1024
-    c=Path("/sys/fs/cgroup/memory.max")
-    if c.is_file() and c.read_text().strip()!="max":mem=min(mem,int(c.read_text().strip()))
+    from hephaestus.training.anvil_bounded_adamw import host_memory,PROFILE_REF
+    mem,available=host_memory()
     admit_memory(estimate,mem,torch.cuda.mem_get_info()[0])
+    print("ANVIL_HOST_MEMORY="+json.dumps({"effective_limit_bytes":mem,"available_bytes":available}),flush=True)
     plan=json.loads("{\"schema\":\"anvil.ctde-sequential-worker.v1\",\"sku\":\"NVIDIA RTX PRO 6000 Blackwell Server Edition\",\"campaign\":{\"campaign_id\":\"ctde-manual-fp32-training-20261213-01\",\"seed\":271828,\"epochs\":1,\"episodes_per_role\":1,\"alternatives\":1,\"replay_batch\":1,\"token_budget\":8192,\"turn_budget\":32,\"experiment_budget\":4,\"archive_probability\":0.3,\"critic_mix\":0.25},\"protocol_ref\":\"sha256:0f20e053b83b032f7d4a9b52544aae8d083b58ae81165cd2e1ec67bd9b08ff94\",\"registry_ref\":\"sha256:b48e3bb7cdc7f397cbdfb99384786c0d4b9c81e5ef0d404df6575f5a34a01b7d\",\"model_manifest_ref\":\"sha256:8733d63099a9922863416cf50ad612cc3c3fcafd63404dc8c931f4cf92a63885\",\"train_scenarios_ref\":\"sha256:a1686f8f4a679dac2c659270a2f1c1d0d3501b92e1788b453516af2a51fcc718\",\"replay_refs\":{\"judge\":\"sha256:5175cf51c446e02aed6b4413d2bfadd976047be0dd9d4d9425bdc58760998a70\",\"diagnosis\":\"sha256:5bf7ffd6a3fb234066ba69921d47c8873e82131daf08776f896ed79a64eca7ef\",\"planner\":\"sha256:5ab9b177641e1921879843eed45c60d14ad5974a9339f40fc6cbaf7e19535337\",\"controller\":\"sha256:dafeef5d4a936e246746ef74dcaa252440f4c0d32d801da3e2bcfaf7860069b8\",\"evaluator\":\"sha256:2546acce2568b95aebdb1f0c648059a9aac4940dee36c1441e2fec331237c682\"},\"retention\":{\"mode\":\"retained_one_round\",\"retain_weights\":true,\"retain_optimizer\":true,\"maximum_evidence_bytes\":1500000,\"maximum_export_bytes\":360000000000,\"review_seconds\":600,\"export_reserve_seconds\":1800},\"protected_evaluation\":false,\"production_promotion\":false,\"opportunity_protocol_ref\":\"sha256:bd99b62b5b63d9d70493939206cf908623220fb5b17d6e3b55e0470adaf17eec\"}")
     plan.update(pod_id=pod,deadline=deadline.isoformat() if deadline else None,
-                training_runtime_ref=TRAINING_RUNTIME_REF,manual_operator=True,resume=args.resume)
+                training_runtime_ref=TRAINING_RUNTIME_REF,manual_operator=True,resume=args.resume,optimizer_profile_ref=PROFILE_REF)
     from hephaestus.state.anvil_manual_recovery import LEGACY_ID
     activation=(args.recovery_id or LEGACY_ID) if args.resume else uuid.uuid4().hex+uuid.uuid4().hex[:8]
     if not re.fullmatch(r"[a-f0-9]{40}",activation):parser.error("invalid recovery ID")

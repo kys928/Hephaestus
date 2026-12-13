@@ -53,8 +53,12 @@ def save_role_checkpoint(root,actor,optimizer,update_receipt,*,reuse_identical=F
     try:
         # PEFT saves selected adapter; merged full mode saves independent
         # complete weights. Never save into the certified model cache.
-        actor.model.save_pretrained(tmp/"model",safe_serialization=True)
-        torch.save(optimizer.state_dict(),tmp/"optimizer.pt")
+        sharded=callable(getattr(optimizer,"write_checkpoint",None))
+        options={"safe_serialization":True}
+        if sharded and hasattr(actor.model,"config"):options["max_shard_size"]="1GB"
+        actor.model.save_pretrained(tmp/"model",**options)
+        if sharded:optimizer.write_checkpoint(tmp)
+        else:torch.save(optimizer.state_dict(),tmp/"optimizer.pt")
         torch.save(torch.random.get_rng_state(),tmp/"cpu_rng.pt")
         if actor.device.type=="cuda":
             torch.save(torch.cuda.get_rng_state(actor.device),tmp/"cuda_rng.pt")
