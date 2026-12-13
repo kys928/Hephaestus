@@ -1,0 +1,58 @@
+name: Stage exact V6 manual worker on Global Volume
+on:
+  push:
+    branches: [ops/stage-v6-manual-worker-20261213]
+    paths: [.github/workflows/stage-v6-manual-worker.yml]
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install exact Runpod CLI
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --max-time 60 https://github.com/runpod/runpodctl/releases/download/v3.2.0/runpodctl-linux-amd64 -o "$RUNNER_TEMP/runpodctl"
+          echo "0e309c582d0434708dbbff4222849de278949646ac71b33e2b32975727d51604  $RUNNER_TEMP/runpodctl" | sha256sum -c -
+          chmod 700 "$RUNNER_TEMP/runpodctl"
+          "$RUNNER_TEMP/runpodctl" version
+      - name: Upload single immutable worker and verify independent download
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+        run: |
+          set -euo pipefail
+          cli="$RUNNER_TEMP/runpodctl"
+          volume=cmw51pjsk000007l9a0mv1jga
+          worker=docs/operations/anvil-ctde-judge-length-worker.py
+          target=hephaestus/manual-workers/48cc49f27dda426a172b399e536b4db99af3bf51/anvil-ctde-judge-length-worker.py
+          test "$(git hash-object "$worker")" = 403425e2bd58d69727bc6fc1552e3e015eb73cbb
+          "$cli" global-volume upload --help
+          "$cli" global-volume download --help
+          "$cli" global-volume get "$volume" > "$RUNNER_TEMP/volume.json"
+          python - "$RUNNER_TEMP/volume.json" "$volume" <<'PY'
+          import json,sys
+          x=json.load(open(sys.argv[1]))
+          assert x.get("id",x.get("volumeId"))==sys.argv[2], "volume identity differs"
+          PY
+          # Refuse to overwrite unknown bytes. A unique content-pinned path is used.
+          # The CLI may return not_found for a new object; only that exact code permits creation.
+          if "$cli" global-volume download "$volume" "$target" "$RUNNER_TEMP/preexisting.py" > "$RUNNER_TEMP/pre.json" 2> "$RUNNER_TEMP/pre.err"; then
+            cmp "$worker" "$RUNNER_TEMP/preexisting.py"
+          else
+            python - "$RUNNER_TEMP/pre.err" <<'PY'
+          import json,sys
+          d=json.loads(open(sys.argv[1]).read())
+          assert d.get("code")=="not_found", "cannot establish destination absence"
+          PY
+            "$cli" global-volume upload "$volume" "$worker" "$target"
+          fi
+          "$cli" global-volume download "$volume" "$target" "$RUNNER_TEMP/verified.py"
+          cmp "$worker" "$RUNNER_TEMP/verified.py"
+          echo "GLOBAL_WORKER_PATH=/workspace-global/$target"
+          echo "GLOBAL_WORKER_SHA256=$(sha256sum "$worker" | cut -d' ' -f1)"
+          echo "GLOBAL_WORKER_VERIFIED=true"
+          echo "GPU_PODS_CREATED=0"
