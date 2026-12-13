@@ -6,6 +6,8 @@ from hephaestus.schemas.anvil_ctde import canonical,digest
 
 LEGACY_ID="b99b7440abf1491a9385245636890aa8097ba021"
 LEGACY_PLAN_REF="sha256:6016d5670d3883b0230373c85c3166b394f52611d1fe3674772658cdb181d798"
+# Exact successful real update observed in the operator's December 13 log.
+PERSISTED_JUDGE_REF="sha256:de22aa4efb5492ad02a8e0c6edd2747d8dfe3a6062155127fe65c0bff67de308"
 SCHEMAS={"anvil.cooperative-trajectory.v1","anvil.ctde-counterfactual-branch.v1",
          "anvil.ctde-credit.v1","anvil.manual-role-update.v1"}
 
@@ -72,6 +74,18 @@ class RecoveryRecords:
         raw=canonical(doc);ref=digest(doc)
         write_immutable(self.remote/"records"/(ref[7:]+".json"),raw)
         self.documents[ref]=doc
+
+    def require_role_checkpoint(self,role,expected_ref):
+        _,record=self.matching("anvil.manual-role-update.v1",
+            lambda d:d["receipt"]["role"]==role)
+        if record is None:raise PermissionError("required persisted specialist receipt missing: "+role)
+        receipt=record["receipt"];checkpoint=record["checkpoint"]
+        if (checkpoint["policy_ref"]!=expected_ref or checkpoint.get("cold_reload_verified") is not True
+                or digest(checkpoint["manifest"])!=expected_ref
+                or checkpoint["manifest"]["optimizer_receipt"]!=receipt
+                or receipt["optimizer_updates"]!=1 or receipt["changed_parameters"]<=0):
+            raise PermissionError("required persisted specialist receipt differs: "+role)
+        return record
 
     def matching(self,schema,predicate):
         found=[(ref,doc) for ref,doc in self.documents.items()

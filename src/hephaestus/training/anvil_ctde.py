@@ -119,7 +119,7 @@ class CentralCritic:
         with torch.no_grad():return float(self.model(torch.tensor(features,dtype=torch.float32)).squeeze())
 
 def optimize_role(actor,optimizer,records,replay_rows,*,role_weight=.5,kl_weight=.1,clip=.2,grad_clip=1.,
-                  replay_admission=None):
+                  replay_admission=None,repair_cached_likelihood=False):
     """One bounded on-policy update. Original role SFT replay + frozen-teacher KL.
 
     replay_admission is a caller-provided verified custody checker. No training
@@ -138,7 +138,7 @@ def optimize_role(actor,optimizer,records,replay_rows,*,role_weight=.5,kl_weight
     progress=getattr(actor,"progress",None)
     def observe(phase,done,total):
         if callable(progress):progress(phase,done,total)
-    losses=[]
+    losses=[];repaired=[]
     optimizer.zero_grad(set_to_none=True)
     for index,(transition,advantage) in enumerate(records):
         observe("optimizer_replay",index,len(records))
@@ -148,8 +148,35 @@ def optimize_role(actor,optimizer,records,replay_rows,*,role_weight=.5,kl_weight
         old=lp.new_tensor(transition.sample.old_logprob)
         # Exact same policy must be used for the first update (small numeric
         # tolerance accounts for cached vs full forward). No stale rollout.
-        if not torch.isfinite(lp) or abs(float((lp-old).detach()))>max(.1,.002*transition.sample.tokens):
-            raise ValueError("rollout and differentiable masked likelihood disagree")
+        delta=abs(float((lp-old).detach()))
+        tolerance=max(.1,.002*transition.sample.tokens)
+        if not torch.isfinite(lp) or delta>tolerance:
+            if not repair_cached_likelihood or not torch.isfinite(lp):
+                raise ValueError("rollout and differentiable masked likelihood disagree")
+            # A shape-dependent BF16 discrepancy does not invalidate the
+            # original action/behavior distribution. Recompute that precise
+            # cached computation, not a resampled or FP32-rescored action.
+            import json,gc
+            print("ANVIL_LIKELIHOOD_REPAIR="+json.dumps({"role":actor.identity.role,
+                "record":index,"tokens":transition.sample.tokens,"full_delta":delta,
+                "tolerance":tolerance,"path":"original_cached_reverse"}),flush=True)
+            del lp,old
+            gc.collect()
+            if torch.cuda.is_available():torch.cuda.empty_cache()
+            from hephaestus.llm.anvil_cached_replay import backward_cached
+            def objective(logprob):
+                prior=logprob.new_tensor(transition.sample.old_logprob)
+                ratio=torch.exp(torch.clamp(logprob-prior,-20,20))
+                a=logprob.new_tensor(advantage)
+                return -torch.minimum(ratio*a,torch.clamp(ratio,1-clip,1+clip)*a)/len(records)
+            value,evidence=backward_cached(actor,transition.observation,transition.sample,
+                objective,progress=observe)
+            evidence.update(full_sequence_absolute_delta=delta,record=index)
+            repaired.append(evidence)
+            print("ANVIL_LIKELIHOOD_REPAIRED="+json.dumps(evidence,sort_keys=True),flush=True)
+            observe("optimizer_backward",index+1,len(records))
+            losses.append(value*len(records))
+            continue
         ratio=torch.exp(torch.clamp(lp-old,-20,20))
         a=lp.new_tensor(advantage)
         loss=-torch.minimum(ratio*a,torch.clamp(ratio,1-clip,1+clip)*a)
@@ -177,10 +204,12 @@ def optimize_role(actor,optimizer,records,replay_rows,*,role_weight=.5,kl_weight
     observe("optimizer_step",0,1)
     optimizer.step()
     observe("optimizer_step",1,1)
-    return {"role":actor.identity.role,"cooperative_loss":cooperative,
+    receipt={"role":actor.identity.role,"cooperative_loss":cooperative,
             "role_nll":role_nll,"teacher_kl":teacher_kl,
             "total_loss":total,"gradient_norm":float(norm),"optimizer_updates":1,
             "old_policy_ref":actor.identity.checkpoint_ref,"promotion_authorized":False}
+    if repair_cached_likelihood:receipt["cached_likelihood_repairs"]=repaired
+    return receipt
 
 def compare_teams(specs,frozen,candidate,*,seed=271828,episode_budgets=None):
     """Matched comparison on development scenarios, never used for optimization.

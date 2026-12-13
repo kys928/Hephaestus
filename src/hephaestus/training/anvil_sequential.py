@@ -91,9 +91,12 @@ def checkpoint_layers(model):
     if not layers:raise ValueError("empty layer checkpoint partition")
     for layer in layers:
         original=layer.forward
-        def forward(*args,_original=original,**kwargs):
+        def forward(*args,_original=original,_layer=layer,**kwargs):
             if not torch.is_grad_enabled():
                 return _original(*args,**kwargs)
+            if kwargs.get("past_key_values") is not None:
+                from hephaestus.llm.anvil_cached_replay import checkpoint_cached_layer
+                return checkpoint_cached_layer(_layer,_original,args,kwargs)
             return checkpoint(_original,*args,use_reentrant=False,**kwargs)
         layer.forward=forward
     return len(layers)
@@ -194,6 +197,9 @@ class SequentialRuntime:
         if self.training_runtime_ref and actor.identity.role=="judge":return judge_fp32(actor)
         return nullcontext()
 
+    def _optimize(self,actor,optimizer,records,replay,rows):
+        return optimize_role(actor,optimizer,records,rows,replay_admission=replay.admits)
+
     def update(self,identity,records,replay,rows,*,restore_optimizer):
         import torch
         if not records or not rows or not replay.admits(rows):
@@ -223,7 +229,7 @@ class SequentialRuntime:
             # Judge profile active across replay AND checkpoint recomputation
             # and the actual optimizer step, not merely the forward pass.
             with self._profile(actor):
-                receipt=optimize_role(actor,optimizer,records,rows,replay_admission=replay.admits)
+                receipt=self._optimize(actor,optimizer,records,replay,rows)
             if self.training_runtime_ref:
                 receipt.update(training_runtime_ref=self.training_runtime_ref,
                     judge_profile_ref=PROFILE_REF if identity.role=="judge" else None,

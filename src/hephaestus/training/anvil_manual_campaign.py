@@ -8,10 +8,10 @@ from hephaestus.training.anvil_ctde import rollout,verify_rollout,replay_documen
 from hephaestus.training.anvil_ctde_opportunity_campaign import OpportunitySequentialCampaign
 
 class ManualOpportunityCampaign(OpportunitySequentialCampaign):
-    def __init__(self,*args,recovery,**kwargs):
+    def __init__(self,*args,recovery,recover_only=False,**kwargs):
         super().__init__(*args,**kwargs)
         if self.plan.alternatives!=1:raise PermissionError("manual recovery requires original one-branch protocol")
-        self.recovery=recovery
+        self.recovery=recovery;self.recover_only=bool(recover_only)
 
     def _retain(self,epoch,document):
         ref=super()._retain(epoch,document)
@@ -37,6 +37,7 @@ class ManualOpportunityCampaign(OpportunitySequentialCampaign):
             if reused_trace:
                 trace=replay_document(doc,initial_prefix=state)
             else:
+                if self.recover_only:raise PermissionError("completed trajectory absent; refusing regeneration: "+anchor)
                 trace=rollout(ep,team,seed)
                 verify_rollout(trace,initial_prefix=state)
             if trace.transitions[0].role!=anchor or digest(trace.transitions[0].prefix)!=prefix["prefix_state_ref"]:
@@ -74,6 +75,7 @@ class ManualOpportunityCampaign(OpportunitySequentialCampaign):
                          "prefix_ref":pref,"alternatives":[a]}
                     recovered+=1
                 else:
+                    if self.recover_only:raise PermissionError("completed branch absent; refusing regeneration: "+anchor)
                     row=counterfactual_advantages(replace(trace,transitions=[t]),team,samples=1,
                         max_branches=self.plan.turn_budget,anchor=anchor,
                         retain_branch=lambda d:self._retain(epoch,d))[0]

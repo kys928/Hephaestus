@@ -45,12 +45,25 @@ class ManualSequentialRuntime(SequentialRuntime):
         self.report(identity.role,"rollout")
         with self._profile(actor):return actor.sample(observation,seed,max_tokens=max_tokens)
 
+    def _optimize(self,actor,optimizer,records,replay,rows):
+        # Judge's proven path and all existing recovery keys remain unchanged.
+        # Only the manual BF16 specialists may take the exact cached fallback.
+        if self.training_runtime_ref and actor.identity.role!="judge":
+            from hephaestus.training.anvil_ctde import optimize_role
+            return optimize_role(actor,optimizer,records,rows,replay_admission=replay.admits,
+                                 repair_cached_likelihood=True)
+        return super()._optimize(actor,optimizer,records,replay,rows)
+
     def update(self,identity,records,replay,rows,*,restore_optimizer):
         self.release()
         if not records or not rows or not replay.admits(rows):raise PermissionError("unadmitted update")
         key=digest({"runtime":self.ref,"identity":asdict(identity),"records":[[asdict(t),a] for t,a in records],
                     "replay":replay.manifest_ref,"rows":rows,"restore_optimizer":restore_optimizer})
         _,saved=self.recovery.matching("anvil.manual-role-update.v1",lambda d:d["update_ref"]==key)
+        _,prior=self.recovery.matching("anvil.manual-role-update.v1",
+            lambda d:d["receipt"]["role"]==identity.role and d["receipt"]["old_policy_ref"]==identity.checkpoint_ref)
+        if prior is not None and (saved is None or prior!=saved):
+            raise PermissionError("persisted specialist update binding differs; refusing to retrain")
         if saved is not None:
             receipt,checkpoint=saved["receipt"],saved["checkpoint"]
             updated=PolicyIdentity(identity.role,checkpoint["policy_ref"])

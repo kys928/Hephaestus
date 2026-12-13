@@ -19,10 +19,10 @@ def plan():
         train_scenarios_ref="test",replay_refs={},retention={},protected_evaluation=False,
         production_promotion=False,opportunity_protocol_ref=OPPORTUNITY_REF,training_runtime_ref="test")
 
-def manual(study,recovery):
+def manual(study,recovery,*,recover_only=False):
     return ManualOpportunityCampaign(study.plan,initial=study.initial,runtime=study.runtime,
         critic=study.critic,curriculum=study.curriculum,role_replay=study.role_replay,
-        journal=study.journal,authorize=study.authorize,opportunity_protocol_ref=OPPORTUNITY_REF,recovery=recovery)
+        journal=study.journal,authorize=study.authorize,opportunity_protocol_ref=OPPORTUNITY_REF,recovery=recovery,recover_only=recover_only)
 
 def test_recover_original_completed_trajectories_and_only_missing_branch(tmp_path):
     a=tmp_path/"original";a.mkdir()
@@ -78,6 +78,8 @@ def test_persisted_role_is_restored_not_reoptimized(tmp_path,monkeypatch,bounded
     saved=[d for d in recovery.documents.values() if d["schema"]=="anvil.manual-role-update.v1"]
     assert len(saved)==1 and saved[0]["receipt"]["role"]=="judge"
     resumed=build(b,RecoveryRecords(remote,plan(),resume=True))
+    resumed.recover_only=True
+    assert resumed.recovery.require_role_checkpoint("judge",saved[0]["checkpoint"]["policy_ref"])==saved[0]
     loaded=[];loader=resumed.runtime.load_actor
     resumed.runtime.load_actor=lambda identity,training:(loaded.append((identity.role,training)) or loader(identity,training))
     result=resumed.run([spec()])[0]
@@ -110,3 +112,29 @@ def test_manual_launcher_scope_has_no_imposed_deadline_or_budget():
     assert 'if not (args.run and args.retain)' in script
     assert 'if deadline else None' in script
     assert '2400<seconds' not in script and 'Decimal("2.80")' not in script
+
+
+def test_recover_only_never_generates_missing_completed_trace(tmp_path):
+    root=tmp_path/"local";root.mkdir()
+    recovery=RecoveryRecords(tmp_path/"archive",plan(),resume=False)
+    study=manual(fixture(root,sequential=True,epochs=1,opportunity=True),recovery,recover_only=True)
+    study.runtime.sample=lambda *a,**k:pytest.fail("recover-only run attempted generation")
+    with pytest.raises(PermissionError,match="refusing regeneration"):
+        study.run([spec()])
+
+def test_persisted_role_binding_mismatch_never_reoptimizes(tmp_path):
+    from types import SimpleNamespace
+    from hephaestus.training.anvil_sequential import SequentialRuntime
+    recovery=RecoveryRecords(tmp_path/"archive",plan(),resume=False)
+    identity=PolicyIdentity("judge","sha256:"+"a"*64)
+    recovery.retain({"schema":"anvil.manual-role-update.v1","update_ref":"old-binding",
+                     "receipt":{"role":"judge","old_policy_ref":identity.checkpoint_ref}})
+    runtime=ManualSequentialRuntime(tmp_path/"weights",load_actor=lambda *a:pytest.fail("unexpected Judge load"),
+        execution_ref="test",role_memory={},recovery=recovery,retain_role=None,restore_role=None)
+    from dataclasses import dataclass
+    @dataclass
+    class Record:
+        value:int=1
+    replay=SimpleNamespace(admits=lambda rows:True,manifest_ref="sha256:"+"b"*64)
+    with pytest.raises(PermissionError,match="refusing to retrain"):
+        runtime.update(identity,[(Record(),.1)],replay,[{"input_ids":[1]}],restore_optimizer=False)
