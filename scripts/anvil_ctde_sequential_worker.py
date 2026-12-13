@@ -11,7 +11,7 @@ from hephaestus.schemas.anvil_ctde import ROLES,digest
 from hephaestus.production.original_cuda_identity import verified_original_roles,registry_digest
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig,global_role_archive_source
 from hephaestus.production.anvil_ctde_sequential import SequentialSpecialists
-from hephaestus.training.anvil_sequential import SequentialRuntime
+from hephaestus.training.anvil_sequential import SequentialRuntime,TRAINING_RUNTIME_REF
 from hephaestus.training.anvil_ctde_checkpoint import PrivateCheckpointVerifier
 from hephaestus.training.anvil_ctde_sequential_campaign import SequentialCTDECampaign
 from hephaestus.training.anvil_ctde_opportunity_campaign import OpportunitySequentialCampaign
@@ -59,7 +59,7 @@ def admit_replay(role,snapshot,contract,expected):
 def run(plan,expected_ref,root):
     report_stage("cuda_probe")
     import torch
-    if digest(plan)!=expected_ref or plan["schema"]!="anvil.ctde-sequential-worker.v1":
+    if digest(plan)!=expected_ref or plan["schema"]!="anvil.ctde-sequential-worker.v1" or plan.get("training_runtime_ref")!=TRAINING_RUNTIME_REF:
         raise PermissionError("worker plan commitment differs")
     if any(key in os.environ for key in ("RUNPOD_API_KEY","RUNPOD_S3_SECRET_ACCESS_KEY","RUNPOD_S3_ACCESS_KEY_ID","GITHUB_TOKEN","HF_TOKEN","ANVIL_POSTGRES_DSN")):
         raise PermissionError("worker received control-plane credentials")
@@ -100,6 +100,10 @@ def run(plan,expected_ref,root):
     if plan["registry_ref"]!=registry_digest():raise PermissionError("registry differs")
     manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
     if digest(manifest)!=plan["model_manifest_ref"]:raise PermissionError("model manifest differs")
+    from anvil_ctde_training_memory import memory_plan,admit_memory
+    memory=memory_plan(manifest)
+    observed=admit_memory(memory,host_bytes,torch.cuda.mem_get_info()[0])
+    print("ANVIL_TRAINING_MEMORY_PREFLIGHT="+json.dumps({"estimate":memory,"observed":observed},sort_keys=True),flush=True)
     if root.resolve()!=root or not root.is_dir() or root.stat().st_mode&0o077:
         raise PermissionError("private canonical worker root required")
     volume=GlobalVolumeConfig(GLOBAL)
@@ -143,11 +147,11 @@ def run(plan,expected_ref,root):
     torch.manual_seed(campaign.seed)
     torch.set_num_threads(2)
     execution_binding={**{k:plan[k] for k in ("schema","sku","campaign","protocol_ref","registry_ref","model_manifest_ref","train_scenarios_ref","replay_refs")},
-                          "evaluator_prompt_date":EVALUATOR_REPLAY_DATE}
+                          "evaluator_prompt_date":EVALUATOR_REPLAY_DATE,"training_runtime_ref":TRAINING_RUNTIME_REF}
     if opportunity:execution_binding["opportunity_protocol_ref"]=opportunity
     execution_ref=digest(execution_binding)
     runtime=SequentialRuntime(root/"weights",load_actor=specialists,execution_ref=execution_ref,
-                             activation_checkpointing=True,verify_reload=True,
+                             activation_checkpointing=True,verify_reload=True,training_runtime_ref=TRAINING_RUNTIME_REF,
                              report=lambda role,phase:report_stage(role+"_"+phase),checkpoint_verifier=checkpoint_verifier)
     journal=CooperativeJournal(SQLiteStateRepository(root/"state.sqlite"),FileSystemArtifactStore(root/"objects"))
     critic=CentralCritic(len(CooperativeEpisode(NeuralSandbox(specs[0])).critic_features()))

@@ -5,9 +5,25 @@ provider, quantization, cooperative adapters, or fallback is authorized here.
 """
 from pathlib import Path
 import gc
+from contextlib import nullcontext
+from hephaestus.llm.anvil_judge_fp32_candidate import PROFILE_REF,judge_fp32
+
+# Prospective exploratory training contract, not a rewrite of V5/V6 evidence.
+TRAINING_RUNTIME={"schema":"anvil.ctde-training-runtime.v2","judge_profile_ref":PROFILE_REF,
+    "minimum_natural_eos_tokens":None,"likelihood_tolerance":"max(0.1, 0.002 * tokens)",
+    "require_admitted_replay":True,"require_actual_updates":True,"protected_evaluation":False,
+    "production_promotion":False}
 from hephaestus.schemas.anvil_ctde import PolicyIdentity,digest
 from hephaestus.training.anvil_ctde import optimize_role
 from hephaestus.training.anvil_ctde_checkpoint import save_role_checkpoint,verify_checkpoint
+
+TRAINING_RUNTIME_REF=digest(TRAINING_RUNTIME)
+
+def cpu_optimizer_bytes(optimizer):
+    import torch
+    values=[v for state in optimizer.cpu.state.values() for v in state.values() if isinstance(v,torch.Tensor)]
+    if any(v.device.type!="cpu" for v in values):raise RuntimeError("optimizer moments escaped CPU")
+    return sum(v.numel()*v.element_size() for v in values)
 
 class CPUAdamW:
     """FP32 model masters remain on the execution device. Only AdamW moments
@@ -113,16 +129,21 @@ class LazyPolicy:
         return self.runtime.sample(self.identity,observation,seed,max_tokens)
 
 class SequentialRuntime:
-    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True,verify_reload=False,report=None,checkpoint_verifier=verify_checkpoint):
+    def __init__(self,root,*,load_actor,execution_ref,adamw=None,activation_checkpointing=True,verify_reload=False,report=None,checkpoint_verifier=verify_checkpoint,training_runtime_ref=None):
         self.root=Path(root).resolve()
         self.root.mkdir(parents=True,exist_ok=True)
         self.load_actor=load_actor
         self.adamw=dict(adamw or {"lr":1e-6})
         self.activation_checkpointing=bool(activation_checkpointing)
         self.verify_reload=bool(verify_reload)
-        self.ref=digest({"schema":"anvil.ctde-sequential-runtime.v1","execution_ref":execution_ref,
+        if training_runtime_ref not in (None,TRAINING_RUNTIME_REF):raise PermissionError("unknown training runtime profile")
+        if training_runtime_ref and not self.activation_checkpointing:raise PermissionError("qualified Judge requires checkpointing")
+        self.training_runtime_ref=training_runtime_ref
+        binding={"schema":"anvil.ctde-sequential-runtime.v1","execution_ref":execution_ref,
                          "adamw":self.adamw,"activation_checkpointing":self.activation_checkpointing,
-                         "verify_reload":self.verify_reload})
+                         "verify_reload":self.verify_reload}
+        if training_runtime_ref:binding["training_runtime_ref"]=training_runtime_ref
+        self.ref=digest(binding)
         self._active=None;self.report=report or (lambda role,phase:None);self.checkpoint_verifier=checkpoint_verifier
 
     def policy(self,role,ref):
@@ -155,7 +176,12 @@ class SequentialRuntime:
         if self._active is None or self._active.identity!=identity:
             self._active=self._load(identity,False)
         self.report(identity.role,"rollout")
-        return self._active.sample(observation,seed,max_tokens=max_tokens)
+        with self._profile(self._active):
+            return self._active.sample(observation,seed,max_tokens=max_tokens)
+
+    def _profile(self,actor):
+        if self.training_runtime_ref and actor.identity.role=="judge":return judge_fp32(actor)
+        return nullcontext()
 
     def update(self,identity,records,replay,rows,*,restore_optimizer):
         import torch
@@ -179,7 +205,16 @@ class SequentialRuntime:
                 optimizer.load_state_dict(state)
                 state=None
             self.report(identity.role,"optimizer")
-            receipt=optimize_role(actor,optimizer,records,rows,replay_admission=replay.admits)
+            # Teacher cache uses the original BF16 semantics above. Keep the
+            # Judge profile active across replay AND checkpoint recomputation
+            # and the actual optimizer step, not merely the forward pass.
+            with self._profile(actor):
+                receipt=optimize_role(actor,optimizer,records,rows,replay_admission=replay.admits)
+            if self.training_runtime_ref:
+                receipt.update(training_runtime_ref=self.training_runtime_ref,
+                    judge_profile_ref=PROFILE_REF if identity.role=="judge" else None,
+                    optimizer_cpu_tensor_bytes=cpu_optimizer_bytes(optimizer),
+                    peak_cuda_reserved_bytes=torch.cuda.max_memory_reserved() if torch.cuda.is_available() else 0)
             receipt.update(role_replay_manifest_ref=replay.manifest_ref,
                            changed_parameters=optimizer.changed_parameters,
                            activation_checkpoint_layers=layers,
@@ -207,6 +242,8 @@ class SequentialRuntime:
                 if observed!=expected:raise RuntimeError("cold checkpoint state differs from updated tensors")
                 checkpoint["cold_reload_verified"]=True
                 checkpoint["tensor_fingerprints"]={"model":expected[0],"optimizer":expected[1]}
+            if self.training_runtime_ref:
+                print("ANVIL_TRAINING_ROLE_UPDATE="+__import__("json").dumps({"role":identity.role,"receipt":receipt,"checkpoint_ref":checkpoint["policy_ref"]},sort_keys=True),flush=True)
             self.report(identity.role,"complete")
             return receipt,checkpoint
         finally:

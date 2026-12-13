@@ -1,7 +1,7 @@
 name: R10 history-preserving integrated research CPU verification
 on:
   push:
-    branches: [repair/anvil-judge-length-runtime-20261211]
+    branches: [repair/anvil-cooperative-training-runtime-20261213]
   pull_request:
     branches: [main]
     paths:
@@ -85,8 +85,8 @@ jobs:
           echo 'Genuine r10 45/5/96 evidence remains at independent source; no fresh science asserted.'
           echo 'GPU_PODS_CREATED=0'
 
-  anvil-judge-length-runtime-cpu:
-    if: github.ref == 'refs/heads/repair/anvil-judge-length-runtime-20261211'
+  anvil-cooperative-training-runtime-cpu:
+    if: github.ref == 'refs/heads/repair/anvil-cooperative-training-runtime-20261213'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -105,12 +105,12 @@ jobs:
           HF_HUB_OFFLINE: '1'
           TRANSFORMERS_OFFLINE: '1'
         run: |
-          python -m pytest -q -s tests/test_runpod_rejection_diagnostics.py tests/test_runpod_v2_lifecycle.py tests/test_external_allocation_recovery.py tests/test_anvil_watchdog_fence.py tests/test_anvil_judge_fp32_candidate.py tests/test_anvil_judge_fp32_receipts.py tests/test_anvil_judge_length_coverage.py tests/test_anvil_judge_length_receipts.py
+          python -m pytest -q -s tests/test_runpod_rejection_diagnostics.py tests/test_runpod_v2_lifecycle.py tests/test_external_allocation_recovery.py tests/test_anvil_watchdog_fence.py tests/test_anvil_judge_fp32_candidate.py tests/test_anvil_judge_fp32_receipts.py tests/test_anvil_judge_length_coverage.py tests/test_anvil_judge_length_receipts.py tests/test_anvil_integrated_training_runtime.py tests/test_anvil_ctde_sequential.py
           echo 'GPU_PODS_CREATED=0'
 
-  anvil-judge-length-image-build:
-    if: github.ref == 'refs/heads/repair/anvil-judge-length-runtime-20261211'
-    needs: [integrity-and-activation-boundaries, original-r10-full-cpu-regression, anvil-judge-length-runtime-cpu]
+  anvil-cooperative-training-image-build:
+    if: github.ref == 'refs/heads/repair/anvil-cooperative-training-runtime-20261213'
+    needs: [integrity-and-activation-boundaries, original-r10-full-cpu-regression, anvil-cooperative-training-runtime-cpu]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -138,20 +138,40 @@ jobs:
       - name: Assemble dedicated immutable runtime on CPU
         run: |
           PYTHONPATH=src:scripts python scripts/anvil_ctde_image_build.py "$RUNNER_TEMP/anvil-image-context" "$RUNNER_TEMP/ctde-overlay/overlay.tar.gz"
-          docker build --platform linux/amd64 --network none --file deploy/anvil-runtime.Dockerfile --tag "ghcr.io/kys928/hephaestus-anvil-runtime:judge-length-$GITHUB_SHA" "$RUNNER_TEMP/anvil-image-context"
+          docker build --platform linux/amd64 --network none --file deploy/anvil-runtime.Dockerfile --tag "ghcr.io/kys928/hephaestus-anvil-runtime:cooperative-training-$GITHUB_SHA" "$RUNNER_TEMP/anvil-image-context"
       - name: Run actual baked setup in network isolation
         run: |
-          docker run --rm --network none --platform linux/amd64 --entrypoint python "ghcr.io/kys928/hephaestus-anvil-runtime:judge-length-$GITHUB_SHA" /opt/anvil-runtime/source/scripts/qualify_anvil_baked_runtime.py
+          docker run --rm --network none --platform linux/amd64 --entrypoint python "ghcr.io/kys928/hephaestus-anvil-runtime:cooperative-training-$GITHUB_SHA" /opt/anvil-runtime/source/scripts/qualify_anvil_baked_runtime.py
       - name: Test actual baked likelihood implementation in network isolation
         run: |
           python -m pip install -q --target "$RUNNER_TEMP/qa-python" pytest==8.4.2
-          docker run --rm --network none --platform linux/amd64 --entrypoint python -e PYTHONPATH=/opt/anvil-runtime/overlay:/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/qa-python -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -v "$PWD/tests:/qa:ro" -v "$PWD/docs:/docs:ro" -v "$RUNNER_TEMP/qa-python:/qa-python:ro" "ghcr.io/kys928/hephaestus-anvil-runtime:judge-length-$GITHUB_SHA" -c 'import torch,pytest,transformers,hephaestus.llm.anvil_ctde_actor as m; assert m.__file__.startswith("/opt/anvil-runtime/source/"); assert torch.__version__=="2.8.0+cu128" and transformers.__version__=="5.6.2" and not torch.cuda.is_available(); raise SystemExit(pytest.main(["-q","-p","no:cacheprovider","/qa/test_anvil_likelihood_memory.py","/qa/test_anvil_phi3_likelihood.py","/qa/test_anvil_likelihood_diagnostics.py","/qa/test_anvil_judge_numerics.py","/qa/test_anvil_judge_numerics_receipts.py","/qa/test_anvil_judge_fp32_candidate.py","/qa/test_anvil_judge_fp32_receipts.py","/qa/test_runpod_rejection_diagnostics.py","/qa/test_anvil_judge_length_coverage.py","/qa/test_anvil_judge_length_receipts.py"]))'
+          docker run --rm --network none --platform linux/amd64 --entrypoint python -e PYTHONPATH=/opt/anvil-runtime/overlay:/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/qa-python -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -v "$PWD/tests:/qa:ro" -v "$PWD/docs:/docs:ro" -v "$PWD/configs:/configs:ro" -v "$PWD/scripts:/scripts:ro" -v "$RUNNER_TEMP/qa-python:/qa-python:ro" "ghcr.io/kys928/hephaestus-anvil-runtime:cooperative-training-$GITHUB_SHA" -c 'import torch,pytest,transformers,hephaestus.llm.anvil_ctde_actor as m; assert m.__file__.startswith("/opt/anvil-runtime/source/"); assert torch.__version__=="2.8.0+cu128" and transformers.__version__=="5.6.2" and not torch.cuda.is_available(); raise SystemExit(pytest.main(["-q","-p","no:cacheprovider","/qa/test_anvil_likelihood_memory.py","/qa/test_anvil_phi3_likelihood.py","/qa/test_anvil_likelihood_diagnostics.py","/qa/test_anvil_judge_numerics.py","/qa/test_anvil_judge_numerics_receipts.py","/qa/test_anvil_judge_fp32_candidate.py","/qa/test_anvil_judge_fp32_receipts.py","/qa/test_runpod_rejection_diagnostics.py","/qa/test_anvil_judge_length_coverage.py","/qa/test_anvil_judge_length_receipts.py","/qa/test_anvil_integrated_training_runtime.py","/qa/test_anvil_ctde_sequential.py"]))'
+      - name: Verify default manual SSH startup and training preflight
+        run: |
+          set -euo pipefail
+          image="ghcr.io/kys928/hephaestus-anvil-runtime:cooperative-training-$GITHUB_SHA"
+          key="$RUNNER_TEMP/manual-key"
+          ssh-keygen -q -t ed25519 -N "" -f "$key"
+          name=anvil-training-smoke
+          trap 'docker logs "$name" 2>&1 | tail -40 || true; docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" --network none -e PUBLIC_KEY="$(cat "$key.pub")" "$image"
+          docker cp "$key" "$name:/tmp/test-key"
+          docker exec "$name" chmod 600 /tmp/test-key
+          for i in $(seq 1 30); do
+            test "$(docker inspect -f '{{.State.Running}}' "$name")" = true
+            if docker exec "$name" ssh -i /tmp/test-key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=2 root@127.0.0.1 'anvil-train --check'; then
+              echo ANVIL_TRAINING_MANUAL_SSH_VERIFIED=true
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
       - name: Publish qualified image and exact digest receipt
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          image="ghcr.io/kys928/hephaestus-anvil-runtime:judge-length-$GITHUB_SHA"
+          image="ghcr.io/kys928/hephaestus-anvil-runtime:cooperative-training-$GITHUB_SHA"
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$image"
           docker image inspect "$image" --format '{{json .RepoDigests}}' > "$RUNNER_TEMP/repo-digests.json"
@@ -181,14 +201,14 @@ jobs:
           PY
       - uses: actions/upload-artifact@v4
         with:
-          name: anvil-judge-length-runtime-image
+          name: anvil-cooperative-training-runtime-image
           path: ${{ runner.temp }}/ctde-image-receipt/runtime-image.json
           if-no-files-found: error
           retention-days: 30
 
-  anvil-judge-length-image-pull:
-    if: github.ref == 'refs/heads/repair/anvil-judge-length-runtime-20261211'
-    needs: anvil-judge-length-image-build
+  anvil-cooperative-training-image-pull:
+    if: github.ref == 'refs/heads/repair/anvil-cooperative-training-runtime-20261213'
+    needs: anvil-cooperative-training-image-build
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -202,7 +222,7 @@ jobs:
         with: {python-version: '3.12'}
       - uses: actions/download-artifact@v4
         with:
-          name: anvil-judge-length-runtime-image
+          name: anvil-cooperative-training-runtime-image
           path: ${{ runner.temp }}/image-receipt
       - name: Anonymous exact full image pull and offline setup
         run: |
@@ -222,11 +242,11 @@ jobs:
           image="$(python -c 'import os,json;print(json.load(open(os.environ["RUNNER_TEMP"]+"/image-receipt/runtime-image.json"))["image"])')"
           docker pull --platform linux/amd64 "$image"
           docker run --rm --network none --platform linux/amd64 --entrypoint python "$image" /opt/anvil-runtime/source/scripts/qualify_anvil_baked_runtime.py
-          echo 'CTDE_JUDGE_LENGTH_ANONYMOUS_FULL_PULL=true'
+          echo 'CTDE_COOPERATIVE_TRAINING_ANONYMOUS_FULL_PULL=true'
           echo 'GPU_PODS_CREATED=0'
       - uses: actions/upload-artifact@v4
         with:
-          name: anvil-judge-length-qualified-image
+          name: anvil-cooperative-training-qualified-image
           path: ${{ runner.temp }}/image-receipt/runtime-image.json
           if-no-files-found: error
           retention-days: 30
