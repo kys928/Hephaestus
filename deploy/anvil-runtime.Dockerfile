@@ -32,7 +32,7 @@ LABEL org.opencontainers.image.source="https://github.com/kys928/Hephaestus" \
 # Manual operator image; base RunPod SSH/Jupyter startup, not gateway.
 ENV PYTHONPATH=/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/opt/anvil-runtime/overlay
 RUN test -x /opt/nvidia/nvidia_entrypoint.sh && test -x /start.sh \
- && printf '#!/bin/sh\nexec python -u /opt/anvil-runtime/source/scripts/anvil_ctde_manual_train.py "$@"\n' > /usr/local/bin/anvil-train \
+ && printf '#!/bin/sh\nset -eu\nexport PYTHONPATH=/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/opt/anvil-runtime/overlay\nexport HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1\nexec python -u /opt/anvil-runtime/source/scripts/anvil_ctde_manual_train.py "$@"\n' > /usr/local/bin/anvil-train \
  && chmod 0555 /usr/local/bin/anvil-train
 ENTRYPOINT ["/opt/nvidia/nvidia_entrypoint.sh"]
 CMD ["/start.sh"]
