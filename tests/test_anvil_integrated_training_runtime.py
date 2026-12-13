@@ -58,3 +58,12 @@ def test_memory_floor():
     assert admit_memory(m,188*GIB,95*GIB)["admission_floor_passed"]
     with pytest.raises(RuntimeError):admit_memory(m,64*GIB,95*GIB)
     with pytest.raises(RuntimeError):admit_memory(m,188*GIB,48*GIB)
+
+
+@pytest.mark.parametrize("first,second",[
+    ("hephaestus.training.anvil_sequential","hephaestus.llm.anvil_judge_fp32_candidate"),
+    ("hephaestus.llm.anvil_judge_fp32_candidate","hephaestus.training.anvil_sequential"),
+])
+def test_fresh_process_import_order(first,second):
+    import subprocess,sys
+    subprocess.run([sys.executable,"-c",f"import {first}; import {second}"],check=True,timeout=30)

@@ -9,7 +9,6 @@ from dataclasses import dataclass
 import math
 from hephaestus.schemas.anvil_ctde import digest,MAX_NEW_TOKENS
 from hephaestus.llm.anvil_judge_numerics import execution_profile
-from hephaestus.training.anvil_sequential import checkpoint_layers
 
 PROFILE={"schema":"anvil.judge-execution-profile.v1","role":"judge","precision":"fp32",
          "attention":"sdpa","tf32":False,"rollout":"cached","replay":"full_sequence",
@@ -66,6 +65,8 @@ def qualify_joint_backward(actor,records,replay,rows,*,progress=lambda *_:None):
            for _,s,a in records):
         raise PermissionError("unbound numerical profile or invalid advantage")
     actor.model.zero_grad(set_to_none=True)
+    # Import only at execution: sequential runtime itself imports this profile.
+    from hephaestus.training.anvil_sequential import checkpoint_layers
     layers=checkpoint_layers(actor.model)
     evidence=[];cooperative=None;preservation=None;hooks=[]
     try:
