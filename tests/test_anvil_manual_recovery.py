@@ -1,0 +1,99 @@
+"""CPU-only recovery and real tiny optimizer tests; no paid diagnostics."""
+import json
+from dataclasses import replace
+from pathlib import Path
+import pytest
+torch=pytest.importorskip("torch")
+pytest.importorskip("numpy")
+from hephaestus.schemas.anvil_ctde import ROLES,digest,PolicyIdentity
+from hephaestus.state.anvil_manual_recovery import RecoveryRecords
+from hephaestus.training.anvil_manual_campaign import ManualOpportunityCampaign
+from hephaestus.training.anvil_manual_runtime import ManualSequentialRuntime
+from hephaestus.research.anvil_role_opportunity import OPPORTUNITY_REF
+from test_anvil_ctde_sequential import fixture,TinyPolicy,weight
+from test_anvil_ctde import spec
+
+def plan():
+    return dict(schema="test",sku="cpu",campaign={"campaign_id":"fixture-five"},
+        protocol_ref="test",registry_ref="test",model_manifest_ref="test",
+        train_scenarios_ref="test",replay_refs={},retention={},protected_evaluation=False,
+        production_promotion=False,opportunity_protocol_ref=OPPORTUNITY_REF,training_runtime_ref="test")
+
+def manual(study,recovery):
+    return ManualOpportunityCampaign(study.plan,initial=study.initial,runtime=study.runtime,
+        critic=study.critic,curriculum=study.curriculum,role_replay=study.role_replay,
+        journal=study.journal,authorize=study.authorize,opportunity_protocol_ref=OPPORTUNITY_REF,recovery=recovery)
+
+def test_recover_original_completed_trajectories_and_only_missing_branch(tmp_path):
+    a=tmp_path/"original";a.mkdir()
+    original=fixture(a,sequential=True,epochs=1,opportunity=True,
+                     authorize=lambda ref,phase:phase!="critic_update")
+    with pytest.raises(PermissionError):original.run([spec()])
+    records=[original.journal.read(r["trajectory_ref"]) for r in original.journal.repository.all("anvil.ctde.trajectories")]
+    remote=tmp_path/"archive";recovery=RecoveryRecords(remote,plan(),resume=False)
+    branches=[d for d in records if d["schema"]=="anvil.ctde-counterfactual-branch.v1"]
+    missing=branches[-1]
+    # Remove that branch and its completed credit record to simulate interruption.
+    missing_ref=digest(missing)
+    for d in records:
+        if digest(d)==missing_ref or (d["schema"]=="anvil.ctde-credit.v1" and any(
+                a["branch_ref"]==missing_ref for row in d["alternatives"] for a in row["alternatives"])):continue
+        recovery.retain(d)
+    b=tmp_path/"resume";b.mkdir()
+    resumed=fixture(b,sequential=True,epochs=1,opportunity=True)
+    study=manual(resumed,RecoveryRecords(remote,plan(),resume=True))
+    calls=[];sample=study.runtime.sample
+    study.runtime.sample=lambda *args,**kwargs:(calls.append(args[0].role) or sample(*args,**kwargs))
+    results=study.run([spec()])
+    assert calls and len(calls)==len(missing["trajectory"]["transitions"])
+    assert results[0]["actual_actor_optimizer_updates"]==5
+    assert {digest(study.journal.read(r)) for r in results[0]["trajectory_refs"]}=={
+        digest(d) for d in records if d["schema"]=="anvil.cooperative-trajectory.v1"}
+    assert all(weight(b,results[0]["roles"][r]["policy_ref"]).item()!=-1. for r in ROLES)
+    assert study.recovery.matching("anvil.ctde-counterfactual-branch.v1",lambda d:digest(d)==missing_ref)[1] is not None
+
+def test_persisted_role_is_restored_not_reoptimized(tmp_path,monkeypatch):
+    from pathlib import Path
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"))
+    from anvil_ctde_manual_persistence import ManualCheckpointStore
+    remote=tmp_path/"records";recovery=RecoveryRecords(remote,plan(),resume=False)
+    export=tmp_path/"export"
+    a=tmp_path/"first";a.mkdir()
+    b=tmp_path/"resume";b.mkdir()
+    def build(root,recovery,authorize=None):
+        old=fixture(root,sequential=True,epochs=1,opportunity=True,authorize=authorize)
+        store=ManualCheckpointStore(root,export,64*1024**2)
+        old.runtime=ManualSequentialRuntime(root/"weights",load_actor=old.runtime.load_actor,
+            execution_ref=OPPORTUNITY_REF,adamw={"lr":.01},activation_checkpointing=False,
+            verify_reload=True,role_memory={r:{"estimated_fp32_weights_bytes":4} for r in ROLES},
+            recovery=recovery,retain_role=store.retain,restore_role=store.restore)
+        return manual(old,recovery)
+    first=build(a,recovery,lambda ref,phase:phase!="actor_update:diagnosis")
+    with pytest.raises(PermissionError):first.run([spec()])
+    saved=[d for d in recovery.documents.values() if d["schema"]=="anvil.manual-role-update.v1"]
+    assert len(saved)==1 and saved[0]["receipt"]["role"]=="judge"
+    resumed=build(b,RecoveryRecords(remote,plan(),resume=True))
+    loaded=[];loader=resumed.runtime.load_actor
+    resumed.runtime.load_actor=lambda identity,training:(loaded.append((identity.role,training)) or loader(identity,training))
+    result=resumed.run([spec()])[0]
+    assert not any(role=="judge" for role,_ in loaded)
+    assert result["roles"]["judge"]["policy_ref"]==saved[0]["checkpoint"]["policy_ref"]
+    assert result["actual_actor_optimizer_updates"]==5
+    assert len([d for d in resumed.recovery.documents.values() if d["schema"]=="anvil.manual-role-update.v1"])==5
+    from anvil_ctde_sequential_export import export_population,verify_export
+    receipt=export_population(root=b,journal=resumed.journal,frontier_ref=resumed.frontiers.frontiers()[-1]["frontier_ref"],
+                              destination=export,maximum_bytes=64*1024**2,resume_existing=True)
+    assert verify_export(export,receipt["population_export_ref"])["current"]=={r:result["roles"][r]["policy_ref"] for r in ROLES}
+
+def test_recovery_rejects_changed_plan(tmp_path):
+    source=tmp_path/"archive"
+    RecoveryRecords(source,plan(),resume=False)
+    p=plan();p["registry_ref"]="different"
+    with pytest.raises(PermissionError):RecoveryRecords(source,p,resume=True)
+
+def test_manual_launcher_scope_has_no_imposed_deadline_or_budget():
+    from pathlib import Path
+    script=(Path(__file__).resolve().parents[1]/"scripts/anvil_ctde_manual_train.py").read_text()
+    assert 'if not (args.run and args.retain)' in script
+    assert 'if deadline else None' in script
+    assert '2400<seconds' not in script and 'Decimal("2.80")' not in script

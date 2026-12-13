@@ -41,6 +41,11 @@ def report_stage(stage):
     print("ANVIL_WORKER_STAGE="+stage,flush=True)
     telemetry_emit("stage",rank=0,stage=stage)
 
+def report_progress(role,phase,done,total,manual):
+    telemetry_emit("progress",rank=0,stage=role+"_"+phase,done=done,total=total)
+    if manual and phase.startswith("optimizer"):
+        print(f"ANVIL_TRAINING_PROGRESS={role}:{phase}:{done}/{total}",flush=True)
+
 def admit_replay(role,snapshot,contract,expected):
     from transformers import AutoTokenizer,MistralCommonBackend
     report_stage("replay_"+role+"_tokenizer")
@@ -56,7 +61,7 @@ def admit_replay(role,snapshot,contract,expected):
     print("CTDE_SEQUENTIAL_ADMITTED="+role,flush=True)
     return replay
 
-def run(plan,expected_ref,root):
+def run(plan,expected_ref,root,*,manual_operator=False):
     report_stage("cuda_probe")
     import torch
     if digest(plan)!=expected_ref or plan["schema"]!="anvil.ctde-sequential-worker.v1" or plan.get("training_runtime_ref")!=TRAINING_RUNTIME_REF:
@@ -79,8 +84,12 @@ def run(plan,expected_ref,root):
         raise PermissionError("exact 96 GB Blackwell GPU required")
     if plan["pod_id"]!=os.environ.get("RUNPOD_POD_ID") or not re.fullmatch(r"[A-Za-z0-9]{4,40}",plan["pod_id"]):
         raise PermissionError("Pod identity differs")
-    deadline=datetime.fromisoformat(plan["deadline"])
-    if deadline.tzinfo is None or deadline<=datetime.now(timezone.utc):
+    if manual_operator != (plan.get("manual_operator") is True):
+        raise PermissionError("manual execution mode differs")
+    if not manual_operator and plan.get("deadline") is None:
+        raise PermissionError("automated worker requires deadline")
+    deadline=datetime.fromisoformat(plan["deadline"]) if plan.get("deadline") else None
+    if deadline is not None and (deadline.tzinfo is None or deadline<=datetime.now(timezone.utc)):
         raise PermissionError("worker lease expired")
     protocol=json.loads((ROOT/"configs/research/anvil_ctde_acceptance.json").read_bytes())
     seeds=protocol["training_seeds"]
@@ -94,9 +103,10 @@ def run(plan,expected_ref,root):
     retention=retained_scope(plan) if retained else RETENTION
     if opportunity and (not retained or campaign.episodes_per_role!=1 or campaign.epochs!=1):
         raise PermissionError("opportunity campaign requires exact retained one-round scope")
-    training_deadline=deadline-timedelta(seconds=retention["export_reserve_seconds"]+retention["review_seconds"]) if retained else deadline
+    training_deadline=(deadline-timedelta(seconds=retention["export_reserve_seconds"]+retention["review_seconds"])
+        if retained and not manual_operator else deadline)
     def authorize(ref,phase):
-        return ref==campaign.ref and datetime.now(timezone.utc)<training_deadline
+        return ref==campaign.ref and (training_deadline is None or datetime.now(timezone.utc)<training_deadline)
     if plan["registry_ref"]!=registry_digest():raise PermissionError("registry differs")
     manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
     if digest(manifest)!=plan["model_manifest_ref"]:raise PermissionError("model manifest differs")
@@ -115,8 +125,15 @@ def run(plan,expected_ref,root):
     from anvil_ctde_sequential_models import checkpoint_budget
     if disk_usage(root).free<checkpoint_budget(manifest,1)+57_704_195_176:
         raise RuntimeError("local scratch insufficient for staging plus checkpoint")
-    if "export" in plan or datetime.now(timezone.utc)>=training_deadline:
+    if "export" in plan or training_deadline is not None and datetime.now(timezone.utc)>=training_deadline:
         raise PermissionError("invalid export scope or insufficient training window")
+    recovery=None
+    if manual_operator:
+        from hephaestus.state.anvil_manual_recovery import RecoveryRecords
+        activation=os.environ["ANVIL_LIVE_ACTIVATION"]
+        if not re.fullmatch(r"[a-f0-9]{40}",activation) or not retained or not opportunity:
+            raise PermissionError("manual retained recovery scope differs")
+        recovery=RecoveryRecords(volume.mount_path/"anvil-recovery"/activation,plan,resume=plan.get("resume") is True)
     report_stage("model_staging")
     local_cache=root/"base-cache"
     stage=stage_cached_population(manifest,local_cache,volume=volume,deadline=training_deadline,
@@ -142,7 +159,7 @@ def run(plan,expected_ref,root):
             and manifest[r]["revision"]==s.revision
             and p==local_cache/("models--"+s.model_id.replace("/","--"))/"snapshots"/s.revision),
         checkpoint_verifier=checkpoint_verifier,
-        progress=lambda role,phase,done,total:telemetry_emit("progress",rank=0,stage=role+"_"+phase,done=done,total=total))
+        progress=lambda role,phase,done,total: report_progress(role,phase,done,total,manual_operator))
     replay={r:admit_replay(r,specialists.snapshots[r],contract,plan["replay_refs"][r]) for r in ROLES}
     torch.manual_seed(campaign.seed)
     torch.set_num_threads(2)
@@ -150,14 +167,26 @@ def run(plan,expected_ref,root):
                           "evaluator_prompt_date":EVALUATOR_REPLAY_DATE,"training_runtime_ref":TRAINING_RUNTIME_REF}
     if opportunity:execution_binding["opportunity_protocol_ref"]=opportunity
     execution_ref=digest(execution_binding)
-    runtime=SequentialRuntime(root/"weights",load_actor=specialists,execution_ref=execution_ref,
+    runtime_type=SequentialRuntime;runtime_options={}
+    if manual_operator:
+        from hephaestus.training.anvil_manual_runtime import ManualSequentialRuntime
+        from anvil_ctde_manual_persistence import ManualCheckpointStore
+        store=ManualCheckpointStore(root,volume.mount_path/"anvil-ctde-population-exports-v1"/activation,
+            retention["maximum_export_bytes"],deadline)
+        runtime_type=ManualSequentialRuntime
+        runtime_options=dict(role_memory=memory["roles"],recovery=recovery,retain_role=store.retain,restore_role=store.restore)
+    runtime=runtime_type(root/"weights",load_actor=specialists,execution_ref=execution_ref,
                              activation_checkpointing=True,verify_reload=True,training_runtime_ref=TRAINING_RUNTIME_REF,
-                             report=lambda role,phase:report_stage(role+"_"+phase),checkpoint_verifier=checkpoint_verifier)
+                             report=lambda role,phase:report_stage(role+"_"+phase),checkpoint_verifier=checkpoint_verifier,**runtime_options)
     journal=CooperativeJournal(SQLiteStateRepository(root/"state.sqlite"),FileSystemArtifactStore(root/"objects"))
     critic=CentralCritic(len(CooperativeEpisode(NeuralSandbox(specs[0])).critic_features()))
     options=dict(initial=specialists.initial,runtime=runtime,critic=critic,
         curriculum=AdaptiveCurriculum(seed=campaign.seed),role_replay=replay,journal=journal,authorize=authorize)
-    if opportunity:
+    if manual_operator:
+        from hephaestus.training.anvil_manual_campaign import ManualOpportunityCampaign
+        study=ManualOpportunityCampaign(campaign,**options,opportunity_protocol_ref=opportunity,recovery=recovery,
+            report_opportunity=lambda **row:telemetry_emit("opportunity",rank=0,**row))
+    elif opportunity:
         study=OpportunitySequentialCampaign(campaign,**options,opportunity_protocol_ref=opportunity,
             report_opportunity=lambda **row:telemetry_emit("opportunity",rank=0,**row))
     else:study=SequentialCTDECampaign(campaign,**options)
@@ -179,7 +208,8 @@ def run(plan,expected_ref,root):
         stream.write(canonical(compact));stream.flush();os.fsync(stream.fileno())
     export=None
     if retained:
-        if datetime.now(timezone.utc)>=deadline-timedelta(seconds=retention["review_seconds"]):
+        export_deadline=(deadline-timedelta(seconds=retention["review_seconds"]) if not manual_operator else deadline)
+        if export_deadline is not None and datetime.now(timezone.utc)>=export_deadline:
             raise TimeoutError("no remaining population export window")
         report_stage("population_export")
         activation=os.environ["ANVIL_LIVE_ACTIVATION"]
@@ -188,7 +218,7 @@ def run(plan,expected_ref,root):
         frontier_ref=compact["document"]["frontier_ref"]
         export=export_population(root=root,journal=journal,frontier_ref=frontier_ref,
             destination=destination,maximum_bytes=retention["maximum_export_bytes"],
-            deadline=deadline-timedelta(seconds=retention["review_seconds"]),
+            deadline=export_deadline,resume_existing=manual_operator,
             progress=lambda **row:telemetry_emit("cache",rank=0,stage="population_export",**row))
         validate_export_receipt(export,frontier_ref=frontier_ref,activation=activation,maximum_bytes=retention["maximum_export_bytes"])
     report_stage("evidence_ready")
@@ -203,12 +233,14 @@ if __name__=="__main__":
     p.add_argument("--plan",type=Path,required=True)
     p.add_argument("--expected-plan-ref",required=True)
     p.add_argument("--root",type=Path,required=True)
+    p.add_argument("--manual-operator",action="store_true")
     a=p.parse_args()
     try:
-        print("CTDE_SEQUENTIAL_REAL_RESULT="+json.dumps(run(json.loads(a.plan.read_bytes()),a.expected_plan_ref,a.root)),flush=True)
+        print("CTDE_SEQUENTIAL_REAL_RESULT="+json.dumps(run(json.loads(a.plan.read_bytes()),a.expected_plan_ref,a.root,manual_operator=a.manual_operator)),flush=True)
     except Exception as exc:
         from anvil_live_pod_gateway import report_worker_error
         report_worker_error(exc)
+        if a.manual_operator:print("ANVIL_MANUAL_FAILURE_DETAIL="+str(exc),file=sys.stderr,flush=True)
         from anvil_live_pod_gateway import diagnostic_reason
         telemetry_emit("failure",rank=0,reason=diagnostic_reason(str(exc).encode(),"nonzero_exit"),exception=type(exc).__name__)
         for frame in traceback.extract_tb(exc.__traceback__)[-12:]:

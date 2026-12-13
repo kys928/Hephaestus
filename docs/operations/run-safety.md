@@ -31,3 +31,7 @@ On 2026-10-31, [PR #157](https://github.com/kys928/Hephaestus/pull/157) retired 
 ## Do not overclaim
 
 Internal R10 finished 45/45 native steps, 5/5 CUDA model roles and 96/96 target updates. This does not authorize other runs, prove general model improvement, satisfy independent original-private-data contamination checks or enable unrestricted autonomous dispatch. External certification remains tracked by [#102](https://github.com/kys928/Hephaestus/issues/102); prospective improvement belongs to [#152](https://github.com/kys928/Hephaestus/issues/152).
+
+## Explicit owner-operated Anvil manual training exception (2026-12-13)
+
+When the owner personally provisions and operates an existing Pod and explicitly invokes the manual retained training launcher, the owner controls its financial budget and termination. The launcher must not impose an unrequested deadline or cost limit; optional limits are owner-selected. This is not authorization for an agent, provider controller, scheduled workflow, or autonomous allocation to spend without the original requirements above. All immutable model/data/replay/retention and promotion rules remain in force. See [manual recovery](../scientific-reports/anvil-manual-training-recovery-20261213.md).

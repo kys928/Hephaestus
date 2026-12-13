@@ -68,7 +68,7 @@ def verify_export(destination,expected_ref):
         list(pool.map(verify,sorted(doc["files"].items(),key=lambda x:-x[1]["bytes"])))
     return doc
 
-def parallel_transfer(source,destination,files,*,workers=None,deadline=None,progress=lambda **_:None,restore=False):
+def parallel_transfer(source,destination,files,*,workers=None,deadline=None,progress=lambda **_:None,restore=False,resume_existing=False):
     """One source pass plus one destination readback per file, bounded workers.
     Publication is owned by the caller and only follows every successful future.
     """
@@ -98,7 +98,10 @@ def parallel_transfer(source,destination,files,*,workers=None,deadline=None,prog
         name,item=pair;check()
         rel=safe_relative(name)
         target=destination/("state.sqlite" if restore and name=="export-state.sqlite" else rel)
-        copy_verified(source/rel,target,item,copied=on_copy,readback=on_verify,check=check)
+        if resume_existing and target.exists():
+            if hash_file(source/rel,progress=on_copy,check=check)!=item or hash_file(target,progress=on_verify,check=check)!=item:
+                raise PermissionError("existing recovery member differs; preserve for inspection")
+        else:copy_verified(source/rel,target,item,copied=on_copy,readback=on_verify,check=check)
         with lock:finished+=1;report(True)
     with ThreadPoolExecutor(max_workers=count) as pool:
         futures=[pool.submit(transfer,pair) for pair in sorted(files.items(),key=lambda x:-x[1]["bytes"])]
@@ -113,11 +116,11 @@ def parallel_transfer(source,destination,files,*,workers=None,deadline=None,prog
     return {"workers":count,"source_bytes_read":done,"destination_bytes_read":verified,
             "files":finished,"seconds":round(monotonic()-start,3)}
 
-def export_population(*,root,journal,frontier_ref,destination,maximum_bytes,deadline=None,progress=lambda **_:None):
+def export_population(*,root,journal,frontier_ref,destination,maximum_bytes,deadline=None,progress=lambda **_:None,resume_existing=False):
     root=Path(root).resolve(strict=True)
     destination=Path(destination)
     if (destination.resolve()!=destination or destination.is_relative_to(root) or root.is_relative_to(destination)
-            or destination.exists() or destination.is_symlink() or type(maximum_bytes) is not int or maximum_bytes<=0):
+            or (destination.exists() and not resume_existing) or destination.is_symlink() or type(maximum_bytes) is not int or maximum_bytes<=0):
         raise PermissionError("fresh isolated bounded export required")
     frontier=journal.read(frontier_ref)
     if frontier.get("schema")!="anvil.ctde-sequential-frontier.v1" or frontier.get("next_epoch",0)<1 or set(frontier["current"])!=set(ROLES):
@@ -153,8 +156,12 @@ def export_population(*,root,journal,frontier_ref,destination,maximum_bytes,dead
                 files[f.relative_to(root).as_posix()]=item
         total=sum(x["bytes"] for x in files.values())
         if total>maximum_bytes:raise PermissionError("persistent artifact byte ceiling exceeded")
-        destination.mkdir(parents=True,exist_ok=False)
-        transfer=parallel_transfer(root,destination,files,deadline=deadline,progress=progress)
+        destination.mkdir(parents=True,exist_ok=resume_existing)
+        if resume_existing:
+            if (destination/"population.json").exists():raise PermissionError("population already published")
+            if any(f.is_symlink() or f.is_file() and f.relative_to(destination).as_posix() not in files for f in destination.rglob("*")):
+                raise PermissionError("unexpected existing export member")
+        transfer=parallel_transfer(root,destination,files,deadline=deadline,progress=progress,resume_existing=resume_existing)
         doc={"schema":"anvil.ctde-population-export.v1","frontier_ref":frontier_ref,
             "campaign_id":frontier["campaign_id"],"current":frontier["current"],
             "files":files,"total_bytes":total,"maximum_bytes":maximum_bytes,

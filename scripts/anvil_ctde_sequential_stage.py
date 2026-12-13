@@ -120,7 +120,7 @@ def _copy_cached_population(manifest,cache,*,volume,deadline,progress,workers,ex
         src,dst,item=task;remaining=item["bytes"];h=sha256()
         with open_regular(src,remaining) as inp,dst.open("xb") as out:
             while remaining:
-                if stop.is_set() or datetime.now(timezone.utc)>=deadline:raise TimeoutError("population staging deadline")
+                if stop.is_set() or deadline is not None and datetime.now(timezone.utc)>=deadline:raise TimeoutError("population staging deadline")
                 block=inp.read(min(remaining,8<<20))
                 if not block:raise ValueError("model payload truncated")
                 h.update(block);out.write(block);remaining-=len(block)
