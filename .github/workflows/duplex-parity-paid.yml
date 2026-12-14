@@ -10,7 +10,7 @@ concurrency:
 jobs:
   admit:
     # Bound to this single push; subsequent pushes and reruns cannot allocate.
-    if: github.repository == 'kys928/Hephaestus' && github.run_attempt == 1 && github.event.before == '9dda5b856b23bc6cf74e3bde7ad3f19ad031f198'
+    if: github.repository == 'kys928/Hephaestus' && github.run_attempt == 1 && github.event.before == 'c95f0b2d5e8183f5423fc721836ef658ee61c9c7'
     runs-on: ubuntu-latest
     timeout-minutes: 13
     env:
@@ -22,13 +22,13 @@ jobs:
           set -euo pipefail
           python - <<'PY'
           import json,os,time,urllib.request
-          base='https://api.github.com/repos/kys928/Hephaestus/actions/runs/49257678905'
+          base='https://api.github.com/repos/kys928/Hephaestus/actions/runs/49258140840'
           def get(url):
               req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
               with urllib.request.urlopen(req,timeout=12) as r:return json.load(r)
           for i in range(70):
               run=get(base)
-              assert run['head_sha']=='9dda5b856b23bc6cf74e3bde7ad3f19ad031f198' and run['head_branch']=='ops/duplex-parity-20261214' and run['run_attempt']==1
+              assert run['head_sha']=='c95f0b2d5e8183f5423fc721836ef658ee61c9c7' and run['head_branch']=='ops/duplex-parity-20261214' and run['run_attempt']==1
               if run['status']=='completed':
                   if run['conclusion']!='success':raise SystemExit('offline qualification failed; zero paid pods')
                   break
@@ -68,6 +68,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD:ops/duplex_parity_controller.py)" = b1455abdb7b456bb80e57a1c0914e0c19b7dfc43
+          test "$(git rev-parse HEAD:ops/duplex_parity_controller.py)" = 8b81cb064e06de585887bd567293ca27aede622f
           python -m py_compile ops/duplex_parity_controller.py ops/verified_artifact_cache_worker.py ops/verified_artifact_admission.py
           python -u ops/duplex_parity_controller.py
