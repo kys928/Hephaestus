@@ -316,10 +316,9 @@ printf '%s  %s\n' '8fe25b7c7456ea1220f3a0b341ce9ea3b8888edb754eb50617e3f67e78483
 python -c 'import torch; assert torch.__version__=="2.10.0+cu128" and torch.version.cuda=="12.8" and torch.cuda.device_count()==1 and torch.cuda.is_bf16_supported() and torch.cuda.get_device_properties(0).total_memory>=90000000000 and torch.cuda.get_device_name(0)=="NVIDIA RTX PRO 6000 Blackwell Server Edition"'
 # Dependencies outside the pinned image are restricted to native inference.
 timeout 100s bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates libportaudio2 libsndfile1' > "$out/os-setup.log" 2>&1
-python -m pip install --no-cache-dir --disable-pip-version-check --quiet virtualenv==20.32.0
-python -m virtualenv --system-site-packages env
-PY="$scratch/env/bin/python"
-"$PY" -m pip install --no-cache-dir --disable-pip-version-check --quiet numpy==2.1.3 safetensors==0.4.5 sentencepiece==0.2.0 soundfile==0.14.0 requests==2.34.2 huggingface-hub==0.24.7 einops==0.7.0 sounddevice==0.5.0 sphn==0.1.12 aiohttp==3.10.11 pyloudnorm==0.2.0 scipy==1.18.1
+PY=$(command -v python)
+"$PY" -m pip --version
+"$PY" -m pip install --no-cache-dir --disable-pip-version-check --break-system-packages --quiet numpy==2.1.3 safetensors==0.4.5 sentencepiece==0.2.0 soundfile==0.14.0 requests==2.34.2 huggingface-hub==0.24.7 einops==0.7.0 sounddevice==0.5.0 sphn==0.1.12 aiohttp==3.10.11 pyloudnorm==0.2.0 scipy==1.18.1
 "$PY" -m pip freeze > "$out/environment.lock"
 "$PY" -c 'import torch, numpy, soundfile, pyloudnorm, sphn; assert torch.__version__=="2.10.0+cu128"'
 git init source
