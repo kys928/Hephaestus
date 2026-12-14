@@ -8,31 +8,71 @@ fingerprint is asserted.
 from pathlib import Path
 from hephaestus.training.anvil_sequential import tensor_fingerprint
 
-def verify_saved_model(model,path):
+
+def _canonical_saved_name(name, state):
+    """Translate known HF Mistral3 serialization prefixes to model state keys.
+
+    Mistral3ForConditionalGeneration.save_pretrained() serializes the nested
+    language model without the outer wrapper prefix. The cold-loaded module's
+    state_dict includes that wrapper. Keep this mapping explicit and reject
+    ambiguity rather than accepting suffix-only matches.
+    """
+    if name in state:
+        return name
+    replacements = (
+        ("language_model.model.", "model.language_model."),
+        ("language_model.lm_head.", "lm_head."),
+    )
+    matches = [
+        target + name[len(source):]
+        for source, target in replacements
+        if name.startswith(source) and target + name[len(source):] in state
+    ]
+    if len(matches) != 1:
+        raise PermissionError("unexpected serialized tensor name: " + name)
+    return matches[0]
+
+
+def verify_saved_model(model, path):
     import torch
     from safetensors import safe_open
-    directory=Path(path)/"model"
-    files=sorted(directory.glob("*.safetensors"))
-    if not files:raise PermissionError("sealed model has no safetensors")
-    state=model.state_dict()
-    seen=set();stored_aliases=set()
-    def alias(t):
-        return (str(t.device),t.untyped_storage().data_ptr(),t.storage_offset(),
-                tuple(t.shape),tuple(t.stride()),str(t.dtype))
+
+    directory = Path(path) / "model"
+    files = sorted(directory.glob("*.safetensors"))
+    if not files:
+        raise PermissionError("sealed model has no safetensors")
+    state = model.state_dict()
+    seen = set()
+    stored_aliases = set()
+
+    def alias(tensor):
+        return (
+            str(tensor.device), tensor.untyped_storage().data_ptr(),
+            tensor.storage_offset(), tuple(tensor.shape),
+            tuple(tensor.stride()), str(tensor.dtype),
+        )
+
     for file in files:
-        if file.is_symlink():raise PermissionError("linked model tensor file")
-        with safe_open(str(file),framework="pt",device="cpu") as reader:
-            for name in reader.keys():
-                if name in seen or name not in state:
-                    raise PermissionError("unexpected or duplicate serialized tensor")
-                saved=reader.get_tensor(name)
-                actual=state[name]
-                if (saved.shape!=actual.shape or saved.dtype!=actual.dtype
-                        or tensor_fingerprint(saved)!=tensor_fingerprint(actual)):
-                    raise ValueError("cold-loaded tensor differs from sealed tensor: "+name)
-                seen.add(name);stored_aliases.add(alias(actual))
-                del saved,actual
+        if file.is_symlink():
+            raise PermissionError("linked model tensor file")
+        with safe_open(str(file), framework="pt", device="cpu") as reader:
+            for saved_name in reader.keys():
+                name = _canonical_saved_name(saved_name, state)
+                if name in seen:
+                    raise PermissionError("duplicate serialized tensor after name mapping: " + name)
+                saved = reader.get_tensor(saved_name)
+                actual = state[name]
+                if (saved.shape != actual.shape or saved.dtype != actual.dtype
+                        or tensor_fingerprint(saved) != tensor_fingerprint(actual)):
+                    raise ValueError("cold-loaded tensor differs from sealed tensor: " + saved_name)
+                seen.add(name)
+                stored_aliases.add(alias(actual))
+                del saved, actual
+
     # HF can omit exact tied aliases, but not independently stored state.
-    if not seen or any(alias(t) not in stored_aliases for n,t in state.items() if n not in seen):
+    if not seen or any(
+        alias(tensor) not in stored_aliases
+        for name, tensor in state.items() if name not in seen
+    ):
         raise PermissionError("cold-loaded tensor roster differs from sealed model")
     return tensor_fingerprint(state)
