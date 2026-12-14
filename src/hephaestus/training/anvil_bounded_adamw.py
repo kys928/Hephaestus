@@ -53,6 +53,27 @@ def worker_count(available,cores,*,maximum=8):
     if count<1:raise RuntimeError("insufficient reclaimable host memory for one bounded AdamW worker")
     return int(count)
 
+def verification_workers(path):
+    """Read-only mmap verification is not a full AdamW update.
+
+    Release clean checkpoint pages first; a shard has at most 256 MiB
+    moment payload. Budget 1 GiB per verifier plus 1 GiB reserve.
+    Keep the stricter 8 GiB reserve for actual optimizer updates.
+    """
+    import gc
+    gc.collect()
+    available=host_memory()[1]
+    if available<HOST_RESERVE+WORKER_BYTES:
+        for f in Path(path).rglob("*"):
+            if f.is_file() and not f.is_symlink():drop_file_cache(f)
+        gc.collect()
+        available=host_memory()[1]
+    count=min(4,max(1,available_cores()//2),(available-GIB)//WORKER_BYTES)
+    if count<1:raise RuntimeError("insufficient host memory for bounded checkpoint reader")
+    print("ANVIL_CHECKPOINT_VERIFY_WORKERS="+json.dumps({"workers":int(count),
+          "available_bytes":available}),flush=True)
+    return int(count)
+
 def tiles(shape,cap,prefix=()):
     """Bound logical slice size even for a noncontiguous matrix or gradient."""
     if not shape:
@@ -177,7 +198,7 @@ class BoundedCPUAdamW:
             del state
             drop_file_cache(cls._shard_path(root,i))
         # mmap permits streaming reads; cap concurrent mapped working sets.
-        count=worker_count(host_memory()[1],available_cores(),maximum=4)
+        count=verification_workers(path)
         with ThreadPoolExecutor(max_workers=count) as pool:list(pool.map(verify,range(len(doc["layout"]))))
         return digest(doc)
 

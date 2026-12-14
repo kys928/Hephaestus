@@ -197,6 +197,10 @@ class SequentialRuntime:
         if self.training_runtime_ref and actor.identity.role=="judge":return judge_fp32(actor)
         return nullcontext()
 
+    def _checkpoint_sealed(self,checkpoint,receipt,expected):
+        """Optional manual durability hook, before cold reload."""
+        return None
+
     def _optimize(self,actor,optimizer,records,replay,rows):
         return optimize_role(actor,optimizer,records,rows,replay_admission=replay.admits)
 
@@ -257,6 +261,7 @@ class SequentialRuntime:
                 del actor,optimizer
                 actor=None;optimizer=None
                 self.release()
+                self._checkpoint_sealed(checkpoint,receipt,expected)
                 self.report(identity.role,"checkpoint_restore")
                 updated=PolicyIdentity(identity.role,checkpoint["policy_ref"])
                 self.verify(updated)
@@ -265,7 +270,13 @@ class SequentialRuntime:
                 actor=self._load(updated,not bounded)
                 actor.reference=None
                 if bounded:
-                    observed=(tensor_fingerprint(actor.model.state_dict()),optimizer_class.verify_checkpoint(self.path(updated)))
+                    model_observed=tensor_fingerprint(actor.model.state_dict())
+                    # Never keep a reloaded model resident while mmap-reading
+                    # the complete optimizer. These are independent proofs.
+                    del actor
+                    actor=None
+                    self.release()
+                    observed=(model_observed,optimizer_class.verify_checkpoint(self.path(updated)))
                 else:
                     optimizer=CPUAdamW(actor.model,**self.adamw)
                     state=torch.load(self.path(updated)/"optimizer.pt",map_location="cpu",weights_only=True)

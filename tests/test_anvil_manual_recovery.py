@@ -138,3 +138,44 @@ def test_persisted_role_binding_mismatch_never_reoptimizes(tmp_path):
     replay=SimpleNamespace(admits=lambda rows:True,manifest_ref="sha256:"+"b"*64)
     with pytest.raises(PermissionError,match="refusing to retrain"):
         runtime.update(identity,[(Record(),.1)],replay,[{"input_ids":[1]}],restore_optimizer=False)
+
+
+def test_sealed_update_recovers_after_cold_verification_failure(tmp_path,monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]/"scripts"))
+    from anvil_ctde_manual_persistence import ManualCheckpointStore
+    from hephaestus.training import anvil_bounded_adamw as bounded
+    monkeypatch.setattr(bounded,"host_memory",lambda:(94_000_000_000,80*1024**3))
+    monkeypatch.setattr(bounded,"available_cores",lambda:16)
+    remote=tmp_path/"archive";export=tmp_path/"export"
+    def build(root,resume):
+        root.mkdir()
+        old=fixture(root,sequential=True,epochs=1,opportunity=True)
+        recovery=RecoveryRecords(remote,plan(),resume=resume)
+        store=ManualCheckpointStore(root,export,64*1024**2)
+        old.runtime=ManualSequentialRuntime(root/"weights",load_actor=old.runtime.load_actor,
+            execution_ref=OPPORTUNITY_REF,adamw={"lr":.01},activation_checkpointing=False,
+            verify_reload=True,role_memory={r:{"estimated_fp32_weights_bytes":4} for r in ROLES},
+            recovery=recovery,retain_role=store.retain,restore_role=store.restore,bounded_optimizer=True)
+        return manual(old,recovery,recover_only=resume)
+    first=build(tmp_path/"first",False)
+    verify=bounded.BoundedCPUAdamW.verify_checkpoint
+    def fail(cls,path):raise RuntimeError("interrupted read-only verification")
+    with monkeypatch.context() as m:
+        m.setattr(bounded.BoundedCPUAdamW,"verify_checkpoint",classmethod(fail))
+        with pytest.raises(RuntimeError,match="interrupted read-only"):
+            first.run([spec()])
+    pending=[d for d in first.recovery.documents.values() if d["schema"]=="anvil.manual-sealed-update.v1"]
+    assert len(pending)==1 and pending[0]["receipt"]["role"]=="judge"
+    ref=pending[0]["checkpoint"]["policy_ref"]
+    assert (export/"weights"/("policy-"+ref[7:])/"manifest.json").is_file()
+    assert not any(d["schema"]=="anvil.manual-role-update.v1" for d in first.recovery.documents.values())
+    resumed=build(tmp_path/"second",True)
+    loaded=[];loader=resumed.runtime.load_actor
+    resumed.runtime.load_actor=lambda ident,training:(loaded.append((ident.role,training)) or loader(ident,training))
+    result=resumed.run([spec()])[0]
+    assert ("judge",False) in loaded and ("judge",True) not in loaded
+    assert result["roles"]["judge"]["policy_ref"]==ref
+    record=resumed.journal.read(result["roles"]["judge"]["receipt_ref"])
+    assert record["checkpoint"]["tensor_fingerprints"]==pending[0]["expected"]
+    assert record["checkpoint"]["pre_save_tensor_fingerprints_verified"] is True
+    assert result["actual_actor_optimizer_updates"]==5

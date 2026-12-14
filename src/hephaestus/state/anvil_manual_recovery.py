@@ -8,8 +8,10 @@ LEGACY_ID="b99b7440abf1491a9385245636890aa8097ba021"
 LEGACY_PLAN_REF="sha256:6016d5670d3883b0230373c85c3166b394f52611d1fe3674772658cdb181d798"
 # Exact successful real update observed in the operator's December 13 log.
 PERSISTED_JUDGE_REF="sha256:de22aa4efb5492ad02a8e0c6edd2747d8dfe3a6062155127fe65c0bff67de308"
+PERSISTED_DIAGNOSIS_REF="sha256:6ea615f84e0c18e2fd994af435b6fee49e6843326a0830971c985293666ee22e"
+SEALED_PLANNER_REF="sha256:bad20aa6fa09ff57653cb9ee75f8d8fc247915b12ca72cbdf528c08cdfb33178"
 SCHEMAS={"anvil.cooperative-trajectory.v1","anvil.ctde-counterfactual-branch.v1",
-         "anvil.ctde-credit.v1","anvil.manual-role-update.v1"}
+         "anvil.ctde-credit.v1","anvil.manual-role-update.v1","anvil.manual-sealed-update.v1"}
 
 def scientific_binding(plan):
     return {k:plan[k] for k in ("schema","sku","campaign","protocol_ref","registry_ref",

@@ -105,7 +105,7 @@ jobs:
           HF_HUB_OFFLINE: '1'
           TRANSFORMERS_OFFLINE: '1'
         run: |
-          python -m pytest -q -s tests/test_runpod_rejection_diagnostics.py tests/test_runpod_v2_lifecycle.py tests/test_external_allocation_recovery.py tests/test_anvil_watchdog_fence.py tests/test_anvil_judge_fp32_candidate.py tests/test_anvil_judge_fp32_receipts.py tests/test_anvil_judge_length_coverage.py tests/test_anvil_judge_length_receipts.py tests/test_anvil_integrated_training_runtime.py tests/test_anvil_ctde_sequential.py tests/test_anvil_manual_recovery.py tests/test_anvil_bounded_adamw.py tests/test_anvil_cached_replay.py
+          python -m pytest -q -s tests/test_runpod_rejection_diagnostics.py tests/test_runpod_v2_lifecycle.py tests/test_external_allocation_recovery.py tests/test_anvil_watchdog_fence.py tests/test_anvil_judge_fp32_candidate.py tests/test_anvil_judge_fp32_receipts.py tests/test_anvil_judge_length_coverage.py tests/test_anvil_judge_length_receipts.py tests/test_anvil_integrated_training_runtime.py tests/test_anvil_ctde_sequential.py tests/test_anvil_manual_recovery.py tests/test_anvil_bounded_adamw.py tests/test_anvil_cached_replay.py tests/test_anvil_checkpoint_salvage.py
           echo 'GPU_PODS_CREATED=0'
 
   anvil-cooperative-training-image-build:
@@ -138,18 +138,18 @@ jobs:
       - name: Assemble dedicated immutable runtime on CPU
         run: |
           PYTHONPATH=src:scripts python scripts/anvil_ctde_image_build.py "$RUNNER_TEMP/anvil-image-context" "$RUNNER_TEMP/ctde-overlay/overlay.tar.gz"
-          docker build --platform linux/amd64 --network none --file deploy/anvil-runtime.Dockerfile --tag "ghcr.io/kys928/hephaestus-anvil-runtime:cached-likelihood-resume-$GITHUB_SHA" "$RUNNER_TEMP/anvil-image-context"
+          docker build --platform linux/amd64 --network none --file deploy/anvil-runtime.Dockerfile --tag "ghcr.io/kys928/hephaestus-anvil-runtime:sealed-checkpoint-resume-$GITHUB_SHA" "$RUNNER_TEMP/anvil-image-context"
       - name: Run actual baked setup in network isolation
         run: |
-          docker run --rm --network none --platform linux/amd64 --entrypoint python "ghcr.io/kys928/hephaestus-anvil-runtime:cached-likelihood-resume-$GITHUB_SHA" /opt/anvil-runtime/source/scripts/qualify_anvil_baked_runtime.py
+          docker run --rm --network none --platform linux/amd64 --entrypoint python "ghcr.io/kys928/hephaestus-anvil-runtime:sealed-checkpoint-resume-$GITHUB_SHA" /opt/anvil-runtime/source/scripts/qualify_anvil_baked_runtime.py
       - name: Test actual baked likelihood implementation in network isolation
         run: |
           python -m pip install -q --target "$RUNNER_TEMP/qa-python" pytest==8.4.2
-          docker run --rm --network none --platform linux/amd64 --entrypoint python -e PYTHONPATH=/opt/anvil-runtime/overlay:/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/qa-python -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -v "$PWD/tests:/qa:ro" -v "$PWD/docs:/docs:ro" -v "$PWD/configs:/configs:ro" -v "$PWD/scripts:/scripts:ro" -v "$RUNNER_TEMP/qa-python:/qa-python:ro" "ghcr.io/kys928/hephaestus-anvil-runtime:cached-likelihood-resume-$GITHUB_SHA" -c 'import torch,pytest,transformers,hephaestus.llm.anvil_ctde_actor as m; assert m.__file__.startswith("/opt/anvil-runtime/source/"); assert torch.__version__=="2.8.0+cu128" and transformers.__version__=="5.6.2" and not torch.cuda.is_available(); raise SystemExit(pytest.main(["-q","-p","no:cacheprovider","/qa/test_anvil_likelihood_memory.py","/qa/test_anvil_phi3_likelihood.py","/qa/test_anvil_likelihood_diagnostics.py","/qa/test_anvil_judge_numerics.py","/qa/test_anvil_judge_numerics_receipts.py","/qa/test_anvil_judge_fp32_candidate.py","/qa/test_anvil_judge_fp32_receipts.py","/qa/test_runpod_rejection_diagnostics.py","/qa/test_anvil_judge_length_coverage.py","/qa/test_anvil_judge_length_receipts.py","/qa/test_anvil_integrated_training_runtime.py","/qa/test_anvil_ctde_sequential.py","/qa/test_anvil_manual_recovery.py","/qa/test_anvil_bounded_adamw.py","/qa/test_anvil_cached_replay.py"]))'
+          docker run --rm --network none --platform linux/amd64 --entrypoint python -e PYTHONPATH=/opt/anvil-runtime/overlay:/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/qa-python -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 -v "$PWD/tests:/qa:ro" -v "$PWD/docs:/docs:ro" -v "$PWD/configs:/configs:ro" -v "$PWD/scripts:/scripts:ro" -v "$RUNNER_TEMP/qa-python:/qa-python:ro" "ghcr.io/kys928/hephaestus-anvil-runtime:sealed-checkpoint-resume-$GITHUB_SHA" -c 'import torch,pytest,transformers,hephaestus.llm.anvil_ctde_actor as m; assert m.__file__.startswith("/opt/anvil-runtime/source/"); assert torch.__version__=="2.8.0+cu128" and transformers.__version__=="5.6.2" and not torch.cuda.is_available(); raise SystemExit(pytest.main(["-q","-p","no:cacheprovider","/qa/test_anvil_likelihood_memory.py","/qa/test_anvil_phi3_likelihood.py","/qa/test_anvil_likelihood_diagnostics.py","/qa/test_anvil_judge_numerics.py","/qa/test_anvil_judge_numerics_receipts.py","/qa/test_anvil_judge_fp32_candidate.py","/qa/test_anvil_judge_fp32_receipts.py","/qa/test_runpod_rejection_diagnostics.py","/qa/test_anvil_judge_length_coverage.py","/qa/test_anvil_judge_length_receipts.py","/qa/test_anvil_integrated_training_runtime.py","/qa/test_anvil_ctde_sequential.py","/qa/test_anvil_manual_recovery.py","/qa/test_anvil_bounded_adamw.py","/qa/test_anvil_cached_replay.py","/qa/test_anvil_checkpoint_salvage.py"]))'
       - name: Verify default manual SSH startup and training preflight
         run: |
           set -euo pipefail
-          image="ghcr.io/kys928/hephaestus-anvil-runtime:cached-likelihood-resume-$GITHUB_SHA"
+          image="ghcr.io/kys928/hephaestus-anvil-runtime:sealed-checkpoint-resume-$GITHUB_SHA"
           key="$RUNNER_TEMP/manual-key"
           ssh-keygen -q -t ed25519 -N "" -f "$key"
           name=anvil-training-smoke
@@ -171,7 +171,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          image="ghcr.io/kys928/hephaestus-anvil-runtime:cached-likelihood-resume-$GITHUB_SHA"
+          image="ghcr.io/kys928/hephaestus-anvil-runtime:sealed-checkpoint-resume-$GITHUB_SHA"
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$image"
           docker image inspect "$image" --format '{{json .RepoDigests}}' > "$RUNNER_TEMP/repo-digests.json"

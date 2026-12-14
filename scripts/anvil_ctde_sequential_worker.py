@@ -132,15 +132,17 @@ def run(plan,expected_ref,root,*,manual_operator=False):
         raise RuntimeError("local scratch insufficient for staging plus checkpoint")
     if "export" in plan or training_deadline is not None and datetime.now(timezone.utc)>=training_deadline:
         raise PermissionError("invalid export scope or insufficient training window")
-    recovery=None;recover_only=False
+    recovery=None;recover_only=False;sealed_salvage={}
     if manual_operator:
-        from hephaestus.state.anvil_manual_recovery import RecoveryRecords,LEGACY_ID,PERSISTED_JUDGE_REF
+        from hephaestus.state.anvil_manual_recovery import RecoveryRecords,LEGACY_ID,PERSISTED_JUDGE_REF,PERSISTED_DIAGNOSIS_REF,SEALED_PLANNER_REF
         activation=os.environ["ANVIL_LIVE_ACTIVATION"]
         if not re.fullmatch(r"[a-f0-9]{40}",activation) or not retained or not opportunity:
             raise PermissionError("manual retained recovery scope differs")
         recovery=RecoveryRecords(volume.mount_path/"anvil-recovery"/activation,plan,resume=plan.get("resume") is True)
         if activation==LEGACY_ID:
             recovery.require_role_checkpoint("judge",PERSISTED_JUDGE_REF)
+            recovery.require_role_checkpoint("diagnosis",PERSISTED_DIAGNOSIS_REF)
+            sealed_salvage={"planner":SEALED_PLANNER_REF}
             recover_only=True
             print("ANVIL_PERSISTED_JUDGE_REQUIRED="+PERSISTED_JUDGE_REF,flush=True)
     report_stage("model_staging")
@@ -183,7 +185,7 @@ def run(plan,expected_ref,root,*,manual_operator=False):
         store=ManualCheckpointStore(root,volume.mount_path/"anvil-ctde-population-exports-v1"/activation,
             retention["maximum_export_bytes"],deadline)
         runtime_type=ManualSequentialRuntime
-        runtime_options=dict(role_memory=memory["roles"],recovery=recovery,retain_role=store.retain,restore_role=store.restore,bounded_optimizer=True)
+        runtime_options=dict(role_memory=memory["roles"],recovery=recovery,retain_role=store.retain,restore_role=store.restore,bounded_optimizer=True,sealed_salvage=sealed_salvage)
     runtime=runtime_type(root/"weights",load_actor=specialists,execution_ref=execution_ref,
                              activation_checkpointing=True,verify_reload=True,training_runtime_ref=TRAINING_RUNTIME_REF,
                              report=lambda role,phase:report_stage(role+"_"+phase),checkpoint_verifier=checkpoint_verifier,**runtime_options)
