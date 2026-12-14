@@ -1,0 +1,94 @@
+name: Duplex one-shot read-only launch qualification
+on:
+  push:
+    branches: [ops/duplex-parity-20261214]
+    paths: ['.github/workflows/duplex-parity-inspect.yml']
+permissions: {contents: read}
+concurrency:
+  group: duplex-parity-readonly-20261214
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+      RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      RUNPOD_S3_ENDPOINT_URL: ${{ vars.RUNPOD_S3_ENDPOINT_URL }}
+      RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+      RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+    steps:
+      - run: python -m pip install -q requests==2.32.3 boto3==1.35.99
+      - name: Read-only provider inventory and launch prerequisites
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,re,sys
+          from decimal import Decimal
+          from urllib.parse import urlsplit,quote
+          import requests,boto3
+          from botocore.config import Config
+          def require(ok,label):
+              print(label+'='+str(bool(ok)).lower(),flush=True)
+              if not ok: raise ValueError(label)
+          def usd(value):
+              d=Decimal(str(value))
+              if not d.is_finite() or d<0: raise ValueError('bad price')
+              return d
+          try:
+              require(all(os.environ.get(k) for k in ('RUNPOD_API_KEY','RUNPOD_S3_ACCESS_KEY_ID','RUNPOD_S3_SECRET_ACCESS_KEY','RUNPOD_S3_ENDPOINT_URL','RUNPOD_DATACENTER_ID','RUNPOD_NETWORK_VOLUME_ID')),'existing_credentials_present')
+              s=requests.Session()
+              s.headers['Authorization']='Bearer '+os.environ['RUNPOD_API_KEY']
+              def get(path):
+                  r=s.get('https://api.runpod.io/v2/'+path,timeout=15,allow_redirects=False)
+                  r.raise_for_status()
+                  return r.json()
+              def all_items(path,key):
+                  result=[];cursor=None
+                  for i in range(30):
+                      v=get(path+'?limit=1000'+('&cursor='+quote(cursor,safe='') if cursor else ''))
+                      result.extend(v[key])
+                      if not v['pagination']['hasNextPage']:return result
+                      cursor=v['pagination']['nextCursor']
+                      if not cursor:raise ValueError('pagination')
+                  raise ValueError('pagination limit')
+              r=s.post('https://api.runpod.io/graphql',json={'query':'query NativeBudget { myself { clientBalance currentSpendPerHr isAutoPayEnabled } }'},timeout=15,allow_redirects=False)
+              r.raise_for_status()
+              a=r.json()
+              require(not a.get('errors'),'account_query_ok')
+              me=a['data']['myself']
+              require(me['isAutoPayEnabled'] is False,'autopay_off')
+              require(usd(me['clientBalance'])>=Decimal('3'),'balance_at_least_cap')
+              pods=all_items('pods','pods')
+              require(not any(str(x.get('name','')).startswith(('native-diagnostic-','duplex-parity-')) for x in pods),'no_prior_diagnostic_pods')
+              print('other_pod_count='+str(len(pods)))
+              vols=all_items('global-volumes','globalVolumes')
+              require(len(vols)==1 and bool(vols[0]['id']),'unique_global_volume')
+              ep=os.environ['RUNPOD_S3_ENDPOINT_URL'].rstrip('/')
+              u=urlsplit(ep)
+              require(u.scheme=='https' and bool(re.fullmatch(r's3api-[a-z0-9-]+[.]runpod[.]io',u.hostname or '')) and u.netloc==u.hostname and not u.path and not u.query and not u.fragment,'storage_endpoint_valid')
+              c=boto3.client('s3',endpoint_url=ep,region_name=os.environ['RUNPOD_DATACENTER_ID'].lower(),aws_access_key_id=os.environ['RUNPOD_S3_ACCESS_KEY_ID'],aws_secret_access_key=os.environ['RUNPOD_S3_SECRET_ACCESS_KEY'],config=Config(signature_version='s3v4',s3={'addressing_style':'path'},connect_timeout=8,read_timeout=20,retries={'max_attempts':0}))
+              b=os.environ['RUNPOD_NETWORK_VOLUME_ID']
+              obj=c.get_object(Bucket=b,Key='isolated-validation/exp006-r1-48124137689/payload.tar.gz')
+              require(obj['ContentLength']==55840,'historical_payload_size')
+              with obj['Body'] as f:raw=f.read(55841)
+              require(hashlib.sha256(raw).hexdigest()=='1acec76ba4b20d72516726ed447efcfe77bd45072f91e98016a75d7365ded1ce','historical_payload_hash')
+              g=get('catalog/gpus?include=AVAILABILITY&product=POD&cloud=SECURE&count=1')
+              found=[x for x in g['gpus'] if x.get('id')=='NVIDIA RTX PRO 6000 Blackwell Server Edition' and x.get('secure') is True and x.get('memory',0)>=90 and x.get('availability') in ('LOW','MEDIUM','HIGH') and 0<usd(x['price']['secure'])<=Decimal('2.69')]
+              require(bool(found),'exact_blackwell_candidate_within_quote')
+              print('blackwell_hourly_quote_usd='+str(usd(found[0]['price']['secure'])))
+              cc=get('catalog/cpus?include=AVAILABILITY&product=POD&vcpuCount=8')
+              opts=[]
+              for x in cc['cpus']:
+                  if x.get('availability') not in ('LOW','MEDIUM','HIGH') or not x['vcpu']['min']<=8<=x['vcpu']['max'] or not x.get('dataCenters') or not x['id'].lower().startswith(('cpu3c','cpu3g','cpu5c')):continue
+                  try:p=usd(x['price']['securePerVcpu'])*8
+                  except (KeyError,ValueError,TypeError,ArithmeticError):continue
+                  if 0<p<=Decimal('0.60'):opts.append(p)
+              require(bool(opts),'bounded_cpu_candidate')
+              print('cpu_hourly_quote_usd='+str(min(opts)))
+              print('read_only_checks_complete=true')
+          except Exception as e:
+              print('inspect_failure_type='+type(e).__name__)
+              sys.exit(1)
+          PY
