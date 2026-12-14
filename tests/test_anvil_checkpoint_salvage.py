@@ -175,3 +175,81 @@ def test_mistral3_rejects_ambiguous_exact_and_translated_names(mapped_checkpoint
     save_file(serialized, str(directory / "model.safetensors"))
     with pytest.raises(PermissionError, match="ambiguous serialized tensor name"):
         verify_saved_model(model, tmp_path)
+
+
+@pytest.mark.parametrize("legacy_format", [True, False])
+def test_real_mistral3_multimodal_sharded_save_reload(tmp_path, legacy_format):
+    # Exercise the actual Transformers vision-language architecture on CPU.
+    # No model downloads, GPU allocation or optimizer steps.
+    pytest.importorskip("transformers")
+    from transformers import Mistral3Config, AutoModelForImageTextToText
+    from safetensors import safe_open
+    import json
+
+    config = Mistral3Config(
+        text_config={
+            "model_type": "mistral", "vocab_size": 99,
+            "hidden_size": 32, "intermediate_size": 37,
+            "num_hidden_layers": 2, "num_attention_heads": 4,
+            "num_key_value_heads": 2, "head_dim": 8,
+            "max_position_embeddings": 512,
+            "bos_token_id": 2, "eos_token_id": 3, "pad_token_id": 4,
+        },
+        vision_config={
+            "model_type": "pixtral", "hidden_size": 32,
+            "num_hidden_layers": 2, "num_attention_heads": 4,
+            "intermediate_size": 37, "image_size": 30,
+            "patch_size": 6, "num_channels": 3,
+        },
+        image_token_index=1,
+        tie_word_embeddings=False,
+    )
+    original = AutoModelForImageTextToText.from_config(config).eval()
+    directory = tmp_path / "model"
+    original.save_pretrained(
+        directory, max_shard_size="10KB", save_original_format=legacy_format
+    )
+    files = sorted(directory.glob("*.safetensors"))
+    assert len(files) > 1
+    names = set()
+    for file in files:
+        with safe_open(str(file), framework="pt", device="cpu") as reader:
+            keys = set(reader.keys())
+            assert not (names & keys)
+            names.update(keys)
+    index = json.loads((directory / "model.safetensors.index.json").read_text())
+    assert names == set(index["weight_map"])
+    prefixes = (
+        ("language_model.model.", "language_model.lm_head.",
+         "vision_tower.", "multi_modal_projector.")
+        if legacy_format else
+        ("model.language_model.", "lm_head.",
+         "model.vision_tower.", "model.multi_modal_projector.")
+    )
+    for prefix in prefixes:
+        assert any(name.startswith(prefix) for name in names), prefix
+    restored, info = AutoModelForImageTextToText.from_pretrained(
+        directory, local_files_only=True, output_loading_info=True
+    )
+    for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs"):
+        assert not info.get(key), (key, info.get(key))
+    assert verify_saved_model(restored, tmp_path) == tensor_fingerprint(original.state_dict())
+
+
+@pytest.mark.parametrize("prefix", ["vision_tower", "multi_modal_projector"])
+def test_mistral3_multimodal_duplicate_and_value_mismatch(tmp_path, mapped_checkpoint, prefix):
+    model, directory, serialized = mapped_checkpoint
+    component = torch.nn.Linear(3, 5, bias=False)
+    setattr(model.model, prefix, component)
+    name = prefix + ".weight"
+    serialized[name] = component.weight.detach().clone()
+    save_file(serialized, str(directory / "a.safetensors"))
+    assert verify_saved_model(model, tmp_path) == tensor_fingerprint(model.state_dict())
+    save_file({"model." + name: serialized[name]}, str(directory / "b.safetensors"))
+    with pytest.raises(PermissionError, match="duplicate serialized tensor after name mapping"):
+        verify_saved_model(model, tmp_path)
+    (directory / "b.safetensors").unlink()
+    serialized[name] = serialized[name] + 1
+    save_file(serialized, str(directory / "a.safetensors"))
+    with pytest.raises(ValueError, match="cold-loaded tensor differs"):
+        verify_saved_model(model, tmp_path)

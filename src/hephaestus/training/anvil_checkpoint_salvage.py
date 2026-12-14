@@ -12,16 +12,18 @@ from hephaestus.training.anvil_sequential import tensor_fingerprint
 def _canonical_saved_name(name, state, *, model_type):
     """Translate known HF Mistral3 serialization prefixes to model state keys.
 
-    Mistral3ForConditionalGeneration.save_pretrained() serializes the nested
-    language model without the outer wrapper prefix. The cold-loaded module's
-    state_dict includes that wrapper. Keep this mapping explicit and reject
-    ambiguity rather than accepting suffix-only matches.
+    Transformers 5.6.2 conversion_mapping.py aliases mistral3 to llava.
+    Its complete four-prefix reverse serialization mapping includes text,
+    output head, vision tower and multimodal projector. Match that pinned
+    contract explicitly; reject ambiguity and never use suffix-only matches.
     """
     matches = {name} if name in state else set()
     if model_type == "mistral3":
         replacements = (
             ("language_model.model.", "model.language_model."),
             ("language_model.lm_head.", "lm_head."),
+            ("vision_tower.", "model.vision_tower."),
+            ("multi_modal_projector.", "model.multi_modal_projector."),
         )
         matches.update(
             target + name[len(source):]
