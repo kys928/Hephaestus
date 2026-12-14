@@ -14,8 +14,7 @@ WATCHDOG_SECONDS=44*60
 CONTROLLER_SECONDS=39*60
 CPU_SECONDS=8*60
 RESERVE=D("0.60")
-# Two allocated failed attempts: observed aggregate compute estimate about $0.038;
-# conservatively reserve $0.10 pending actual billing.
+# Fresh one-shot campaign, with separate reserve; no prior attempt charged to this cap.
 PRIOR_ATTEMPT_ALLOWANCE=D("0.00")
 assert MAX_GPU_RATE*D(WATCHDOG_SECONDS)/D(3600)+MAX_CPU_RATE*D(CPU_SECONDS)/D(3600)+RESERVE+PRIOR_ATTEMPT_ALLOWANCE < CAP
 tag=os.environ["GITHUB_RUN_ID"]+"-"+os.environ["GITHUB_RUN_ATTEMPT"]
@@ -81,39 +80,59 @@ def account():
     require(not a.get("errors"),"account_query_failed")
     return a["data"]["myself"]
 
+def guard_state(storage):
+    bucket=os.environ["RUNPOD_NETWORK_VOLUME_ID"]
+    with storage.get_object(Bucket=bucket,Key=guard_key)["Body"] as f:
+        m=json.loads(f.read(2048))
+    now=time.time()
+    require(m["tag"]==tag and m["payload_sha256"]==payload_sha and m["deadline"]==m["started"]+WATCHDOG_SECONDS,"watchdog_identity_mismatch")
+    require(m["abort"] is False and 0<=now-m["heartbeat"]<=45 and now<m["deadline"],"watchdog_stale_or_aborted")
+    require(any(j["name"]=="validate (watchdog)" and j["status"]=="in_progress" for j in jobs()),"watchdog_not_running")
+    return m
+
 def watchdog():
     require(os.environ["GITHUB_RUN_ATTEMPT"]=="1","rerun_forbidden")
-    # Positive readiness, independently authenticated: exact payload readback,
-    # account check, inventory, and run-scoped private marker before allocation.
     raw,storage=read_private_payload();del raw
     me=account()
     require(me["isAutoPayEnabled"] is False and usd(me["clientBalance"])>=CAP,"prepaid_budget_unavailable")
     require(not owned(),"duplicate_run")
     guard_start=time.time()
-    marker=json.dumps({"tag":tag,"payload_sha256":payload_sha,"started":guard_start,"deadline":guard_start+WATCHDOG_SECONDS},sort_keys=True).encode()
     bucket=os.environ["RUNPOD_NETWORK_VOLUME_ID"]
-    storage.put_object(Bucket=bucket,Key=guard_key,Body=marker,ContentType="application/json")
-    with storage.get_object(Bucket=bucket,Key=guard_key)["Body"] as f:
-        require(f.read()==marker,"watchdog_readback_failed")
+    abort=False
+    def heartbeat():
+        marker=json.dumps({"tag":tag,"payload_sha256":payload_sha,"started":guard_start,"deadline":guard_start+WATCHDOG_SECONDS,"heartbeat":time.time(),"abort":abort},sort_keys=True).encode()
+        storage.put_object(Bucket=bucket,Key=guard_key,Body=marker,ContentType="application/json")
+        with storage.get_object(Bucket=bucket,Key=guard_key)["Body"] as f:
+            require(f.read()==marker,"watchdog_readback_failed")
+    heartbeat()
     emit(watchdog_ready=True)
     try:
         while time.time()<guard_start+WATCHDOG_SECONDS:
             try:
                 if any(j["name"]=="validate (controller)" and j["status"]=="completed" for j in jobs()):break
                 pods=owned()
-                if len(pods)>1:break
-                if pods:
+                if len(pods)>1:abort=True
+                if pods and not abort:
                     me=account()
-                    if me["isAutoPayEnabled"] is not False or usd(me["clientBalance"])<=RESERVE:break
+                    if me["isAutoPayEnabled"] is not False or usd(me["clientBalance"])<=RESERVE:abort=True
                     p=call("GET","pods/"+quote(pods[0]["id"],safe=""))
                     cap=MAX_CPU_RATE if p.get("name")==prefix+"-cpu" else MAX_GPU_RATE
-                    if usd(p["cost"])>cap:break
+                    if usd(p["cost"])>cap:abort=True
+                heartbeat()
             except Exception:
-                # A guard that cannot verify its own safety conditions stops
-                # only this exact run rather than permitting unchecked spending.
-                break
+                abort=True
+                try:heartbeat()
+                except Exception:pass
+            if abort:
+                # Remain present until the controller exits; keep cleaning any
+                # exact-run Pod created during an in-flight allocation race.
+                emit(watchdog_abort=True)
+                cleanup()
             time.sleep(12)
     finally:
+        abort=True
+        try:heartbeat()
+        except Exception:pass
         ok=cleanup()
         emit(watchdog_confirmed_absent=ok)
     return 0 if ok else 1
@@ -237,12 +256,9 @@ def controller():
         require(not any(str(x.get("name","")).startswith(("native-diagnostic-","duplex-parity-")) for x in all_items("pods","pods")),"another_diagnostic_present")
         for _ in range(24):
             try:
-                guard=[j for j in jobs() if j["name"]=="validate (watchdog)" and j["status"]=="in_progress"]
-                if guard:
-                    with storage.get_object(Bucket=os.environ["RUNPOD_NETWORK_VOLUME_ID"],Key=guard_key)["Body"] as f:marker=json.loads(f.read(2048))
-                    age=time.time()-marker["started"]
-                    require(marker["tag"]==tag and marker["payload_sha256"]==payload_sha and marker["deadline"]==marker["started"]+WATCHDOG_SECONDS,"watchdog_identity_mismatch")
-                    if 0<=age<=90:break
+                marker=guard_state(storage)
+                age=time.time()-marker["started"]
+                if 0<=age<=90:break
             except Exception:pass
             time.sleep(3)
         else:raise RuntimeError("watchdog_not_ready")
@@ -319,6 +335,7 @@ ln -s "$out/diagnostic/receipt.json" /tmp/native-result.json
 '''
         stage=mount+"/validation/"+prefix+"-stage"
         cpu_deadline=min(deadline,time.monotonic()+CPU_SECONDS-60)
+        guard_state(storage)
         attempted=True
         pid=ready(dict(common,name=prefix+"-cpu",cpu={"id":cpu,"vcpuCount":8},image="python:3.11-slim",disk=60),volume_id,"CPU",MAX_CPU_RATE,cpu_deadline)
         # Reuse the exact CPU installation method demonstrated in the successful
@@ -362,6 +379,7 @@ ln -s "$out/diagnostic/receipt.json" /tmp/native-result.json
         _,gpu_rate,gpu=min(opts)
         require(deadline-time.monotonic()>=22*60,"insufficient_gpu_time")
         emit(gpu_quote=float(gpu_rate),gpu_type=gpu,allocation_authorized_scope="synthetic_only")
+        guard_state(storage)
         pid=ready(dict(common,name=prefix+"-gpu",gpu={"id":gpu,"count":1,"minCudaVersion":"12.8","minRamPerGpu":32,"minVcpuCountPerGpu":4},image="pytorch/pytorch:2.10.0-cuda12.8-cudnn9-runtime@sha256:b85566342b86d13a67712e9315d40cdc2dad7f8d86df1aff3831f80835edbcca",disk=60),volume_id,"GPU",MAX_GPU_RATE,deadline)
 
         materialize_worker(pid,stage,worker_sha,deadline)
@@ -374,6 +392,7 @@ ln -s "$out/diagnostic/receipt.json" /tmp/native-result.json
         emit(native_worker_started=True)
         prev=None
         while time.monotonic()<deadline-30:
+            guard_state(storage)
             # Expose only status booleans. Numerical logits and errors stay private.
             code="""import hashlib,json,pathlib,sys
 p=pathlib.Path('/tmp/native-result.json')
