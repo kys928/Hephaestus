@@ -9,7 +9,7 @@ from pathlib import Path
 from hephaestus.training.anvil_sequential import tensor_fingerprint
 
 
-def _canonical_saved_name(name, state):
+def _canonical_saved_name(name, state, *, model_type):
     """Translate known HF Mistral3 serialization prefixes to model state keys.
 
     Mistral3ForConditionalGeneration.save_pretrained() serializes the nested
@@ -17,20 +17,22 @@ def _canonical_saved_name(name, state):
     state_dict includes that wrapper. Keep this mapping explicit and reject
     ambiguity rather than accepting suffix-only matches.
     """
-    if name in state:
-        return name
-    replacements = (
-        ("language_model.model.", "model.language_model."),
-        ("language_model.lm_head.", "lm_head."),
-    )
-    matches = [
-        target + name[len(source):]
-        for source, target in replacements
-        if name.startswith(source) and target + name[len(source):] in state
-    ]
-    if len(matches) != 1:
+    matches = {name} if name in state else set()
+    if model_type == "mistral3":
+        replacements = (
+            ("language_model.model.", "model.language_model."),
+            ("language_model.lm_head.", "lm_head."),
+        )
+        matches.update(
+            target + name[len(source):]
+            for source, target in replacements
+            if name.startswith(source) and target + name[len(source):] in state
+        )
+    if not matches:
         raise PermissionError("unexpected serialized tensor name: " + name)
-    return matches[0]
+    if len(matches) != 1:
+        raise PermissionError("ambiguous serialized tensor name: " + name)
+    return next(iter(matches))
 
 
 def verify_saved_model(model, path):
@@ -42,6 +44,7 @@ def verify_saved_model(model, path):
     if not files:
         raise PermissionError("sealed model has no safetensors")
     state = model.state_dict()
+    model_type = getattr(getattr(model, "config", None), "model_type", None)
     seen = set()
     stored_aliases = set()
 
@@ -57,7 +60,7 @@ def verify_saved_model(model, path):
             raise PermissionError("linked model tensor file")
         with safe_open(str(file), framework="pt", device="cpu") as reader:
             for saved_name in reader.keys():
-                name = _canonical_saved_name(saved_name, state)
+                name = _canonical_saved_name(saved_name, state, model_type=model_type)
                 if name in seen:
                     raise PermissionError("duplicate serialized tensor after name mapping: " + name)
                 saved = reader.get_tensor(saved_name)
