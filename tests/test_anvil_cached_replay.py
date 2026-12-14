@@ -30,7 +30,12 @@ def model_for(kind):
                 bos_token_id=1,eos_token_id=2,pad_token_id=0,attention_dropout=0.)
     if kind.startswith("ministral"):
         config=Ministral3Config(**common,head_dim=8,sliding_window=4 if kind.endswith("sliding") else None,
-                              rope_parameters={"rope_type":"default","rope_theta":10000.0})
+                              rope_parameters={"rope_type":"yarn","rope_theta":10000.0,"factor":2.0,
+                                               "original_max_position_embeddings":64,
+                                               "max_position_embeddings":128,
+                                               "beta_fast":32.0,"beta_slow":1.0,
+                                               "mscale":1.0,"mscale_all_dim":1.0,
+                                               "llama_4_scaling_beta":0.1})
         cls=Ministral3ForCausalLM
     elif kind=="qwen":
         config=Qwen3Config(**common,head_dim=8)
