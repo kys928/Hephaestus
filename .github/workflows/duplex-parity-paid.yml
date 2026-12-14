@@ -1,0 +1,73 @@
+name: Duplex single BF16 synthetic parity diagnostic
+on:
+  push:
+    branches: [ops/duplex-parity-20261214]
+    paths: ['.github/workflows/duplex-parity-paid.yml']
+permissions: {contents: read, actions: read}
+concurrency:
+  group: bounded-native-diagnostic-one-shot
+  cancel-in-progress: false
+jobs:
+  admit:
+    # Bound to this single push; subsequent pushes and reruns cannot allocate.
+    if: github.repository == 'kys928/Hephaestus' && github.run_attempt == 1 && github.event.before == '9dda5b856b23bc6cf74e3bde7ad3f19ad031f198'
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require exact completed successful offline qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,os,time,urllib.request
+          base='https://api.github.com/repos/kys928/Hephaestus/actions/runs/49257678905'
+          def get(url):
+              req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json'})
+              with urllib.request.urlopen(req,timeout=12) as r:return json.load(r)
+          for i in range(70):
+              run=get(base)
+              assert run['head_sha']=='9dda5b856b23bc6cf74e3bde7ad3f19ad031f198' and run['head_branch']=='ops/duplex-parity-20261214' and run['run_attempt']==1
+              if run['status']=='completed':
+                  if run['conclusion']!='success':raise SystemExit('offline qualification failed; zero paid pods')
+                  break
+              time.sleep(10)
+          else:raise SystemExit('offline qualification timeout; zero paid pods')
+          jobs=get(base+'/jobs')['jobs']
+          assert len(jobs)==1 and jobs[0]['name']=='qualify' and jobs[0]['conclusion']=='success'
+          expected={'Test controller offline and independently read exact staged source','CPU-only pinned runtime import and metric smoke test'}
+          passed={s['name'] for s in jobs[0]['steps'] if s['conclusion']=='success'}
+          assert expected<=passed
+          print('exact_offline_qualification_admitted=true')
+          PY
+  validate:
+    needs: admit
+    if: github.run_attempt == 1 && needs.admit.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 54
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [controller, watchdog]
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+      RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      RUNPOD_S3_ENDPOINT_URL: ${{ vars.RUNPOD_S3_ENDPOINT_URL }}
+      RUNPOD_DATACENTER_ID: ${{ vars.RUNPOD_DATACENTER_ID }}
+      RUNPOD_NETWORK_VOLUME_ID: ${{ vars.RUNPOD_NETWORK_VOLUME_ID }}
+      GH_TOKEN: ${{ github.token }}
+      ROLE: ${{ matrix.role }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q requests==2.32.3 boto3==1.35.99 cryptography==44.0.3
+      - name: Run exact qualified controller or independent watchdog
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD:ops/duplex_parity_controller.py)" = b1455abdb7b456bb80e57a1c0914e0c19b7dfc43
+          python -m py_compile ops/duplex_parity_controller.py ops/verified_artifact_cache_worker.py ops/verified_artifact_admission.py
+          python -u ops/duplex_parity_controller.py
