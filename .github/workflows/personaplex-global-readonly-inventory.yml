@@ -1,0 +1,85 @@
+name: PersonaPlex Global read-only inventory
+on:
+  push:
+    branches: [ops/personaplex-global-readonly-inventory-20261218]
+    paths: ['.github/workflows/personaplex-global-readonly-inventory.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    if: github.repository == 'kys928/Hephaestus'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+      CONFIG_ENDPOINT: ${{ secrets.RUNPOD_S3_ENDPOINT_URL || vars.RUNPOD_S3_ENDPOINT_URL }}
+      CONFIG_REGION: ${{ secrets.RUNPOD_DATACENTER_ID || vars.RUNPOD_DATACENTER_ID }}
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_MAX_ATTEMPTS: '1'
+      AWS_PAGER: ''
+    steps:
+      - name: List only the previously verified model prefix
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, urllib.parse
+          def emit(**kw):
+              print(json.dumps(kw, sort_keys=True), flush=True)
+          def allowed(ep):
+              u=urllib.parse.urlsplit(ep)
+              return u.scheme=="https" and bool(re.fullmatch(r"s3api(?:-[a-z0-9-]+)?[.]runpod[.]io",u.hostname or "")) and u.netloc==u.hostname and u.path in ("","/") and not u.query and not u.fragment
+          def call(ep,reg,op,args):
+              cmd=["aws","--region",reg,"--endpoint-url",ep,"--cli-connect-timeout","8","--cli-read-timeout","12","--output","json","s3api",op]+args
+              try:
+                  p=subprocess.run(cmd,capture_output=True,text=True,timeout=22)
+                  if p.returncode:
+                      m=re.search(r"An error occurred \(([A-Za-z0-9_-]+)\)",p.stderr)
+                      return None,m.group(1) if m else "CLI_FAILURE"
+                  return json.loads(p.stdout),None
+              except subprocess.TimeoutExpired:
+                  return None,"TIMEOUT"
+              except (ValueError,TypeError):
+                  return None,"INVALID_RESPONSE"
+          if not os.environ.get("AWS_ACCESS_KEY_ID") or not os.environ.get("AWS_SECRET_ACCESS_KEY"):
+              emit(credentials_present=False)
+              raise SystemExit(1)
+          emit(credentials_present=True,mode="LIST_HEAD_ONLY",pod_allocations=0,storage_writes=0)
+          bucket="cmw51pjsk000007l9a0mv1jga"
+          prefix="validation/cache-qualification-47536852088-1/"
+          expected={"model.safetensors":16742874000,"tokenizer-e351c8d8-checkpoint125.safetensors":384644900,"tokenizer_spm_32k_3.model":552778}
+          ep=os.environ.get("CONFIG_ENDPOINT","").strip()
+          reg=os.environ.get("CONFIG_REGION","").strip()
+          targets=[]
+          if allowed(ep) and re.fullmatch(r"[A-Za-z0-9-]{2,40}",reg):
+              targets.append(("configured_gateway",ep,reg))
+          targets.append(("documented_regional_gateway","https://s3api-eu-cz-1.runpod.io/","EU-CZ-1"))
+          seen=set()
+          for label,ep,reg in targets:
+              ident=(ep.rstrip("/"),reg.lower())
+              if ident in seen: continue
+              seen.add(ident)
+              d,err=call(ep,reg,"list-objects-v2",["--bucket",bucket,"--prefix",prefix,"--max-keys","100","--no-paginate"])
+              if err:
+                  emit(gateway=label,listing_status=err)
+                  continue
+              emit(gateway=label,listing_status="OK",truncated=bool(d.get("IsTruncated",False)))
+              listed={o["Key"]:o for o in d.get("Contents",[]) if o.get("Key") in {prefix+n for n in expected}}
+              valid=True
+              for name,size in expected.items():
+                  key=prefix+name
+                  if key not in listed:
+                      emit(key=key,status="NOT_LISTED")
+                      valid=False
+                      continue
+                  h,err=call(ep,reg,"head-object",["--bucket",bucket,"--key",key])
+                  actual=listed[key]["Size"]
+                  ok=not err and h.get("ContentLength")==actual==size
+                  emit(key=key,listed_bytes=actual,head_bytes=h.get("ContentLength") if h else None,head_status=err or "OK",expected_bytes=size,size_match=ok)
+                  valid=valid and ok
+              if valid and not d.get("IsTruncated",False):
+                  emit(verified=True,method="LIST_AND_HEAD",total_bytes=sum(expected.values()))
+                  raise SystemExit(0)
+          emit(verified=False,reason="no_gateway_verified_all_three_objects")
+          raise SystemExit(1)
+          PY
