@@ -82,10 +82,15 @@ jobs:
                   provider=RunPodExecutionAdapter(cfg,secrets,state_root=Path(root))
                   prior_absent=True
                   for pod_id in ("hp7ewof1mq7c3o","uy1vanfa2xicf9"):
-                      try: provider.get_pod(pod_id)
+                      try:
+                          row=provider.get_pod(pod_id)
                       except RunPodApiError as e:
                           if e.status_code!=404: raise
-                      else: prior_absent=False
+                      else:
+                          prior_absent=False
+                          allowed_status={"RUNNING","EXITED","STOPPED","TERMINATED","PENDING","CREATED","STARTING","STOPPING","RESTARTING","FAILED"}
+                          state=str(row.get("desiredStatus",row.get("status","UNKNOWN"))).upper()
+                          print("ANVIL_PREVIOUS_POD_STATE="+json.dumps({"pod_id":pod_id,"state":state if state in allowed_status else "UNKNOWN"},sort_keys=True),flush=True)
                   no_competing = not any(str(row.get("name","")).startswith(("hephaestus-anvil-ctde-","hephaestus-anvil-distributed-","hephaestus-anvil-image-pull-","hephaestus-anvil-resume-")) for row in provider.list_pods())
               print("ANVIL_RESUME_STORAGE_ADMISSION="+json.dumps({"global_identity":global_ok,"regional_journal_read":True,"prior_pods_absent":prior_absent,"no_competing_pods":no_competing},sort_keys=True),flush=True)
               if not (all(v for k,v in report.items() if k!="scope_rate_usd") and global_ok and prior_absent and no_competing): raise PermissionError("admission failed")
