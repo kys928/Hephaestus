@@ -1,0 +1,71 @@
+# Autonomous Anvil resume supervisor — operations-only qualification
+
+This is a new bounded control plane, not a change to the scientific worker.
+The task is to resume the already retained December 13–14 population on the
+verified immutable image, not to run a new campaign. The read-only admission
+and owner authorization are recorded in
+[the prior checkpoint](anvil-autonomous-resume-admission-20261219.md).
+
+## Scope
+
+The exact mission is bound in `scripts/anvil_resume_scope.py`. The durable
+plan-consumption key is invariant across Git commits and Actions attempts. It
+binds the single GPU SKU, region, 600 GB scratch allocation, existing Global
+volume, recovery identity, exact image and source, 2 hour lease, $2.80/hour
+and $6 compute ceilings, 360 GB retained export ceiling, and no promotion or
+protected evaluation. The price includes a conservative $0.09/hour scratch
+disk margin. No balance change itself activates a workflow.
+
+## Control path
+
+- A secretless CPU qualification runs fixture tests, unchanged checkpoint
+  recovery and provider ownership tests, public REST create-request schema
+  validation, and an independent anonymous pull and offline wrapper check.
+- The inactive template `anvil-autonomous-resume-20261219.yml` is never a
+  workflow on main. To activate after funding is restored, the owner-scoped
+  operations branch requires a single commit adding the byte-identical
+  template to `.github/workflows/` and an exact activation record at
+  `configs/research/anvil_autonomous_resume_activation_20261219.json`.
+  The record includes the frozen scope and scope digest, explicit activation
+  authorization, successful exact CPU qualification commit and workflow run
+  ID. No other changes may be in that activation commit relative to the
+  qualified source. Do not copy a previous paid workflow or execution token.
+- One controller and independent watchdog run in separate Actions jobs with
+  the existing repository credential injection path and bounded deadlines.
+  The watchdog writes a ready record and grants the exact create intent;
+  the controller verifies live stock, funding, prices, prior Pods and Global
+  identity, and consumes the one-use journal before a single create attempt.
+  The regional S3 journal uses its existing verified single-writer semantics;
+  it is not a distributed conditional-create consensus service. The fixed
+  workflow concurrency group plus immutable scope, current owner actor,
+  first-attempt-only activation, and single designated writer are mandatory.
+- The allocated resource is checked by exact provider identity, request,
+  GPU, mount, disk, image, price and endpoint before starting training.
+  The qualified inline HTTPS status adapter trusts only the frozen baked
+  image and exact launcher, exposes no arbitrary command and permits one
+  authenticated start. The controller checks watchdog liveness before start
+  and during training. An uncertain create or start is not repeated.
+- The actual worker uses the pinned `anvil-train --run --resume --retain`
+  with explicit recovery ID, deadline, rate, cap and region. Existing
+  Judge/Diagnosis receipts and sealed Planner identity are preserved.
+  Final success requires exact five-role receipts, real update counts,
+  strict cold verification, cooperative evidence and export readback;
+  private full receipts are content-addressed in the regional journal.
+  Only bounded status metadata, result hashes, and terminal summaries go
+  into GitHub logs. The independent watchdog rereads the full final receipt,
+  verifies its complete contract, and confirms exact-Pod deletion separately.
+- A lost create acknowledgement requires continued surveillance until the
+  hard deadline even if a list is temporarily empty. Both actors attempt
+  exact-owned cleanup. They never delete a prior operator Pod or arbitrary
+  resource; a previous non-stopped or ambiguous worker blocks admission.
+  No manually operated concurrent writer is allowed for this recovery ID.
+
+## Evidence boundary
+
+CPU tests and the immutable image check cannot establish actual GPU startup,
+provider acceptance, Global checkpoint tensor readback, runtime memory peaks,
+wall-clock sufficiency, complete controller/evaluator updates or external
+provider availability during teardown. A provider outage can defeat any
+API-based deletion deadline; unverified cleanup must be reported, not called
+success. No guarantee of an invoice cap during an external API outage is made.
+No paid activation is authorized by qualification or by replenishing funds.

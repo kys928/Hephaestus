@@ -1,0 +1,97 @@
+name: Anvil autonomous resume supervisor CPU qualification
+on:
+  push:
+    branches: [ops/anvil-resume-20261219]
+    paths:
+      - scripts/anvil_resume_scope.py
+      - scripts/anvil_resume_worker_gateway.py
+      - scripts/anvil_autonomous_resume.py
+      - tests/test_anvil_autonomous_resume.py
+      - docs/operations/anvil-autonomous-resume-20261219.yml
+      - .github/workflows/anvil-resume-supervisor-cpu-20261219.yml
+permissions:
+  contents: read
+concurrency:
+  group: anvil-resume-supervisor-cpu-20261219
+  cancel-in-progress: false
+jobs:
+  supervisor-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require immutable baseline, inactive paid template and no provider credentials
+        run: |
+          git merge-base --is-ancestor 0cac5f6c272a06f4f5a4872507c9bee287ff4cf6 HEAD
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+          expected={"scripts/anvil_resume_scope.py","scripts/anvil_resume_worker_gateway.py","scripts/anvil_autonomous_resume.py"}
+          changed=set(subprocess.check_output(["git","diff","--name-only","0cac5f6c272a06f4f5a4872507c9bee287ff4cf6","HEAD","--","src","scripts","configs/models","requirements-anvil-live.lock","deploy/anvil-runtime.Dockerfile"],text=True).splitlines())
+          assert changed==expected
+          assert not Path(".github/workflows/anvil-autonomous-resume-20261219.yml").exists()
+          assert not Path("configs/research/anvil_autonomous_resume_activation_20261219.json").exists()
+          assert all(k not in os.environ for k in ("RUNPOD_API_KEY","RUNPOD_S3_ACCESS_KEY_ID","RUNPOD_S3_SECRET_ACCESS_KEY"))
+          assert chr(36)+chr(123)+chr(123)+" secrets." not in Path(".github/workflows/anvil-resume-supervisor-cpu-20261219.yml").read_text()
+          print("ANVIL_RESUME_FROZEN_BASELINE_AND_INACTIVE_LAUNCH=PASS")
+          PY
+      - name: Install pinned CPU ML and repository test dependencies
+        run: |
+          python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q -e '.[test,peft-training,s3,independent-certification]' transformers==5.6.2
+      - name: Test supervisor, provider ownership and actual checkpoint recovery fixtures
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+        run: |
+          python -m pytest -q tests/test_anvil_autonomous_resume.py tests/test_runpod_rejection_diagnostics.py tests/test_runpod_v2_lifecycle.py tests/test_external_allocation_recovery.py tests/test_anvil_watchdog_fence.py tests/test_anvil_ctde_sequential_lease.py tests/test_anvil_live_lease.py tests/test_anvil_manual_recovery.py tests/test_anvil_checkpoint_salvage.py
+          python - <<'PY'
+          import sys
+          sys.path.insert(0,"scripts")
+          import anvil_resume_scope as s
+          from hephaestus.training.anvil_sequential import TRAINING_RUNTIME_REF
+          from hephaestus.training.anvil_bounded_adamw import PROFILE_REF
+          assert (TRAINING_RUNTIME_REF,PROFILE_REF)==(s.RUNTIME,s.OPTIMIZER)
+          print("ANVIL_RESUME_RUNTIME_BINDING=PASS")
+          PY
+      - name: Validate exact REST v2 request against public provider OpenAPI
+        run: |
+          python - <<'PY'
+          import sys
+          from decimal import Decimal
+          sys.path.insert(0,"scripts")
+          import anvil_autonomous_resume as c
+          import anvil_resume_scope as s
+          now=s.utc_now()
+          identity=c.ResumeIdentity("a"*40)
+          ready=c.ready_record(identity,now,"fixture")
+          work,_=s.worker_deadline(now,now)
+          _,body=c.make_request(identity,ready,Decimal("2.78"),work,now,"a"*64,{"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"})
+          c.request_schema(body,identity)
+          print("ANVIL_RESUME_PUBLIC_REST_REQUEST_SCHEMA=PASS; PROVIDER_CREATES=0")
+          PY
+  qualified-image-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Pull exact prequalified anonymous runtime
+        run: |
+          image="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba"
+          docker pull --platform linux/amd64 "$image"
+          docker image inspect "$image" --format '{{json .RepoDigests}}' | grep -F "$image"
+      - name: Verify actual inline worker wrapper in immutable image without network or GPU
+        run: |
+          image="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba"
+          docker run --rm --network none --platform linux/amd64 --entrypoint python "$image" -u -c "$(cat scripts/anvil_resume_worker_gateway.py)" --verify-only
+          docker run --rm --network none --platform linux/amd64 --entrypoint anvil-train "$image" --check
+          echo ANVIL_RESUME_IMMUTABLE_IMAGE_CPU_CHECK=PASS
