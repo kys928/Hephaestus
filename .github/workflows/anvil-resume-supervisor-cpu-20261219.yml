@@ -45,7 +45,7 @@ jobs:
       - name: Install pinned CPU ML and repository test dependencies
         run: |
           python -m pip install -q torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -q -e '.[test,peft-training,s3,independent-certification]' transformers==5.6.2
+          python -m pip install -q -e '.[test,peft-training,s3,independent-certification]' transformers==5.6.2 jsonschema==4.25.1
       - name: Test supervisor, provider ownership and actual checkpoint recovery fixtures
         env:
           OMP_NUM_THREADS: '1'
