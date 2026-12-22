@@ -1,0 +1,13 @@
+# Anvil retained resume — 2026-12-22 admission checkpoint
+
+## Outcome
+
+The owner reconfirmed the December 19 authorization and reported replenishing RunPod credit. The exact qualified supervisor at `bba9f9a5e168771e073822e96cfebc6ef28184f4` (qualification run [50519130524](https://github.com/kys928/Hephaestus/actions/runs/50519130524)) was activated with only its byte-identical paid template and scope record in `473c472c799e07e7af369f1d829a65c839e871ad`. [Activation run 51062730436](https://github.com/kys928/Hephaestus/actions/runs/51062730436) authenticated the watchdog prime; controller failed closed at admission with a sanitized ValueError. Its terminal receipt explicitly reports create_attempted=false, create_acknowledged=false, rate=null, known_pod_ids=[], primary_cleanup_confirmed=true. Independent watchdog review: terminal_observed=true, early_reconciled=true, independent_cleanup_confirmed=true, known_pod_ids=[], receipt_hash_and_contract_verified=false. No GPU allocated, no optimizer updates, no model promotion, no new retained training receipt.
+
+## Read-only follow-up
+
+[Run 51063175893](https://github.com/kys928/Hephaestus/actions/runs/51063175893) on `ops/anvil-resume-admission-20261222` authenticated account shape with no GraphQL error, positive balance and current spend, disabled autopay, and sufficient prepaid funding for two hours. Exact SKU has 96 GB; price including scratch allowance $2.78/hour, within cap. Stock in EU-CZ-1 was **not available**. Global identity and regional journal access passed, no competing Pods, prior operator Pod EXITED and safe. Diagnostic job failed closed because stock gate false; the earlier ValueError was not reproduced by this read-only diagnostic, so its root cause remains unestablished. Do not waive stock, funding, or parser checks.
+
+## Recovery and next gate
+
+Recovery ID remains `b99b7440abf1491a9385245636890aa8097ba021`. Judge and Diagnosis retained, Planner sealed awaiting strict cold verification, Controller/Evaluator pending. Scope plan digest remains `sha256:6ed4e6eeb9d774e441249c023343ceb2013a9295f43ac614290d48ce27b23efb`. Neither allocation nor training was attempted; prior approval's compute allocation is not consumed. Do not rerun the previous paid workflow: it is first-attempt-only. Before any fresh activation, recheck exact stock, funding, approval, durable allocation journal, and prior resources; preserve the exact qualified source and independent watchdog gates. If no approved stock exists, remain blocked; alternate SKU/region requires explicit authorization. Do not promote, modify existing artifacts, or delete stopped operator Pods.
