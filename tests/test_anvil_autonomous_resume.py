@@ -101,6 +101,7 @@ class ScopeTests(unittest.TestCase):
         old=deepcopy(s.SCOPE)
         for key in ("placement_policy","excluded_regions","journal_region","allocation_ref"): old.pop(key)
         old["region"]="EU-CZ-1"
+        old["lease_seconds"]=7200  # original one-use key survives shorter lease
         self.assertEqual(s.digest(old),s.ALLOCATION_REF)
         self.assertNotEqual(s.PLAN_REF,s.ALLOCATION_REF)
         self.assertEqual(s.EXCLUDED_REGIONS,g.EXCLUDED_REGIONS)
@@ -112,8 +113,11 @@ class ScopeTests(unittest.TestCase):
 
     def test_funding_and_quote(self):
         self.assertEqual(s.admit_quote(self.account,self.quote,True,region=REGION),RATE)
+        with patch.object(self.account,"credit_balance_usd",Decimal("5")):
+            self.assertEqual(s.admit_quote(self.account,self.quote,True,region=REGION),RATE)
+        self.assertEqual(s.LEASE,6000)
         for obj,key,value in ((self.account,"credit_balance_usd",Decimal("-1")),
-                              (self.account,"credit_balance_usd",Decimal("5")),
+                              (self.account,"credit_balance_usd",Decimal("4")),
                               (self.account,"credit_balance_usd",Decimal("NaN")),
                               (self.account,"autopay_enabled",True),
                               (self.account,"already_spending_usd_per_hour",Decimal("5")),
@@ -379,7 +383,7 @@ class ControllerTests(unittest.TestCase):
                 self.c.live_admission(self.provider,self.identity,pricing,selected_region=region)
 
     def test_rejection_reason_is_explicit(self):
-        account=SimpleNamespace(autopay_enabled=False,credit_balance_usd=Decimal("5"),already_spending_usd_per_hour=Decimal(".04"))
+        account=SimpleNamespace(autopay_enabled=False,credit_balance_usd=Decimal("4"),already_spending_usd_per_hour=Decimal(".04"))
         quote=SimpleNamespace(gpu_id=s.GPU,datacenter_id="US-KS-2",cloud="SECURE",gpu_memory_gb=96,price_usd_per_hour=Decimal("2.69"))
         with self.assertRaisesRegex(PermissionError,"prepaid_funding_insufficient"):
             s.admit_quote(account,quote,True,region="US-KS-2")

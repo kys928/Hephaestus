@@ -27,7 +27,7 @@ DISK = 600
 DISK_MARGIN = Decimal("0.09")
 RATE = Decimal("2.80")
 COST = Decimal("6")
-LEASE = 7200
+LEASE = 6000  # funded 100-minute lease; preserves 6-minute cleanup reserve
 CLEANUP = 360
 STARTUP = 300
 MIN_WORK = 5400
@@ -107,14 +107,15 @@ def admit_quote(account, quote, stock, *, region):
     rate = price + DISK_MARGIN
     if not price.is_finite() or not 0 < price:
         raise PermissionError("invalid_price")
-    if rate > RATE or rate * Decimal(2) > COST:
+    hours = Decimal(LEASE) / Decimal(3600)
+    if rate > RATE or rate * hours > COST:
         raise PermissionError("rate_exceeds_approval")
     if account.autopay_enabled is not False:
         raise PermissionError("autopay_not_disabled")
     if (not account.credit_balance_usd.is_finite() or not account.already_spending_usd_per_hour.is_finite()
             or account.already_spending_usd_per_hour < 0):
         raise PermissionError("invalid_funding_observation")
-    if account.credit_balance_usd < (rate + account.already_spending_usd_per_hour) * 2 + Decimal(".05"):
+    if account.credit_balance_usd < (rate + account.already_spending_usd_per_hour) * hours + Decimal(".05"):
         raise PermissionError("prepaid_funding_insufficient")
     return rate
 

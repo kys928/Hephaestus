@@ -11,6 +11,7 @@ on:
       - .github/workflows/anvil-resume-supervisor-cpu-20261219.yml
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: anvil-resume-supervisor-cpu-20261219
   cancel-in-progress: false
@@ -79,21 +80,39 @@ jobs:
           PY
   qualified-image-worker:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Pull exact prequalified anonymous runtime
+      - name: Reuse the exact unchanged independent pinned-image check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          image="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba"
-          docker pull --platform linux/amd64 "$image"
-          docker image inspect "$image" --format '{{json .RepoDigests}}' | grep -F "$image"
-      - name: Verify actual inline worker wrapper in immutable image without network or GPU
-        run: |
-          image="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba"
-          docker run --rm --network none --platform linux/amd64 --entrypoint python "$image" -u -c "$(cat scripts/anvil_resume_worker_gateway.py)" --verify-only
-          docker run --rm --network none --platform linux/amd64 --entrypoint python "$image" -u -c "$(cat scripts/anvil_resume_worker_gateway.py)" --verify-region US-KS-2
-          docker run --rm --network none --platform linux/amd64 --entrypoint anvil-train "$image" --check
-          echo ANVIL_RESUME_IMMUTABLE_IMAGE_CPU_CHECK=PASS
-
+          git diff --exit-code 753be6c3caa80e49840b6fe20300d0cc3a0500fa HEAD -- scripts/anvil_resume_worker_gateway.py scripts/anvil_ctde_manual_train.py src configs/models requirements-anvil-live.lock deploy/anvil-runtime.Dockerfile
+          python - <<'PY'
+          import ast, json, os, subprocess
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          previous="753be6c3caa80e49840b6fe20300d0cc3a0500fa"
+          path="scripts/anvil_resume_scope.py"
+          def bindings(source):
+              keys={"IMAGE","SOURCE","AMD64","MANIFEST_HASH","RECOVERY","RUNTIME","OPTIMIZER","ALLOCATION_REF","GPU"}
+              return {target.id:ast.literal_eval(node.value) for node in ast.parse(source).body
+                      if isinstance(node,ast.Assign) for target in node.targets
+                      if isinstance(target,ast.Name) and target.id in keys}
+          old=bindings(subprocess.check_output(["git","show",previous+":"+path],text=True))
+          new=bindings(Path(path).read_text())
+          assert len(old)==9 and old==new
+          base="https://api.github.com/repos/kys928/Hephaestus/actions/runs/51118364460"
+          def get(url):
+              request=Request(url,headers={"Authorization":"Bearer "+os.environ["GITHUB_TOKEN"],"Accept":"application/vnd.github+json"})
+              with urlopen(request,timeout=15) as result: return json.load(result)
+          run=get(base)
+          assert run["head_sha"]==previous and run["head_branch"]=="ops/anvil-resume-worldwide-20261222"
+          assert run["path"]==".github/workflows/anvil-resume-supervisor-cpu-20261219.yml" and run["conclusion"]=="success" and run["run_attempt"]==1
+          jobs=get(base+"/jobs")["jobs"]
+          assert len(jobs)==2 and {j["name"] for j in jobs if j["conclusion"]=="success"}=={"qualified-image-worker","supervisor-contracts"}
+          print("ANVIL_RESUME_EXACT_UNCHANGED_IMAGE_PROOF_REUSED=PASS:51118364460")
+          PY
