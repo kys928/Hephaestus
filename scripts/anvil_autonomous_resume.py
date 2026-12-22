@@ -241,20 +241,48 @@ def grant_record(identity,intent,at):
     return {"activation":identity.marker,"plan_ref":s.PLAN_REF,
             "intent_ref":s.digest(intent),"granted_at":at.isoformat()}
 
+def grant_storage_retry(exc,operation):
+    response=getattr(exc,"response",{})
+    if not isinstance(response,dict): response={}
+    code=str(response.get("Error",{}).get("Code",""))
+    status=response.get("ResponseMetadata",{}).get("HTTPStatusCode")
+    safe_code=code if re.fullmatch(r"[A-Za-z0-9_]{1,60}",code) else "unknown"
+    safe_status=status if type(status) is int and 100<=status<=599 else None
+    transient=(code in {"SlowDown","RequestTimeout","RequestTimeoutException","InternalError","InternalFailure",
+                        "ServiceUnavailable","Throttling","ThrottlingException","TooManyRequestsException",
+                        "429","500","502","503","504"}
+               or safe_status in {429,500,502,503,504}
+               or isinstance(exc,(TimeoutError,ConnectionError)))
+    log("ANVIL_RESUME_GRANT_STORAGE_ERROR",{"operation":operation,"code":safe_code,
+                                          "http_status":safe_status,"retryable":transient})
+    return transient
+
+
 def await_grant(box,identity,intent,*,clock,pause):
-    box.publish_message("watchdog-create-request",intent)
-    limit=min(s.parse_time(intent["startup_deadline"]),clock()+timedelta(seconds=45))
+    # Reuse the same canonical message and one trusted writer. Retrying
+    # metadata reads/readback is not a GPU create retry. Never reinterpret
+    # permission/authentication failures as an absent grant or abort record.
+    limit=min(s.parse_time(intent["startup_deadline"]),clock()+timedelta(seconds=90),
+              s.parse_time(intent["ready"]["hard_deadline"])-timedelta(seconds=s.CLEANUP+s.MIN_WORK))
+    def bounded(operation,fn):
+        while clock()<limit:
+            try: return fn()
+            except Exception as exc:
+                if not grant_storage_retry(exc,operation): raise
+                pause(min(2,max(0,(limit-clock()).total_seconds())))
+        raise TimeoutError("bounded watchdog mailbox retry expired")
+    bounded("publish_exact_request",lambda:box.publish_message("watchdog-create-request",intent))
     while clock()<limit:
-        if message(box,"watchdog-abort") is not None:
+        grant=bounded("read_grant",lambda:message(box,"watchdog-create-grant"))
+        if bounded("read_abort",lambda:message(box,"watchdog-abort")) is not None:
             raise PermissionError("watchdog refused create")
-        grant=message(box,"watchdog-create-grant")
         if grant is not None:
             at=s.parse_time(grant["granted_at"])
             if (grant!=grant_record(identity,intent,at) or not s.parse_time(intent["create_at"])<=at<=clock()
-                    or (clock()-at).total_seconds()>45):
+                    or (clock()-at).total_seconds()>90 or clock()>=limit):
                 raise PermissionError("stale or different watchdog create grant")
-            return
-        pause(2)
+            return at
+        pause(min(2,max(0,(limit-clock()).total_seconds())))
     raise TimeoutError("independent watchdog did not grant create")
 
 def make_request(identity,ready,rate,work,now,token,tls,*,region):
@@ -368,7 +396,14 @@ def controller(identity,provider,box,root,*,run_id,clock=s.utc_now,pause=time.sl
         if clock()>=s.parse_time(intent["startup_deadline"]):
             raise TimeoutError("startup window already expired")
         stage="watchdog_create_grant"
-        await_grant(box,identity,intent,clock=clock,pause=pause)
+        granted_at=await_grant(box,identity,intent,clock=clock,pause=pause)
+        if (clock()-granted_at).total_seconds()>45:
+            # Delayed grant readback requires fresh provider and active watchdog
+            # observations before touching the one-use allocation journal.
+            if admission(provider,identity,selected_region=region)!=(region,rate):
+                raise PermissionError("quote changed after delayed grant")
+            if watchdog(identity)!=start:
+                raise PermissionError("watchdog identity changed after delayed grant")
         validate_ready(box,identity,start,run_id)
         s.worker_deadline(start,clock())
         stage="one_use"

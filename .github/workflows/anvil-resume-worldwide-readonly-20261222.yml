@@ -1,7 +1,7 @@
 name: Anvil worldwide placement read-only
 on:
   push:
-    branches: [ops/anvil-resume-worldwide-reselect-20261222]
+    branches: [ops/anvil-resume-worldwide-grant-20261222]
     paths: [.github/workflows/anvil-resume-worldwide-readonly-20261222.yml, scripts/anvil_resume_scope.py]
 permissions:
   contents: read

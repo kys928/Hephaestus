@@ -435,6 +435,37 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.provider.creates,0)
         self.assertIsNone(self.box.intent)
 
+    def test_transient_grant_read_is_retried_without_second_create(self):
+        actual=self.box.read_message
+        failures=[]
+        class TemporaryStorageError(Exception):
+            response={"Error":{"Code":"SlowDown"},"ResponseMetadata":{"HTTPStatusCode":503}}
+        def flaky(key):
+            if key=="watchdog-create-grant" and self.box.messages.get(key) is not None and not failures:
+                failures.append(key)
+                raise TemporaryStorageError()
+            return actual(key)
+        self.box.read_message=flaky
+        result=self.run_controller()
+        self.assertIsNone(result["failure"])
+        self.assertEqual(failures,["watchdog-create-grant"])
+        self.assertEqual(self.provider.creates,1)
+        self.assertEqual(self.client.started,1)
+
+    def test_denied_grant_read_fails_closed(self):
+        actual=self.box.read_message
+        class DeniedStorageError(Exception):
+            response={"Error":{"Code":"AccessDenied"},"ResponseMetadata":{"HTTPStatusCode":403}}
+        def denied(key):
+            if key=="watchdog-create-grant" and self.box.messages.get(key) is not None:
+                raise DeniedStorageError()
+            return actual(key)
+        self.box.read_message=denied
+        result=self.run_controller()
+        self.assertEqual(result["failure"]["stage"],"watchdog_create_grant")
+        self.assertFalse(result["create_attempted"])
+        self.assertIsNone(self.box.intent)
+
     def test_complete_single_create_and_start_exact_cleanup(self):
         result=self.run_controller()
         self.assertIsNone(result["failure"]);self.assertTrue(result["primary_cleanup_confirmed"])
