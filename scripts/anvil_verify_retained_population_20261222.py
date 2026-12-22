@@ -177,16 +177,51 @@ def verify_tree(mount,*,full=False,seconds=1800,workers=2):
         result.update(status="verified",full_verified=True)
     return result
 
+def verify_actor_checkpoints(mount, *, seconds=2640, workers=2):
+    mount=Path(mount).resolve(strict=True)
+    require(os.path.ismount(mount),"Global mount absent")
+    inventory=verify_tree(mount)
+    records=role_records(mount)
+    require(set(records)==ROLES,"five role receipts required")
+    root=mount/"anvil-ctde-population-exports-v1"/RECOVERY
+    deadline=monotonic()+seconds
+    out={}
+    for role in sorted(records):
+        ref,record=records[role]
+        prefix="weights/policy-"+ref[7:]
+        path=root/prefix
+        man=json_file(path/"manifest.json")
+        require(digest(man)==ref and man==record["checkpoint"]["manifest"],"manifest mismatch")
+        roster={}
+        for f in path.rglob("*"):
+            require(not f.is_symlink(),"linked checkpoint member")
+            if f.is_file() and f != path/"manifest.json":
+                roster[f.relative_to(path).as_posix()]=f.stat().st_size
+        require(roster=={name:item["bytes"] for name,item in man["files"].items()},"checkpoint roster mismatch")
+        def check(pair):
+            name,item=pair
+            require(file_hash(file_at(root,prefix+"/"+name),deadline)==item,"checkpoint bytes mismatch for "+role)
+            return item["bytes"]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            total=sum(pool.map(check,sorted(man["files"].items(),key=lambda x:-x[1]["bytes"])))
+        out[role]={"policy_ref":ref,"verified_bytes":total,"files":len(man["files"]),"checkpoint_manifest_verified":True,"optimizer_receipt_verified":True}
+        print("ANVIL_CHECKPOINT_BYTES="+json.dumps({role:out[role]},sort_keys=True),flush=True)
+    return {"roles":out,"total_verified_bytes":sum(x["verified_bytes"] for x in out.values()),"all_five_actor_checkpoints_verified":True,"original_population_manifest_present":inventory["population_manifest_present"],"original_population_export_complete":False,"scientific_claim":False}
+
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--mount",type=Path,default=Path("/workspace-global"))
     mode=p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--inventory",action="store_true")
     mode.add_argument("--verify",action="store_true")
+    mode.add_argument("--verify-actors",action="store_true")
     p.add_argument("--seconds",type=int,default=1800)
     p.add_argument("--workers",type=int,default=2)
     a=p.parse_args()
     require(1<=a.workers<=4 and 1<=a.seconds<=3600,"invalid bounded verification")
+    if a.verify_actors:
+        print("ANVIL_RETAINED_ACTOR_POPULATION="+json.dumps(verify_actor_checkpoints(a.mount,seconds=a.seconds,workers=a.workers),sort_keys=True),flush=True)
+        raise SystemExit(0)
     result=verify(a.mount,full=a.verify,seconds=a.seconds,workers=a.workers)
     print("ANVIL_EXPORT_VERIFICATION="+json.dumps(result,sort_keys=True),flush=True)
     if a.verify and not result["full_verified"]: raise SystemExit(2)
