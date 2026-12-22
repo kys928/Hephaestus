@@ -126,7 +126,11 @@ def prior_safe(provider, identity, *, allow_own=False):
                 continue  # checked through exact authenticated identity below
             raise PermissionError("competing Anvil Pod remains")
 
-def live_admission(provider,identity,pricing=None,*,selected_region=None):
+class PlacementUnavailable(PermissionError):
+    """No admitted live placement; safe to reselect only before any allocation intent."""
+
+
+def live_admission(provider,identity,pricing=None,*,selected_region=None,excluded_regions=()):
     pricing=pricing or ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
     base="https://api.runpod.io/v2"
     if pricing._request(base+"/global-volumes/"+s.GLOBAL,"GET",None).get("id")!=s.GLOBAL:
@@ -142,7 +146,7 @@ def live_admission(provider,identity,pricing=None,*,selected_region=None):
         ids=[row.get("id") for row in rows]
         if any(not isinstance(region,str) for region in ids) or len(set(ids))!=len(ids):
             raise PermissionError("invalid or duplicate catalog datacenter identity")
-        rows=[row for row in rows if s.valid_region(row["id"])]
+        rows=[row for row in rows if s.valid_region(row["id"]) and row["id"] not in excluded_regions]
     else:
         row=pricing._request(base+"/catalog/datacenters/"+selected_region+"?include=GPU_AVAILABILITY","GET",None)
         if not isinstance(row,dict) or row.get("id")!=selected_region:
@@ -176,7 +180,7 @@ def live_admission(provider,identity,pricing=None,*,selected_region=None):
         candidates.append((rate,{"HIGH":0,"MEDIUM":1,"LOW":2}[stock],region))
     log("ANVIL_RESUME_PLACEMENT_CATALOG",observations)
     if not candidates:
-        raise PermissionError("no funded in-scope Global placement")
+        raise PlacementUnavailable("no funded in-scope Global placement")
     rate,_,region=min(candidates)
     prior_safe(provider,identity)
     return region,rate
@@ -323,7 +327,6 @@ def controller(identity,provider,box,root,*,run_id,clock=s.utc_now,pause=time.sl
         ready=validate_ready(box,identity,start,run_id)
         work,hard=s.worker_deadline(start,clock())
         stage="admission"
-        region,rate=admission(provider,identity)
         if box.allocation_intent(s.ALLOCATION_REF) is not None or identity.discover(provider):
             raise PermissionError("mission already consumed or Pod exists")
         token=token_hex(32)
@@ -331,14 +334,33 @@ def controller(identity,provider,box,root,*,run_id,clock=s.utc_now,pause=time.sl
         # All ephemeral bearer and TLS values stay out of public evidence.
         for value in (token,tls["ANVIL_TLS_KEY_B64"]):
             print("::add-mask::"+value,flush=True)
-        stage="request_schema"
-        intent,body=make_request(identity,ready,rate,work,clock(),token,tls,region=region)
-        schema(body,identity)
-        # Recheck funding, price, old workers and watchdog immediately before
-        # one-use consumption. No quiet substitution for a changed quote.
-        stage="final_admission"
-        if admission(provider,identity,selected_region=region)!=(region,rate):
-            raise PermissionError("quote changed before allocation")
+        # Inventory can change while the provider schema is fetched. Allow a
+        # bounded re-selection only here, before any watchdog request, durable
+        # allocation consumption or provider create. A changed returned quote
+        # or any other error still fails closed.
+        excluded=[]
+        for attempt in range(4):
+            s.worker_deadline(start,clock())
+            stage="admission"
+            region,rate=(admission(provider,identity,excluded_regions=tuple(excluded))
+                         if excluded else admission(provider,identity))
+            if region in excluded:
+                raise PermissionError("placement selection repeated excluded region")
+            stage="request_schema"
+            intent,body=make_request(identity,ready,rate,work,clock(),token,tls,region=region)
+            schema(body,identity)
+            stage="final_admission"
+            try:
+                rechecked=admission(provider,identity,selected_region=region)
+            except PlacementUnavailable:
+                excluded.append(region)
+                log("ANVIL_RESUME_PRECREATE_RESELECT",{"region":region,"attempt":attempt+1})
+                continue
+            if rechecked!=(region,rate):
+                raise PermissionError("quote changed before allocation")
+            break
+        else:
+            raise PlacementUnavailable("bounded placement re-selection exhausted")
         if watchdog(identity)!=start:
             raise PermissionError("watchdog identity changed")
         validate_ready(box,identity,start,run_id)

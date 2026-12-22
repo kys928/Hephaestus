@@ -407,6 +407,34 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(result["failure"]["stage"],"final_admission")
         self.assertEqual(self.provider.creates,0)
 
+    def test_precreate_stock_reselection_never_retries_create(self):
+        calls=[]
+        def fluctuating(*args,selected_region=None,excluded_regions=()):
+            calls.append((selected_region,excluded_regions))
+            if selected_region=="EU-RO-1":
+                raise self.c.PlacementUnavailable("stock disappeared")
+            if selected_region is not None:
+                return (selected_region,RATE)
+            return (REGION,RATE) if excluded_regions else ("EU-RO-1",RATE)
+        result=self.run_controller(admission=fluctuating)
+        self.assertIsNone(result["failure"])
+        self.assertEqual(self.provider.creates,1)
+        self.assertEqual(self.client.started,1)
+        self.assertEqual(self.provider.deletes,[POD])
+        self.assertIn((None,("EU-RO-1",)),calls)
+        self.assertEqual(self.box.intent["region"],REGION)
+
+    def test_precreate_reselection_exhaustion_cannot_consume(self):
+        regions=iter(("EU-RO-1","US-KS-2","AP-JP-1","EUR-IS-2"))
+        def unavailable(*args,selected_region=None,excluded_regions=()):
+            if selected_region is not None:
+                raise self.c.PlacementUnavailable("stock disappeared")
+            return (next(regions),RATE)
+        result=self.run_controller(admission=unavailable)
+        self.assertEqual(result["failure"]["stage"],"final_admission")
+        self.assertEqual(self.provider.creates,0)
+        self.assertIsNone(self.box.intent)
+
     def test_complete_single_create_and_start_exact_cleanup(self):
         result=self.run_controller()
         self.assertIsNone(result["failure"]);self.assertTrue(result["primary_cleanup_confirmed"])
