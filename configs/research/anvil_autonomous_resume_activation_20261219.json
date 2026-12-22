@@ -1,0 +1,33 @@
+{
+  "schema": "anvil.autonomous-resume-activation.v1",
+  "scope": {
+    "schema": "anvil.autonomous-resume-scope.v1",
+    "mission": "anvil-retained-resume-20261219-01",
+    "recovery_id": "b99b7440abf1491a9385245636890aa8097ba021",
+    "source": "0cac5f6c272a06f4f5a4872507c9bee287ff4cf6",
+    "image": "ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba",
+    "placement_policy": "live-catalog-global-volume-secure",
+    "excluded_regions": [
+      "EU-CZ-1"
+    ],
+    "journal_region": "EU-CZ-1",
+    "allocation_ref": "sha256:6ed4e6eeb9d774e441249c023343ceb2013a9295f43ac614290d48ce27b23efb",
+    "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "vram_gb": 96,
+    "gpu_count": 1,
+    "max_pods": 1,
+    "disk_gb": 600,
+    "max_rate_usd": "2.80",
+    "max_compute_usd": "6",
+    "lease_seconds": 6000,
+    "global_volume": "cmw51pjsk000007l9a0mv1jga",
+    "max_persistent_bytes": 360000000000,
+    "retained_rounds": 1,
+    "protected_evaluation": false,
+    "production_promotion": false
+  },
+  "scope_ref": "sha256:455f25bb33ebb9c1d3a6e2e68524e3e505a7aa5abab011bf5af210527d804611",
+  "activation_authorized": true,
+  "qualified_source": "a9a92d09bb5ea94aa9b621f914d0317cdf8e5cf0",
+  "qualification_run_id": 51120591012
+}
