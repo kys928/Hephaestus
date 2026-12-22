@@ -4,7 +4,7 @@
 name: Anvil exact retained autonomous resume
 on:
   push:
-    branches: [ops/anvil-resume-worldwide-grant-20261222]
+    branches: [ops/anvil-resume-worldwide-slots-20261222]
     paths: [.github/workflows/anvil-autonomous-resume-20261219.yml]
 permissions:
   contents: read

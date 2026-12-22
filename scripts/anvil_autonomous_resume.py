@@ -258,7 +258,14 @@ def grant_storage_retry(exc,operation):
     return transient
 
 
-def await_grant(box,identity,intent,*,clock,pause):
+def refusal_record(identity,intent,at):
+    return {**grant_record(identity,intent,at),"accepted":False,"reason":"placement_unavailable"}
+
+
+def await_grant(box,identity,intent,*,slot=0,clock,pause):
+    if type(slot) is not int or not 0<=slot<4: raise PermissionError("invalid placement grant slot")
+    request_name=f"slot-{slot}-grant-request"
+    grant_name=f"slot-{slot}-grant"
     # Reuse the same canonical message and one trusted writer. Retrying
     # metadata reads/readback is not a GPU create retry. Never reinterpret
     # permission/authentication failures as an absent grant or abort record.
@@ -271,16 +278,19 @@ def await_grant(box,identity,intent,*,clock,pause):
                 if not grant_storage_retry(exc,operation): raise
                 pause(min(2,max(0,(limit-clock()).total_seconds())))
         raise TimeoutError("bounded watchdog mailbox retry expired")
-    bounded("publish_exact_request",lambda:box.publish_message("watchdog-create-request",intent))
+    bounded("publish_exact_request",lambda:box.publish_message(request_name,intent))
     while clock()<limit:
-        grant=bounded("read_grant",lambda:message(box,"watchdog-create-grant"))
+        grant=bounded("read_grant",lambda:message(box,grant_name))
         if bounded("read_abort",lambda:message(box,"watchdog-abort")) is not None:
             raise PermissionError("watchdog refused create")
         if grant is not None:
             at=s.parse_time(grant["granted_at"])
-            if (grant!=grant_record(identity,intent,at) or not s.parse_time(intent["create_at"])<=at<=clock()
+            if (grant not in (grant_record(identity,intent,at),refusal_record(identity,intent,at))
+                    or not s.parse_time(intent["create_at"])<=at<=clock()
                     or (clock()-at).total_seconds()>90 or clock()>=limit):
                 raise PermissionError("stale or different watchdog create grant")
+            if grant==refusal_record(identity,intent,at):
+                raise PlacementUnavailable("watchdog refused this unavailable placement")
             return at
         pause(min(2,max(0,(limit-clock()).total_seconds())))
     raise TimeoutError("independent watchdog did not grant create")
@@ -367,6 +377,7 @@ def controller(identity,provider,box,root,*,run_id,clock=s.utc_now,pause=time.sl
         # allocation consumption or provider create. A changed returned quote
         # or any other error still fails closed.
         excluded=[]
+        slot=0
         for attempt in range(4):
             s.worker_deadline(start,clock())
             stage="admission"
@@ -386,17 +397,23 @@ def controller(identity,provider,box,root,*,run_id,clock=s.utc_now,pause=time.sl
                 continue
             if rechecked!=(region,rate):
                 raise PermissionError("quote changed before allocation")
+            if watchdog(identity)!=start:
+                raise PermissionError("watchdog identity changed")
+            validate_ready(box,identity,start,run_id)
+            s.worker_deadline(start,clock())
+            if clock()>=s.parse_time(intent["startup_deadline"]):
+                raise TimeoutError("startup window already expired")
+            stage="watchdog_create_grant"
+            try:
+                granted_at=await_grant(box,identity,intent,slot=slot,clock=clock,pause=pause)
+            except PlacementUnavailable:
+                excluded.append(region)
+                slot+=1
+                log("ANVIL_RESUME_WATCHDOG_RESELECT",{"region":region,"slot":slot-1,"attempt":attempt+1})
+                continue
             break
         else:
             raise PlacementUnavailable("bounded placement re-selection exhausted")
-        if watchdog(identity)!=start:
-            raise PermissionError("watchdog identity changed")
-        validate_ready(box,identity,start,run_id)
-        s.worker_deadline(start,clock())
-        if clock()>=s.parse_time(intent["startup_deadline"]):
-            raise TimeoutError("startup window already expired")
-        stage="watchdog_create_grant"
-        granted_at=await_grant(box,identity,intent,clock=clock,pause=pause)
         if (clock()-granted_at).total_seconds()>45:
             # Delayed grant readback requires fresh provider and active watchdog
             # observations before touching the one-use allocation journal.
@@ -531,6 +548,8 @@ def watchdog_loop(identity,provider,box,ready,*,clock=s.utc_now,pause=time.sleep
     receipt_verified=False
     early=False
     granted=None
+    next_slot=0
+    refused_regions=set()
     def announce_abort(reason):
         nonlocal abort
         if abort is None:
@@ -548,18 +567,30 @@ def watchdog_loop(identity,provider,box,ready,*,clock=s.utc_now,pause=time.sleep
                 intent=validate_intent(latest,identity,ready)
             if rows and (intent is None or len(rows)!=1 or not identity.qualified(rows[0],intent)):
                 announce_abort("provider_scope")
-            proposed=message(box,"watchdog-create-request")
-            if proposed is not None and granted is None:
-                candidate=validate_intent(proposed,identity,ready)
-                if (rows or intent is not None or abort is not None
-                        or clock()>=s.parse_time(candidate["startup_deadline"])
-                        or (clock()-s.parse_time(candidate["create_at"])).total_seconds()>300):
-                    announce_abort("create_grant_refused")
-                else:
-                    if admission(provider,identity,selected_region=candidate["region"])!=(candidate["region"],Decimal(candidate["rate"])):
-                        raise PermissionError("watchdog placement or quote differs")
-                    granted=grant_record(identity,candidate,clock())
-                    box.publish_message("watchdog-create-grant",granted)
+            if granted is None and next_slot<4 and abort is None:
+                proposed=message(box,f"slot-{next_slot}-grant-request")
+                if proposed is not None:
+                    candidate=validate_intent(proposed,identity,ready)
+                    if (rows or intent is not None or candidate["region"] in refused_regions
+                            or clock()>=s.parse_time(candidate["startup_deadline"])
+                            or (clock()-s.parse_time(candidate["create_at"])).total_seconds()>300):
+                        announce_abort("create_grant_refused")
+                    else:
+                        try:
+                            rechecked=admission(provider,identity,selected_region=candidate["region"])
+                        except PlacementUnavailable:
+                            # This immutable refusal applies only to this slot.
+                            # No Pod and no allocation intent exist. Another
+                            # distinct region may be proposed before the deadline.
+                            box.publish_message(f"slot-{next_slot}-grant",refusal_record(identity,candidate,clock()))
+                            refused_regions.add(candidate["region"])
+                            log("ANVIL_RESUME_WATCHDOG_REFUSED_REGION",{"region":candidate["region"],"slot":next_slot})
+                            next_slot+=1
+                        else:
+                            if rechecked!=(candidate["region"],Decimal(candidate["rate"])):
+                                raise PermissionError("watchdog placement or quote differs")
+                            granted=grant_record(identity,candidate,clock())
+                            box.publish_message(f"slot-{next_slot}-grant",granted)
             if intent is not None and (granted is None or granted["intent_ref"]!=s.digest(intent)):
                 announce_abort("ungranted_allocation")
             latest=message(box,"terminal-request")

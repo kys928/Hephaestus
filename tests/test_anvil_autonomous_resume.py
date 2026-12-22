@@ -282,8 +282,8 @@ class Box:
     def publish_message(self,key,doc):
         if key in self.messages and self.messages[key]!=doc: raise PermissionError("immutable")
         self.messages[key]=deepcopy(doc)
-        if key=="watchdog-create-request" and self.auto_grant:
-            self.messages["watchdog-create-grant"]=self.c.grant_record(self.identity,doc,self.clock())
+        if key.startswith("slot-") and key.endswith("-grant-request") and self.auto_grant:
+            self.messages[key.removesuffix("-request")]=self.c.grant_record(self.identity,doc,self.clock())
     def allocation_intent(self,plan):
         assert plan==s.ALLOCATION_REF
         return deepcopy(self.intent)
@@ -441,14 +441,14 @@ class ControllerTests(unittest.TestCase):
         class TemporaryStorageError(Exception):
             response={"Error":{"Code":"SlowDown"},"ResponseMetadata":{"HTTPStatusCode":503}}
         def flaky(key):
-            if key=="watchdog-create-grant" and self.box.messages.get(key) is not None and not failures:
+            if key=="slot-0-grant" and self.box.messages.get(key) is not None and not failures:
                 failures.append(key)
                 raise TemporaryStorageError()
             return actual(key)
         self.box.read_message=flaky
         result=self.run_controller()
         self.assertIsNone(result["failure"])
-        self.assertEqual(failures,["watchdog-create-grant"])
+        self.assertEqual(failures,["slot-0-grant"])
         self.assertEqual(self.provider.creates,1)
         self.assertEqual(self.client.started,1)
 
@@ -457,7 +457,7 @@ class ControllerTests(unittest.TestCase):
         class DeniedStorageError(Exception):
             response={"Error":{"Code":"AccessDenied"},"ResponseMetadata":{"HTTPStatusCode":403}}
         def denied(key):
-            if key=="watchdog-create-grant" and self.box.messages.get(key) is not None:
+            if key=="slot-0-grant" and self.box.messages.get(key) is not None:
                 raise DeniedStorageError()
             return actual(key)
         self.box.read_message=denied
@@ -465,6 +465,57 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(result["failure"]["stage"],"watchdog_create_grant")
         self.assertFalse(result["create_attempted"])
         self.assertIsNone(self.box.intent)
+
+    def test_watchdog_candidate_refusal_reselects_before_one_create(self):
+        actual=self.box.publish_message
+        def publish(key,doc):
+            actual(key,doc)
+            if key=="slot-0-grant-request":
+                self.box.messages["slot-0-grant"]=self.c.refusal_record(self.identity,doc,self.clock())
+        self.box.publish_message=publish
+        def admission(*args,selected_region=None,excluded_regions=()):
+            if selected_region is not None: return (selected_region,RATE)
+            return (REGION,RATE) if excluded_regions else ("EU-RO-1",RATE)
+        result=self.run_controller(admission=admission)
+        self.assertIsNone(result["failure"])
+        self.assertEqual(self.provider.creates,1)
+        self.assertEqual(self.box.intent["region"],REGION)
+        self.assertIn("slot-1-grant",self.box.messages)
+        self.assertEqual(self.provider.deletes,[POD])
+
+    def test_watchdog_refuses_unavailable_slot_then_grants_distinct_slot(self):
+        self.box.auto_grant=False
+        tls={"ANVIL_TLS_CERT_B64":"fixture-cert","ANVIL_TLS_KEY_B64":"fixture-key"}
+        rejected,_=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls,region="EU-RO-1")
+        self.box.publish_message("slot-0-grant-request",rejected)
+        accepted,body=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls,region=REGION)
+        step=0
+        def pause(seconds):
+            nonlocal step
+            self.clock.pause(seconds);step+=1
+            if step==1:
+                self.assertEqual(self.box.messages["slot-0-grant"]["accepted"],False)
+                self.assertIsNone(self.box.intent)
+                self.box.publish_message("slot-1-grant-request",accepted)
+            if step==2:
+                self.assertEqual(self.box.messages["slot-1-grant"]["intent_ref"],s.digest(accepted))
+                self.box.consume_allocation(s.ALLOCATION_REF,accepted)
+                self.provider._create_pod(body,self.identity.marker,[s.GPU])
+                self.box.publish_message("setup-ready",{"activation":MARKER,"plan_ref":s.PLAN_REF,"pod_id":POD,
+                                "manifest":s.MANIFEST_HASH,"verified_at":self.clock().isoformat()})
+            if step==3:
+                packet=packet_fixture();ref=s.digest(packet);self.box.objects[ref]=s.canonical(packet)
+                summary=s.validate_receipt(packet,plan=s.expected_worker_plan(LAUNCHER,POD,DEADLINE),rate=RATE,region=REGION)
+                self.box.publish_message("terminal-request",{"schema":"anvil.autonomous-resume-terminal.v1","activation":MARKER,
+                    "plan_ref":s.PLAN_REF,"create_attempted":True,"create_acknowledged":True,"known_pod_ids":[POD],
+                    "receipt_ref":ref,"summary":summary,"failure":None,"primary_cleanup_confirmed":False,"scientific_claim":False})
+        def admission(*args,selected_region=None,**kwargs):
+            if selected_region=="EU-RO-1":raise self.c.PlacementUnavailable("unavailable")
+            return (REGION,RATE)
+        report=self.c.watchdog_loop(self.identity,self.provider,self.box,self.ready,clock=self.clock,pause=pause,admission=admission)
+        self.assertIsNone(report["abort"])
+        self.assertTrue(report["independent_cleanup_confirmed"] and report["receipt_hash_and_contract_verified"])
+        self.assertEqual(self.provider.creates,1)
 
     def test_complete_single_create_and_start_exact_cleanup(self):
         result=self.run_controller()
@@ -537,13 +588,13 @@ class ControllerTests(unittest.TestCase):
         self.box.auto_grant=False
         tls={"ANVIL_TLS_CERT_B64":"fixture-cert","ANVIL_TLS_KEY_B64":"fixture-key"}
         intent,body=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls,region=REGION)
-        self.box.publish_message("watchdog-create-request",intent)
+        self.box.publish_message("slot-0-grant-request",intent)
         step=0
         def pause(seconds):
             nonlocal step
             self.clock.pause(seconds);step+=1
             if step==1:
-                self.assertIn("watchdog-create-grant",self.box.messages)
+                self.assertIn("slot-0-grant",self.box.messages)
                 self.box.consume_allocation(s.ALLOCATION_REF,intent)
                 self.provider._create_pod(body,self.identity.marker,[s.GPU])
                 self.box.publish_message("setup-ready",{"activation":MARKER,"plan_ref":s.PLAN_REF,"pod_id":POD,
@@ -562,7 +613,7 @@ class ControllerTests(unittest.TestCase):
         self.box.auto_grant=False
         tls={"ANVIL_TLS_CERT_B64":"fixture-cert","ANVIL_TLS_KEY_B64":"fixture-key"}
         intent,body=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls,region=REGION)
-        self.box.publish_message("watchdog-create-request",intent)
+        self.box.publish_message("slot-0-grant-request",intent)
         step=0
         def pause(seconds):
             nonlocal step
