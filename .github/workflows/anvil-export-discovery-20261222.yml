@@ -1,0 +1,64 @@
+name: Anvil final export evidence discovery (read only)
+on:
+  push:
+    branches: [ops/anvil-export-verification-20261222]
+    paths: [.github/workflows/anvil-export-discovery-20261222.yml]
+permissions:
+  contents: read
+jobs:
+  discover:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]'
+      - name: Read exact prior receipt and Global mount availability
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: |
+          python - <<'PY'
+          import json, sys, re, tempfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import anvil_resume_scope as s
+          from anvil_autonomous_resume import bind_services, ResumeIdentity
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedReader
+          from hephaestus.storage.verified import read_verified_json
+          import os
+          marker="6831bff29263fb52a51da8a56543d68d3b6cc22b"
+          with tempfile.TemporaryDirectory() as d:
+              provider,box=bind_services(marker,Path(d))
+              pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+              terminal=box.read_message("terminal-request")
+              review=box.read_message("terminal-review")
+              intent=box.allocation_intent(s.ALLOCATION_REF)
+              assert terminal["activation"]==review["activation"]==intent["activation"]==marker
+              assert terminal["plan_ref"]==review["plan_ref"]==s.PLAN_REF
+              objects=[]
+              prefix=box.prefix+"/objects/"
+              for page in box.client.get_paginator("list_objects_v2").paginate(Bucket=s.REGIONAL,Prefix=prefix):
+                  for obj in page.get("Contents",[]):
+                      key=obj["Key"]
+                      if re.fullmatch(re.escape(prefix)+r"[0-9a-f]{64}\.json",key):
+                          ref="sha256:"+key[len(prefix):-5]
+                          doc=read_verified_json(box,ref)
+                          objects.append({"ref":ref,"worker_packet":isinstance(doc,dict) and set(doc)=={"scope","result"}})
+              global_present=pricing._request("https://api.runpod.io/v2/global-volumes/"+s.GLOBAL,"GET",None).get("id")==s.GLOBAL
+              attached=0
+              for row in provider.list_pods():
+                  if str(row.get("desiredStatus",row.get("status",""))).upper() != "RUNNING": continue
+                  try: pod=provider.get_pod(row["id"])
+                  except Exception: continue
+                  mounts=(pod.get("mounts") or {}).get("global") or []
+                  if any(x.get("volumeId")==s.GLOBAL for x in mounts): attached+=1
+              print("ANVIL_EXPORT_DISCOVERY="+json.dumps({"terminal_cleanup":terminal["primary_cleanup_confirmed"],"independent_cleanup":review["independent_cleanup_confirmed"],"terminal_receipt_ref":terminal["receipt_ref"],"independent_verified":review["receipt_hash_and_contract_verified"],"journal_objects":objects,"global_present":global_present,"running_pods_with_same_global":attached},sort_keys=True))
+          PY
