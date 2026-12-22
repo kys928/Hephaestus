@@ -25,29 +25,32 @@ jobs:
           RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
         run: |
           python - <<'PY'
-          import json, sys, tempfile
+          import json, sys, tempfile, time
           from pathlib import Path
           sys.path.insert(0,"scripts")
           import anvil_resume_scope as s
           import anvil_autonomous_resume as c
-          marker="893b9edaf4c2aec9fd8f28ab3108cacfec230432"
+          marker="6831bff29263fb52a51da8a56543d68d3b6cc22b"
           identity=c.ResumeIdentity(marker)
           assert not Path(".github/workflows/"+s.WORKFLOW).exists()
           assert not Path(s.APPROVAL).exists()
           with tempfile.TemporaryDirectory() as root:
               provider,box=c.bind_services(marker,Path(root))
-              intent=box.allocation_intent(s.ALLOCATION_REF)
-              if intent is not None and intent.get("activation")!=marker:
-                  raise PermissionError("allocation belongs to different activation")
-              rows=identity.discover(provider)
-              if len(rows)>1:raise PermissionError("unexpected duplicate owned Pods")
-              report={"owned_pods":len(rows),"intent_consumed":intent is not None,
-                      "watchdog_grant_seen":c.message(box,"watchdog-create-grant") is not None,
-                      "setup_ready_seen":c.message(box,"setup-ready") is not None,
-                      "terminal_seen":c.message(box,"terminal-request") is not None}
-              if rows:
-                  row=rows[0]
-                  report.update(region=row.get("dataCenterId"),running=row.get("status")=="RUNNING",
-                       exact_scope=bool(intent and identity.qualified(row,intent)))
-              print("ANVIL_EXACT_LIVE_OBSERVATION="+json.dumps(report,sort_keys=True))
+              for observation in range(4):
+                  intent=box.allocation_intent(s.ALLOCATION_REF)
+                  if intent is not None and intent.get("activation")!=marker:
+                      raise PermissionError("allocation belongs to different activation")
+                  rows=identity.discover(provider)
+                  if len(rows)>1:raise PermissionError("unexpected duplicate owned Pods")
+                  report={"owned_pods":len(rows),"intent_consumed":intent is not None,
+                          "watchdog_grant_seen":any(c.message(box,f"slot-{i}-grant") is not None for i in range(4)),
+                          "setup_ready_seen":c.message(box,"setup-ready") is not None,
+                          "terminal_seen":c.message(box,"terminal-request") is not None}
+                  if rows:
+                      row=rows[0]
+                      report.update(region=row.get("dataCenterId"),running=row.get("status")=="RUNNING",
+                           exact_scope=bool(intent and identity.qualified(row,intent)))
+                  print("ANVIL_EXACT_LIVE_OBSERVATION="+json.dumps(report,sort_keys=True))
+                  if report['terminal_seen'] or (report.get('running') and report.get('exact_scope') and report['setup_ready_seen']): break
+                  if observation<3: time.sleep(12)
           PY
