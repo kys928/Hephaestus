@@ -22,6 +22,7 @@ PINS = {
 RUNTIME = "sha256:1f04f3ca5d2e88cd27621b0a348012313bf6687368fbf190bb7bcae8a8911419"
 OPTIMIZER = "sha256:520cb74e29d46b535cfdf9e4f44391675f0ccaeccee6a7621b447fb0703d905f"
 OPPORTUNITY = "sha256:bd99b62b5b63d9d70493939206cf908623220fb5b17d6e3b55e0470adaf17eec"
+REPLAY = {"judge":"sha256:5175cf51c446e02aed6b4413d2bfadd976047be0dd9d4d9425bdc58760998a70","diagnosis":"sha256:5bf7ffd6a3fb234066ba69921d47c8873e82131daf08776f896ed79a64eca7ef","planner":"sha256:5ab9b177641e1921879843eed45c60d14ad5974a9339f40fc6cbaf7e19535337","controller":"sha256:dafeef5d4a936e246746ef74dcaa252440f4c0d32d801da3e2bcfaf7860069b8","evaluator":"sha256:2546acce2568b95aebdb1f0c648059a9aac4940dee36c1441e2fec331237c682"}
 CAMPAIGN = "ctde-manual-fp32-training-20261213-01"
 MAX_BYTES = 360_000_000_000
 REF = re.compile(r"sha256:[0-9a-f]{64}")
@@ -75,7 +76,7 @@ def role_records(mount):
         ref=cp["policy_ref"]
         require(REF.fullmatch(ref) and (role not in PINS or PINS[role]==ref),"role pin mismatch")
         require(cp["cold_reload_verified"] is True and digest(cp["manifest"])==ref and cp["manifest"]["optimizer_receipt"]==rr,"checkpoint commitment mismatch")
-        require(rr["optimizer_updates"]==1 and type(rr["changed_parameters"]) is int and rr["changed_parameters"]>0 and rr["training_runtime_ref"]==RUNTIME and rr["optimizer_profile_ref"]==OPTIMIZER and rr["promotion_authorized"] is False,"invalid optimizer evidence")
+        require(rr["optimizer_updates"]==1 and type(rr["changed_parameters"]) is int and rr["changed_parameters"]>0 and rr["training_runtime_ref"]==RUNTIME and rr["optimizer_profile_ref"]==OPTIMIZER and rr["promotion_authorized"] is False and rr["role_replay_manifest_ref"]==REPLAY[role],"invalid optimizer evidence")
         require(cp["manifest"]["role"]==role and cp["manifest"]["production_promotion_authorized"] is False,"role manifest mismatch")
         roles[role]=(ref,doc)
     return roles
@@ -149,15 +150,23 @@ def verify_tree(mount,*,full=False,seconds=1800,workers=2):
     first,last=[obj(row["frontier_ref"]) for row in rows]
     require(first["previous_frontier_ref"] is None and first["next_epoch"]==0 and last["previous_frontier_ref"]==rows[0]["frontier_ref"] and last["next_epoch"]==1 and last["current"]==refs and last["archive"]=={r:[ref] for r,ref in refs.items()},"frontier scope differs")
     res=obj(last["result_ref"])
-    require(res["result_ref"]==last["result_ref"] and digest({k:v for k,v in res.items() if k!="result_ref"})==last["result_ref"],"result identity differs")
+    require(digest(res)==last["result_ref"] and res["schema"]=="anvil.ctde-epoch-result.v1" and res["epoch"]==0 and res["production_promotion_authorized"] is False,"result identity differs")
     require(res["actual_actor_optimizer_updates"]==5 and set(res["roles"])==ROLES,"incomplete cooperative result")
     for role,ref in refs.items():
         row=res["roles"][role]
         receipt=obj(row["receipt_ref"])
-        require(row["policy_ref"]==ref and receipt["receipt"]==records[role][1]["receipt"] and receipt["checkpoint"]==records[role][1]["checkpoint"],"role receipt mismatch")
+        require(row["policy_ref"]==ref and receipt["receipt"]==records[role][1]["receipt"] and {k:v for k,v in receipt["checkpoint"].items() if k!="path"}=={k:v for k,v in records[role][1]["checkpoint"].items() if k!="path"},"role receipt mismatch")
     credits=[obj(ref) for ref in res["credit_refs"]]
     require(len(credits)==5 and {x["anchor"] for x in credits}==ROLES and all(x["opportunity_protocol_ref"]==OPPORTUNITY and x["alternatives"] and x["scripted_prefix"]["scripted_actor_credit"] is False for x in credits),"credit evidence mismatch")
+    require(len(res["trajectory_refs"])==5 and len(set(res["trajectory_refs"]))==5,"trajectory roster differs")
     for ref in res["trajectory_refs"]: obj(ref)
+    branch_refs={alt["branch_ref"] for credit in credits for row in credit["alternatives"] for alt in row["alternatives"]}
+    require(len(branch_refs)==24,"counterfactual branch roster differs")
+    for ref in branch_refs: obj(ref)
+    for frontier in (first,last):
+        h=frontier["state_ref"][7:]
+        require(REF.fullmatch(frontier["state_ref"]) and "objects/objects/sha256/"+h[:2]+"/"+h in files,"missing critic/RNG state")
+    result["counterfactual_branches"]=len(branch_refs)
     result.update(status="metadata_verified",population_export_ref=digest(doc),frontier_ref=doc["frontier_ref"],total_bytes=doc["total_bytes"],file_count=len(files))
     if full:
         def check(pair):
