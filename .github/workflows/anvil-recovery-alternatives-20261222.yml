@@ -1,0 +1,55 @@
+name: Anvil read-only recovery alternatives
+on:
+  push:
+    branches: [audit/anvil-funding-options-20261222]
+    paths: [.github/workflows/anvil-recovery-alternatives-20261222.yml]
+permissions:
+  contents: read
+jobs:
+  alternatives:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]' jsonschema==4.25.1
+      - name: Evaluate prepaid lease options and existing exact resources without mutation
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+        run: |
+          python - <<'PY'
+          import json, os, sys, tempfile
+          from pathlib import Path
+          from decimal import Decimal
+          sys.path.insert(0,"scripts")
+          import anvil_resume_scope as s
+          import anvil_autonomous_resume as c
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          assert not Path(".github/workflows/"+s.WORKFLOW).exists()
+          assert not Path(s.APPROVAL).exists()
+          pricing=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+          account=pricing.account()
+          quote=pricing.quote_gpu(gpu_id=s.GPU,datacenter_id="EUR-IS-1")
+          rate=quote.price_usd_per_hour+s.DISK_MARGIN
+          def funded(minutes,existing_spend):
+              return (account.autopay_enabled is False and rate<=s.RATE and account.credit_balance_usd >=
+                      (rate+existing_spend)*Decimal(minutes)/60+Decimal(".05"))
+          with tempfile.TemporaryDirectory() as root:
+              provider=c.RunPodExecutionAdapter(c.config(),EnvironmentSecretsProvider(),state_root=Path(root))
+              rows=provider.list_pods()
+              exact_count=sum(1 for row in rows if row.get("status")=="RUNNING"
+                  and (row.get("gpu") or {}).get("id")==s.GPU and (row.get("gpu") or {}).get("count")==1
+                  and row.get("image")==s.IMAGE and row.get("mounts")==c.GlobalVolumeConfig(s.GLOBAL).mounts())
+              # Do not publish account balance, resource identities, or user names in public CI.
+              print("ANVIL_FUNDING_OPTIONS="+json.dumps({
+                  "at_current_account_spend":{"120m":funded(120,account.already_spending_usd_per_hour),
+                    "110m":funded(110,account.already_spending_usd_per_hour),"100m":funded(100,account.already_spending_usd_per_hour)},
+                  "zero_other_spend_hypothetical":{"120m":funded(120,Decimal(0)),"100m":funded(100,Decimal(0))},
+                  "exact_already_running_candidate":bool(exact_count),"provider_creates":0},sort_keys=True))
+          PY
