@@ -94,19 +94,19 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(self.plan["pod_id"],POD)
         self.assertTrue(self.plan["manual_operator"] and self.plan["resume"])
         self.assertEqual((g.SOURCE,g.MANIFEST_HASH,g.RECOVERY),(s.SOURCE,s.MANIFEST_HASH,s.RECOVERY))
-        self.assertEqual(g.command(DEADLINE,RATE,REGION),[g.LAUNCHER,"--run","--resume","--retain","--recovery-id",s.RECOVERY,
+        self.assertEqual(g.command(DEADLINE,RATE,REGION),[sys.executable,"-u","-c",g.REGION_NEUTRAL_LAUNCHER,"--run","--resume","--retain","--recovery-id",s.RECOVERY,
                               "--deadline",DEADLINE.isoformat(),"--rate-usd","2.78","--max-usd","6","--region",REGION])
 
     def test_region_scope_and_legacy_allocation_key(self):
         old=deepcopy(s.SCOPE)
-        for key in ("regions","journal_region","allocation_ref"): old.pop(key)
+        for key in ("placement_policy","excluded_regions","journal_region","allocation_ref"): old.pop(key)
         old["region"]="EU-CZ-1"
         self.assertEqual(s.digest(old),s.ALLOCATION_REF)
         self.assertNotEqual(s.PLAN_REF,s.ALLOCATION_REF)
-        self.assertEqual(tuple(s.REGIONS),g.REGIONS)
-        for region in s.REGIONS:
+        self.assertEqual(s.EXCLUDED_REGIONS,g.EXCLUDED_REGIONS)
+        for region in ("EUR-IS-1","US-KS-2","AP-JP-1"):
             self.assertEqual(g.command(DEADLINE,RATE,region)[-1],region)
-        with self.assertRaises(PermissionError): g.command(DEADLINE,RATE,"US-XX-1")
+        with self.assertRaises(PermissionError): g.command(DEADLINE,RATE,"EU-CZ-1")
         with self.assertRaises(PermissionError):
             s.validate_receipt(packet_fixture(self.plan),plan=self.plan,rate=RATE,region="EUR-IS-2")
 
@@ -357,36 +357,46 @@ class ControllerTests(unittest.TestCase):
 
     def test_live_selection_uses_global_volume_not_journal_location(self):
         queried=[]
+        def row(region,stock): return {"id":region,"gpuAvailability":[{"id":s.GPU,"availability":stock}]}
         def request(url,method,body):
             if "/global-volumes/" in url: return {"id":s.GLOBAL}
             region=url.split("/")[-1].split("?")[0]
             queried.append(region)
-            return {"id":region,"gpuAvailability":([] if region=="EU-CZ-1" else
-                [{"id":s.GPU,"availability":"HIGH" if region=="EUR-IS-1" else "LOW"}])}
+            if region=="datacenters":
+                return {"dataCenters":[row("EU-CZ-1","HIGH"),row("EUR-IS-1","LOW"),row("US-KS-2","HIGH"),row("AP-JP-1","MEDIUM")]}
+            return row(region,"HIGH" if region=="US-KS-2" else "LOW")
         pricing=SimpleNamespace(_request=request,
             account=lambda:SimpleNamespace(autopay_enabled=False,credit_balance_usd=Decimal("8"),already_spending_usd_per_hour=Decimal(".04")),
             quote_gpu=lambda *,gpu_id,datacenter_id:SimpleNamespace(gpu_id=gpu_id,datacenter_id=datacenter_id,
                 cloud="SECURE",gpu_memory_gb=96,price_usd_per_hour=Decimal("2.69")))
-        self.assertEqual(self.c.live_admission(self.provider,self.identity,pricing),(REGION,RATE))
-        self.assertEqual(queried,list(s.REGIONS))
+        self.assertEqual(self.c.live_admission(self.provider,self.identity,pricing),("US-KS-2",RATE))
+        self.assertEqual(queried,["datacenters"])
         queried.clear()
-        self.assertEqual(self.c.live_admission(self.provider,self.identity,pricing,selected_region="EUR-IS-2"),("EUR-IS-2",RATE))
-        self.assertEqual(queried,["EUR-IS-2"])
-        with self.assertRaises(PermissionError):
-            self.c.live_admission(self.provider,self.identity,pricing,selected_region="EU-CZ-1")
-        with self.assertRaises(PermissionError):
-            self.c.live_admission(self.provider,self.identity,pricing,selected_region="US-XX-1")
+        self.assertEqual(self.c.live_admission(self.provider,self.identity,pricing,selected_region="US-KS-2"),("US-KS-2",RATE))
+        self.assertEqual(queried,["US-KS-2"])
+        for region in ("EU-CZ-1","../invalid"):
+            with self.assertRaises(PermissionError):
+                self.c.live_admission(self.provider,self.identity,pricing,selected_region=region)
+
+    def test_rejection_reason_is_explicit(self):
+        account=SimpleNamespace(autopay_enabled=False,credit_balance_usd=Decimal("5"),already_spending_usd_per_hour=Decimal(".04"))
+        quote=SimpleNamespace(gpu_id=s.GPU,datacenter_id="US-KS-2",cloud="SECURE",gpu_memory_gb=96,price_usd_per_hour=Decimal("2.69"))
+        with self.assertRaisesRegex(PermissionError,"prepaid_funding_insufficient"):
+            s.admit_quote(account,quote,True,region="US-KS-2")
+        quote.price_usd_per_hour=Decimal("3")
+        with self.assertRaisesRegex(PermissionError,"rate_exceeds_approval"):
+            s.admit_quote(account,quote,True,region="US-KS-2")
 
     def test_explicit_region_binding_and_recheck(self):
         tls={"ANVIL_TLS_CERT_B64":"fixture-cert","ANVIL_TLS_KEY_B64":"fixture-key"}
-        for region in s.REGIONS:
+        for region in ("EUR-IS-1","US-KS-2","AP-JP-1"):
             intent,body=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls,region=region)
             self.assertEqual(body["dataCenterIds"],[region])
             self.assertEqual(body["env"]["ANVIL_RESUME_REGION"],region)
             self.assertEqual(intent["plan_ref"],s.ALLOCATION_REF)
             self.assertEqual(intent["scope_ref"],s.PLAN_REF)
             with self.assertRaises(PermissionError):
-                self.c.validate_intent({**intent,"region":"US-XX-1"},self.identity,self.ready)
+                self.c.validate_intent({**intent,"region":"EU-CZ-1"},self.identity,self.ready)
         def changed(*args,selected_region=None):
             return ("EUR-IS-2" if selected_region else REGION,RATE)
         result=self.run_controller(admission=changed)

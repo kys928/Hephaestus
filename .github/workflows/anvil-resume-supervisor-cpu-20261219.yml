@@ -1,7 +1,7 @@
 name: Anvil autonomous resume supervisor CPU qualification
 on:
   push:
-    branches: [ops/anvil-resume-global-20261222]
+    branches: [ops/anvil-resume-worldwide-20261222]
     paths:
       - scripts/anvil_resume_scope.py
       - scripts/anvil_resume_worker_gateway.py
@@ -73,7 +73,7 @@ jobs:
           identity=c.ResumeIdentity("a"*40)
           ready=c.ready_record(identity,now,"fixture")
           work,_=s.worker_deadline(now,now)
-          _,body=c.make_request(identity,ready,Decimal("2.78"),work,now,"a"*64,{"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"},region="EUR-IS-1")
+          _,body=c.make_request(identity,ready,Decimal("2.78"),work,now,"a"*64,{"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"},region="US-KS-2")
           c.request_schema(body,identity)
           print("ANVIL_RESUME_PUBLIC_REST_REQUEST_SCHEMA=PASS; PROVIDER_CREATES=0")
           PY
@@ -93,6 +93,7 @@ jobs:
         run: |
           image="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba"
           docker run --rm --network none --platform linux/amd64 --entrypoint python "$image" -u -c "$(cat scripts/anvil_resume_worker_gateway.py)" --verify-only
+          docker run --rm --network none --platform linux/amd64 --entrypoint python "$image" -u -c "$(cat scripts/anvil_resume_worker_gateway.py)" --verify-region US-KS-2
           docker run --rm --network none --platform linux/amd64 --entrypoint anvil-train "$image" --check
           echo ANVIL_RESUME_IMMUTABLE_IMAGE_CPU_CHECK=PASS
 

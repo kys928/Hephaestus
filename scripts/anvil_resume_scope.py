@@ -19,7 +19,8 @@ AMD64 = "sha256:73377bf59d41b74a54a56d192f4b27370b613ebb7f369362470fda16559c708f
 MANIFEST_HASH = "83d3bb48012c41aac3b22612858e8f570e59a127d50545ce4c229922ebd37315"
 GPU = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
 JOURNAL_REGION = "EU-CZ-1"
-REGIONS = ("EU-CZ-1", "EUR-IS-1", "EUR-IS-2")
+EXCLUDED_REGIONS = ("EU-CZ-1",)  # owner requested no Czech GPU allocation
+PLACEMENT_POLICY = "live-catalog-global-volume-secure"
 # Preserve the original one-shot allocation key across the placement repair.
 ALLOCATION_REF = "sha256:6ed4e6eeb9d774e441249c023343ceb2013a9295f43ac614290d48ce27b23efb"
 DISK = 600
@@ -32,7 +33,7 @@ STARTUP = 300
 MIN_WORK = 5400
 GLOBAL = "cmw51pjsk000007l9a0mv1jga"
 REGIONAL = "cviwpryzao"
-BRANCH = "ops/anvil-resume-global-20261222"
+BRANCH = "ops/anvil-resume-worldwide-20261222"
 WORKFLOW = "anvil-autonomous-resume-20261219.yml"
 QUALIFY = "anvil-resume-supervisor-cpu-20261219.yml"
 APPROVAL = "configs/research/anvil_autonomous_resume_activation_20261219.json"
@@ -58,7 +59,7 @@ def is_ref(value):
 
 SCOPE = {
     "schema": "anvil.autonomous-resume-scope.v1", "mission": MISSION,
-    "recovery_id": RECOVERY, "source": SOURCE, "image": IMAGE, "regions": list(REGIONS),
+    "recovery_id": RECOVERY, "source": SOURCE, "image": IMAGE, "placement_policy": PLACEMENT_POLICY, "excluded_regions": list(EXCLUDED_REGIONS),
     "journal_region": JOURNAL_REGION, "allocation_ref": ALLOCATION_REF,
     "gpu": GPU, "vram_gb": 96, "gpu_count": 1, "max_pods": 1, "disk_gb": DISK,
     "max_rate_usd": str(RATE), "max_compute_usd": str(COST), "lease_seconds": LEASE,
@@ -94,19 +95,27 @@ def validate_activation(doc, env):
             or type(doc["qualification_run_id"]) is not int or doc["qualification_run_id"] <= 0):
         raise PermissionError("activation does not bind exact authorized scope")
 
+def valid_region(region):
+    return (isinstance(region, str) and re.fullmatch(r"[A-Z0-9]{2,8}(?:-[A-Z0-9]{1,12}){1,4}", region) is not None
+            and region not in EXCLUDED_REGIONS)
+
 def admit_quote(account, quote, stock, *, region):
-    if (quote.gpu_id != GPU or region not in REGIONS or quote.datacenter_id != region or quote.cloud != "SECURE"
+    if (quote.gpu_id != GPU or not valid_region(region) or quote.datacenter_id != region or quote.cloud != "SECURE"
             or quote.gpu_memory_gb != 96 or not stock):
-        raise PermissionError("exact approved GPU unavailable")
+        raise PermissionError("gpu_or_cloud_or_region_or_stock_mismatch")
     price = quote.price_usd_per_hour
     rate = price + DISK_MARGIN
-    if not price.is_finite() or not 0 < price or rate > RATE or rate * Decimal(2) > COST:
-        raise PermissionError("price exceeds approval")
-    if (account.autopay_enabled is not False or not account.credit_balance_usd.is_finite()
-            or not account.already_spending_usd_per_hour.is_finite()
-            or account.already_spending_usd_per_hour < 0
-            or account.credit_balance_usd < (rate + account.already_spending_usd_per_hour) * 2 + Decimal(".05")):
-        raise PermissionError("prepaid funding insufficient")
+    if not price.is_finite() or not 0 < price:
+        raise PermissionError("invalid_price")
+    if rate > RATE or rate * Decimal(2) > COST:
+        raise PermissionError("rate_exceeds_approval")
+    if account.autopay_enabled is not False:
+        raise PermissionError("autopay_not_disabled")
+    if (not account.credit_balance_usd.is_finite() or not account.already_spending_usd_per_hour.is_finite()
+            or account.already_spending_usd_per_hour < 0):
+        raise PermissionError("invalid_funding_observation")
+    if account.credit_balance_usd < (rate + account.already_spending_usd_per_hour) * 2 + Decimal(".05"):
+        raise PermissionError("prepaid_funding_insufficient")
     return rate
 
 def worker_deadline(watchdog_start, now):
@@ -145,7 +154,7 @@ def validate_receipt(packet, *, plan, rate, region):
     scope, result = packet["scope"], packet["result"]
     if (scope["activation"] != RECOVERY or scope["pod_id"] != plan["pod_id"]
             or scope["plan_ref"] != digest(plan) or scope["deadline"] != plan["deadline"]
-            or region not in REGIONS or scope["region_operator_declared"] != region
+            or not valid_region(region) or scope["region_operator_declared"] != region
             or Decimal(scope["rate_operator_declared"]) != rate or Decimal(scope["max_usd"]) != COST
             or scope["max_persistent_bytes"] != MAX_EXPORT):
         raise PermissionError("manual launcher scope differs")

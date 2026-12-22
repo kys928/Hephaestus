@@ -55,12 +55,44 @@ def deadline_and_rate(env):
         raise PermissionError("invalid worker rate")
     return deadline, rate
 
-REGIONS = ("EU-CZ-1", "EUR-IS-1", "EUR-IS-2")
+EXCLUDED_REGIONS = ("EU-CZ-1",)
+def valid_region(region):
+    return (isinstance(region, str) and re.fullmatch(r"[A-Z0-9]{2,8}(?:-[A-Z0-9]{1,12}){1,4}", region) is not None
+            and region not in EXCLUDED_REGIONS)
+
+# The baked launcher uses region only as receipt metadata, but argparse
+# hard-codes an obsolete list. Preserve the entire immutable training program:
+# verify its exact Git blob before adapting only that single parser option
+# in memory. The controller and watchdog still independently admit the live
+# catalog region, bind it to the request and compare the actual provider Pod.
+REGION_NEUTRAL_LAUNCHER = r'''
+import hashlib, os, re, sys
+from pathlib import Path
+p = Path("/opt/anvil-runtime/source/scripts/anvil_ctde_manual_train.py")
+raw = p.read_bytes()
+if hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() != "27f751832a8abaa00296c0073febcae6c4f6f1ac":
+    raise PermissionError("pinned manual launcher source differs")
+if sys.argv.count("--region") != 1:
+    raise PermissionError("exact region required")
+region = sys.argv[sys.argv.index("--region")+1]
+if not re.fullmatch(r"[A-Z0-9]{2,8}(?:-[A-Z0-9]{1,12}){1,4}", region) or region == "EU-CZ-1":
+    raise PermissionError("worker region invalid or excluded")
+before = b'parser.add_argument("--region",choices=["EU-CZ-1","EUR-IS-1","EUR-IS-2"])'
+after = b'parser.add_argument("--region",choices=[region])'
+if raw.count(before) != 1:
+    raise PermissionError("pinned parser option absent or ambiguous")
+# Same original filename, module search paths and offline environment as
+# anvil-train. No persisted file or recovery/optimizer code is modified.
+sys.path[:0] = ["/opt/anvil-runtime/source/src","/opt/anvil-runtime/source/scripts","/opt/anvil-runtime/overlay"]
+os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+sys.argv[0] = str(p)
+exec(compile(raw.replace(before, after, 1), str(p), "exec"), {"__name__":"__main__", "__file__":str(p), "region":region})
+'''
 
 def command(deadline, rate, region):
-    if region not in REGIONS:
+    if not valid_region(region):
         raise PermissionError("worker region outside approved scope")
-    return [LAUNCHER, "--run", "--resume", "--retain", "--recovery-id", RECOVERY,
+    return [sys.executable, "-u", "-c", REGION_NEUTRAL_LAUNCHER, "--run", "--resume", "--retain", "--recovery-id", RECOVERY,
             "--deadline", deadline.isoformat(), "--rate-usd", str(rate), "--max-usd", "6",
             "--region", region]
 
@@ -80,7 +112,7 @@ class Worker:
             raise PermissionError("invalid Pod identity")
         self.pod, self.deadline, self.rate = pod, deadline, rate
         self.region = env.get("ANVIL_RESUME_REGION")
-        if self.region not in REGIONS:
+        if not valid_region(self.region):
             raise PermissionError("worker region outside approved scope")
         self.env = child_environment(env)
         self.env["RUNPOD_POD_ID"] = pod
@@ -223,6 +255,11 @@ def main():
     verify_baked()
     if sys.argv[1:] == ["--verify-only"]:
         print("ANVIL_RESUME_BAKED_GATEWAY_VERIFY=PASS")
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify-region" and valid_region(sys.argv[2]):
+        subprocess.run([sys.executable, "-u", "-c", REGION_NEUTRAL_LAUNCHER, "--check", "--region", sys.argv[2]],
+                       check=True, env=child_environment(os.environ))
+        print("ANVIL_RESUME_REGION_COMPATIBILITY_CHECK=PASS")
         return
     if sys.argv[1:]:
         raise PermissionError("unexpected gateway arguments")

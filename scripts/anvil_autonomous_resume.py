@@ -131,26 +131,46 @@ def live_admission(provider,identity,pricing=None,*,selected_region=None):
     base="https://api.runpod.io/v2"
     if pricing._request(base+"/global-volumes/"+s.GLOBAL,"GET",None).get("id")!=s.GLOBAL:
         raise PermissionError("approved Global volume unavailable")
-    if selected_region is not None and selected_region not in s.REGIONS:
-        raise PermissionError("placement outside approved runtime regions")
+    if selected_region is not None and not s.valid_region(selected_region):
+        raise PermissionError("placement invalid or excluded")
     account=pricing.account()
+    if selected_region is None:
+        catalog=pricing._request(base+"/catalog/datacenters?include=GPU_AVAILABILITY","GET",None)
+        rows=catalog.get("dataCenters") if isinstance(catalog,dict) else None
+        if not isinstance(rows,list) or not rows or any(not isinstance(row,dict) for row in rows):
+            raise PermissionError("live datacenter catalog unavailable")
+        ids=[row.get("id") for row in rows]
+        if any(not isinstance(region,str) for region in ids) or len(set(ids))!=len(ids):
+            raise PermissionError("invalid or duplicate catalog datacenter identity")
+        rows=[row for row in rows if s.valid_region(row["id"])]
+    else:
+        row=pricing._request(base+"/catalog/datacenters/"+selected_region+"?include=GPU_AVAILABILITY","GET",None)
+        if not isinstance(row,dict) or row.get("id")!=selected_region:
+            raise PermissionError("datacenter identity differs")
+        rows=[row]
     candidates=[]
     observations=[]
-    for region in (s.REGIONS if selected_region is None else (selected_region,)):
-        row=pricing._request(base+"/catalog/datacenters/"+region+"?include=GPU_AVAILABILITY","GET",None)
-        if row.get("id")!=region:
-            raise PermissionError("datacenter identity differs")
-        hits=[q for q in row.get("gpuAvailability",[]) if q.get("id")==s.GPU and
-              q.get("availability") in ("HIGH","MEDIUM","LOW")]
+    for row in rows:
+        region=row["id"]
+        stock_rows=row.get("gpuAvailability")
+        if not isinstance(stock_rows,list) or any(not isinstance(q,dict) for q in stock_rows):
+            observations.append({"region":region,"reason":"stock_unknown"})
+            continue
+        hits=[q for q in stock_rows if q.get("id")==s.GPU and q.get("availability") in ("HIGH","MEDIUM","LOW")]
         if len(hits)!=1:
-            observations.append({"region":region,"stock":"UNAVAILABLE"})
+            observations.append({"region":region,"reason":"stock_unavailable"})
             continue
         stock=hits[0]["availability"]
         quote=pricing.quote_gpu(gpu_id=s.GPU,datacenter_id=region)
         try:
             rate=s.admit_quote(account,quote,True,region=region)
-        except PermissionError:
-            observations.append({"region":region,"stock":stock,"admitted":False})
+        except PermissionError as exc:
+            reason=str(exc)
+            if reason not in ("gpu_or_cloud_or_region_or_stock_mismatch","invalid_price","rate_exceeds_approval",
+                              "autopay_not_disabled","invalid_funding_observation","prepaid_funding_insufficient"):
+                reason="admission_rejected"
+            observations.append({"region":region,"stock":stock,"admitted":False,"reason":reason,
+                                 "quoted_rate":str(quote.price_usd_per_hour+s.DISK_MARGIN)})
             continue
         observations.append({"region":region,"stock":stock,"rate":str(rate)})
         candidates.append((rate,{"HIGH":0,"MEDIUM":1,"LOW":2}[stock],region))
@@ -194,7 +214,7 @@ def validate_ready(box,identity,start,run_id):
 def validate_intent(intent,identity,ready):
     if (not intent or intent.get("schema")!="anvil.first-live-allocation-intent.v1"
             or intent.get("plan_ref")!=s.ALLOCATION_REF or intent.get("scope_ref")!=s.PLAN_REF
-            or intent.get("region") not in s.REGIONS or intent.get("activation")!=identity.marker
+            or not s.valid_region(intent.get("region")) or intent.get("activation")!=identity.marker
             or intent.get("operation_id")!=identity.operation_id or intent.get("ready")!=ready
             or intent.get("image")!=s.IMAGE or intent.get("recovery_id")!=s.RECOVERY
             or intent.get("gateway_sha256")!=sha256(GATEWAY.read_bytes()).hexdigest()
@@ -234,6 +254,7 @@ def await_grant(box,identity,intent,*,clock,pause):
     raise TimeoutError("independent watchdog did not grant create")
 
 def make_request(identity,ready,rate,work,now,token,tls,*,region):
+    if not s.valid_region(region): raise PermissionError("invalid or excluded placement")
     startup=min(work,now+timedelta(seconds=s.STARTUP))
     intent={"schema":"anvil.first-live-allocation-intent.v1","plan_ref":s.ALLOCATION_REF,
             "scope_ref":s.PLAN_REF,"region":region,

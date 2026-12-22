@@ -1,0 +1,45 @@
+name: Anvil worldwide placement read-only
+on:
+  push:
+    branches: [ops/anvil-resume-worldwide-20261222]
+    paths: [.github/workflows/anvil-resume-worldwide-readonly-20261222.yml]
+permissions:
+  contents: read
+jobs:
+  placement:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -e '.[s3,independent-certification]' jsonschema==4.25.1
+      - name: Read-only exact SKU global catalog and funding
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os, sys, tempfile
+          from pathlib import Path
+          sys.path.insert(0,"scripts")
+          import anvil_resume_scope as s
+          import anvil_autonomous_resume as c
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          assert not Path(".github/workflows/"+s.WORKFLOW).exists()
+          assert not Path(s.APPROVAL).exists()
+          with tempfile.TemporaryDirectory() as root:
+              provider=c.RunPodExecutionAdapter(c.config(),EnvironmentSecretsProvider(),state_root=Path(root))
+              identity=c.ResumeIdentity(os.environ["GITHUB_SHA"])
+              try:
+                  region,rate=c.live_admission(provider,identity)
+                  print("ANVIL_READONLY_PLACEMENT_ADMITTED="+region+" RATE="+str(rate))
+              except PermissionError:
+                  print("ANVIL_READONLY_PLACEMENT_BLOCKED=true")
+                  raise SystemExit(1)
+              finally:
+                  print("ANVIL_READONLY_PROVIDER_CREATES=0")
+          PY

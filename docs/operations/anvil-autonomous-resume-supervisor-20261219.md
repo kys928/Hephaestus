@@ -10,7 +10,7 @@ and owner authorization are recorded in
 
 The exact mission is bound in `scripts/anvil_resume_scope.py`. The durable
 plan-consumption key is invariant across Git commits and Actions attempts. It
-binds the single GPU SKU, allowed region set, 600 GB scratch allocation, existing Global
+binds the single GPU SKU, live catalog placement policy, 600 GB scratch allocation, existing Global
 volume, recovery identity, exact image and source, 2 hour lease, $2.80/hour
 and $6 compute ceilings, 360 GB retained export ceiling, and no promotion or
 protected evaluation. The price includes a conservative $0.09/hour scratch
@@ -88,3 +88,9 @@ key is preserved to prevent accidental double spending across supervisor
 versions. GPU type, budget, lease, image, model recovery and retention are
 unchanged. The repair branch is inactive pending fresh exact CPU qualification.
 Catalog stock is not a guarantee of placement or a verified Global mount.
+
+## December 22 worldwide placement correction
+
+Activation 51116934356 failed before any allocation; independent watchdog confirmed no owned Pod. Czech stock was unavailable and the Iceland quotes were refused without a diagnostic reason. The worldwide branch explicitly excludes Czech GPU placement at the owner's request, enumerates the authenticated live datacenter catalog and independently requotes the selected Secure Cloud region. The regional journal is unchanged. Price, funding, GPU SKU, budget, lease and legacy one-use allocation key are unchanged. Rejection reasons are limited to safe fixed codes.
+
+The immutable launcher only uses --region as metadata but its parser had three hard-coded values. The versioned gateway verifies the exact baked source Git blob and adapts that one parser choice in memory to the authenticated selected region, preserving the original file, model runtime, recovery ID and all training logic. Qualification exercises the actual pinned image's CPU-only --check in a previously unsupported region; a fresh paid activation still requires the exact successful workflow and explicit authorization. No region is asserted mountable merely because it appears in the catalog; the unchanged launcher requires the live Global mount before training.
