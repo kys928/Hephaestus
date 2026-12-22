@@ -54,7 +54,8 @@ class ResumeIdentity(AnvilPodIdentity):
         self.owned(pod)
         gpu=pod.get("gpu") or {}
         env=pod["env"]
-        return (pod.get("cloud")=="SECURE" and pod.get("dataCenterId")==s.REGION
+        return (pod.get("cloud")=="SECURE" and pod.get("dataCenterId")==intent["region"]
+                and env.get("ANVIL_RESUME_REGION")==intent["region"]
                 and gpu.get("id")==s.GPU and gpu.get("count")==1
                 and pod.get("image")==s.IMAGE and pod.get("disk")==s.DISK
                 and pod.get("mounts")==GlobalVolumeConfig(s.GLOBAL).mounts()
@@ -68,7 +69,7 @@ class ResumeIdentity(AnvilPodIdentity):
                 and 0<usd(pod.get("costPerHr",pod.get("cost")))+s.DISK_MARGIN<=Decimal(intent["rate"]))
 
 def config():
-    return RunPodConfig(s.REGION,s.REGIONAL,"https://s3api-eu-cz-1.runpod.io","https://api.runpod.io/v2")
+    return RunPodConfig(s.JOURNAL_REGION,s.REGIONAL,"https://s3api-eu-cz-1.runpod.io","https://api.runpod.io/v2")
 
 def bind_services(marker, root):
     cfg=config()
@@ -125,17 +126,40 @@ def prior_safe(provider, identity, *, allow_own=False):
                 continue  # checked through exact authenticated identity below
             raise PermissionError("competing Anvil Pod remains")
 
-def live_admission(provider,identity,pricing=None):
+def live_admission(provider,identity,pricing=None,*,selected_region=None):
     pricing=pricing or ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
     base="https://api.runpod.io/v2"
     if pricing._request(base+"/global-volumes/"+s.GLOBAL,"GET",None).get("id")!=s.GLOBAL:
         raise PermissionError("approved Global volume unavailable")
-    region=pricing._request(base+"/catalog/datacenters/"+s.REGION+"?include=GPU_AVAILABILITY","GET",None)
-    stock=region.get("id")==s.REGION and any(row.get("id")==s.GPU and row.get("availability") in
-                  ("HIGH","MEDIUM","LOW") for row in region.get("gpuAvailability",[]))
-    rate=s.admit_quote(pricing.account(),pricing.quote_gpu(gpu_id=s.GPU,datacenter_id=s.REGION),stock)
+    if selected_region is not None and selected_region not in s.REGIONS:
+        raise PermissionError("placement outside approved runtime regions")
+    account=pricing.account()
+    candidates=[]
+    observations=[]
+    for region in (s.REGIONS if selected_region is None else (selected_region,)):
+        row=pricing._request(base+"/catalog/datacenters/"+region+"?include=GPU_AVAILABILITY","GET",None)
+        if row.get("id")!=region:
+            raise PermissionError("datacenter identity differs")
+        hits=[q for q in row.get("gpuAvailability",[]) if q.get("id")==s.GPU and
+              q.get("availability") in ("HIGH","MEDIUM","LOW")]
+        if len(hits)!=1:
+            observations.append({"region":region,"stock":"UNAVAILABLE"})
+            continue
+        stock=hits[0]["availability"]
+        quote=pricing.quote_gpu(gpu_id=s.GPU,datacenter_id=region)
+        try:
+            rate=s.admit_quote(account,quote,True,region=region)
+        except PermissionError:
+            observations.append({"region":region,"stock":stock,"admitted":False})
+            continue
+        observations.append({"region":region,"stock":stock,"rate":str(rate)})
+        candidates.append((rate,{"HIGH":0,"MEDIUM":1,"LOW":2}[stock],region))
+    log("ANVIL_RESUME_PLACEMENT_CATALOG",observations)
+    if not candidates:
+        raise PermissionError("no funded in-scope Global placement")
+    rate,_,region=min(candidates)
     prior_safe(provider,identity)
-    return rate
+    return region,rate
 
 def message(box,name):
     try: return box.read_message(name)
@@ -169,7 +193,8 @@ def validate_ready(box,identity,start,run_id):
 
 def validate_intent(intent,identity,ready):
     if (not intent or intent.get("schema")!="anvil.first-live-allocation-intent.v1"
-            or intent.get("plan_ref")!=s.PLAN_REF or intent.get("activation")!=identity.marker
+            or intent.get("plan_ref")!=s.ALLOCATION_REF or intent.get("scope_ref")!=s.PLAN_REF
+            or intent.get("region") not in s.REGIONS or intent.get("activation")!=identity.marker
             or intent.get("operation_id")!=identity.operation_id or intent.get("ready")!=ready
             or intent.get("image")!=s.IMAGE or intent.get("recovery_id")!=s.RECOVERY
             or intent.get("gateway_sha256")!=sha256(GATEWAY.read_bytes()).hexdigest()
@@ -208,9 +233,10 @@ def await_grant(box,identity,intent,*,clock,pause):
         pause(2)
     raise TimeoutError("independent watchdog did not grant create")
 
-def make_request(identity,ready,rate,work,now,token,tls):
+def make_request(identity,ready,rate,work,now,token,tls,*,region):
     startup=min(work,now+timedelta(seconds=s.STARTUP))
-    intent={"schema":"anvil.first-live-allocation-intent.v1","plan_ref":s.PLAN_REF,
+    intent={"schema":"anvil.first-live-allocation-intent.v1","plan_ref":s.ALLOCATION_REF,
+            "scope_ref":s.PLAN_REF,"region":region,
             "activation":identity.marker,"operation_id":identity.operation_id,"ready":ready,
             "recovery_id":s.RECOVERY,"image":s.IMAGE,"rate":str(rate),"deadline":work.isoformat(),
             "create_at":now.isoformat(),"startup_deadline":startup.isoformat(),
@@ -218,11 +244,11 @@ def make_request(identity,ready,rate,work,now,token,tls):
             "token_hash":sha256(token.encode()).hexdigest(),
             "cert_hash":sha256(tls["ANVIL_TLS_CERT_B64"].encode()).hexdigest(),
             "key_hash":sha256(tls["ANVIL_TLS_KEY_B64"].encode()).hexdigest()}
-    body={"name":BASE_NAME,"gpu":{"id":s.GPU,"count":1},"cloud":"SECURE","dataCenterIds":[s.REGION],
+    body={"name":BASE_NAME,"gpu":{"id":s.GPU,"count":1},"cloud":"SECURE","dataCenterIds":[region],
           "image":s.IMAGE,"disk":s.DISK,"mounts":GlobalVolumeConfig(s.GLOBAL).mounts(),"ports":["8787/tcp"],
           "entrypoint":["python","-u"],"cmd":["-c",GATEWAY.read_text()],
           "env":{**tls,"ANVIL_LIVE_ACTIVATION":identity.marker,"ANVIL_RESUME_TOKEN":token,
-                 "ANVIL_RESUME_RATE":str(rate),"ANVIL_RESUME_DEADLINE":work.isoformat()}}
+                 "ANVIL_RESUME_RATE":str(rate),"ANVIL_RESUME_REGION":region,"ANVIL_RESUME_DEADLINE":work.isoformat()}}
     validate_intent(intent,identity,ready)
     return intent,body
 
@@ -276,8 +302,8 @@ def controller(identity,provider,box,root,*,run_id,clock=s.utc_now,pause=time.sl
         ready=validate_ready(box,identity,start,run_id)
         work,hard=s.worker_deadline(start,clock())
         stage="admission"
-        rate=admission(provider,identity)
-        if box.allocation_intent(s.PLAN_REF) is not None or identity.discover(provider):
+        region,rate=admission(provider,identity)
+        if box.allocation_intent(s.ALLOCATION_REF) is not None or identity.discover(provider):
             raise PermissionError("mission already consumed or Pod exists")
         token=token_hex(32)
         certificate,tls=tls_factory(work)
@@ -285,12 +311,12 @@ def controller(identity,provider,box,root,*,run_id,clock=s.utc_now,pause=time.sl
         for value in (token,tls["ANVIL_TLS_KEY_B64"]):
             print("::add-mask::"+value,flush=True)
         stage="request_schema"
-        intent,body=make_request(identity,ready,rate,work,clock(),token,tls)
+        intent,body=make_request(identity,ready,rate,work,clock(),token,tls,region=region)
         schema(body,identity)
         # Recheck funding, price, old workers and watchdog immediately before
         # one-use consumption. No quiet substitution for a changed quote.
         stage="final_admission"
-        if admission(provider,identity)!=rate:
+        if admission(provider,identity,selected_region=region)!=(region,rate):
             raise PermissionError("quote changed before allocation")
         if watchdog(identity)!=start:
             raise PermissionError("watchdog identity changed")
@@ -303,8 +329,8 @@ def controller(identity,provider,box,root,*,run_id,clock=s.utc_now,pause=time.sl
         validate_ready(box,identity,start,run_id)
         s.worker_deadline(start,clock())
         stage="one_use"
-        box.consume_allocation(s.PLAN_REF,intent)
-        if box.allocation_intent(s.PLAN_REF)!=intent:
+        box.consume_allocation(s.ALLOCATION_REF,intent)
+        if box.allocation_intent(s.ALLOCATION_REF)!=intent:
             raise PermissionError("one-use durable readback differs")
         if clock()>=s.parse_time(intent["startup_deadline"]) or message(box,"watchdog-abort") is not None:
             raise TimeoutError("allocation no longer supervised")
@@ -385,7 +411,7 @@ def controller(identity,provider,box,root,*,run_id,clock=s.utc_now,pause=time.sl
         stage="receipt"
         packet=client.request("/result")
         plan=s.expected_worker_plan(LAUNCHER,pod,work)
-        summary=s.validate_receipt(packet,plan=plan,rate=rate)
+        summary=s.validate_receipt(packet,plan=plan,rate=rate,region=region)
         receipt_ref=retain_packet(box,root,packet)
         log("ANVIL_AUTONOMOUS_RESUME_RESULT",{"receipt_ref":receipt_ref,**summary})
     except Exception as exc:
@@ -417,7 +443,7 @@ def validate_terminal(row,identity):
         raise PermissionError("terminal controller receipt differs")
     return row
 
-def watchdog_loop(identity,provider,box,ready,*,clock=s.utc_now,pause=time.sleep):
+def watchdog_loop(identity,provider,box,ready,*,clock=s.utc_now,pause=time.sleep,admission=live_admission):
     hard=s.parse_time(ready["hard_deadline"])
     stop=hard-timedelta(seconds=s.CLEANUP)
     known=set()
@@ -439,7 +465,7 @@ def watchdog_loop(identity,provider,box,ready,*,clock=s.utc_now,pause=time.sleep
     while clock()<hard:
         try:
             rows=identity._known_live(provider,known)
-            latest=box.allocation_intent(s.PLAN_REF)
+            latest=box.allocation_intent(s.ALLOCATION_REF)
             if latest is not None:
                 intent=validate_intent(latest,identity,ready)
             if rows and (intent is None or len(rows)!=1 or not identity.qualified(rows[0],intent)):
@@ -452,7 +478,8 @@ def watchdog_loop(identity,provider,box,ready,*,clock=s.utc_now,pause=time.sleep
                         or (clock()-s.parse_time(candidate["create_at"])).total_seconds()>300):
                     announce_abort("create_grant_refused")
                 else:
-                    prior_safe(provider,identity)
+                    if admission(provider,identity,selected_region=candidate["region"])!=(candidate["region"],Decimal(candidate["rate"])):
+                        raise PermissionError("watchdog placement or quote differs")
                     granted=grant_record(identity,candidate,clock())
                     box.publish_message("watchdog-create-grant",granted)
             if intent is not None and (granted is None or granted["intent_ref"]!=s.digest(intent)):
@@ -495,7 +522,7 @@ def watchdog_loop(identity,provider,box,ready,*,clock=s.utc_now,pause=time.sleep
             packet=read_verified_json(box,terminal["receipt_ref"])
             pod=terminal["known_pod_ids"][0]
             plan=s.expected_worker_plan(LAUNCHER,pod,s.parse_time(intent["deadline"]))
-            summary=s.validate_receipt(packet,plan=plan,rate=Decimal(intent["rate"]))
+            summary=s.validate_receipt(packet,plan=plan,rate=Decimal(intent["rate"]),region=intent["region"])
             if summary!=terminal["summary"] or terminal["failure"] is not None:
                 raise PermissionError("independent receipt result differs")
             receipt_verified=True
@@ -521,7 +548,7 @@ def main():
         provider,box=bind_services(identity.marker,Path(root))
         if mode=="prime":
             prior_safe(provider,identity)
-            if identity.discover(provider) or box.allocation_intent(s.PLAN_REF) is not None:
+            if identity.discover(provider) or box.allocation_intent(s.ALLOCATION_REF) is not None:
                 raise PermissionError("already allocated or consumed")
             start=current_watchdog_job()
             s.worker_deadline(start,s.utc_now())
@@ -544,3 +571,4 @@ if __name__=="__main__":
     except Exception as exc:
         log("ANVIL_AUTONOMOUS_RESUME_FATAL",{"type":type(exc).__name__})
         raise SystemExit(1) from None
+

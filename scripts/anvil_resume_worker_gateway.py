@@ -55,10 +55,14 @@ def deadline_and_rate(env):
         raise PermissionError("invalid worker rate")
     return deadline, rate
 
-def command(deadline, rate):
+REGIONS = ("EU-CZ-1", "EUR-IS-1", "EUR-IS-2")
+
+def command(deadline, rate, region):
+    if region not in REGIONS:
+        raise PermissionError("worker region outside approved scope")
     return [LAUNCHER, "--run", "--resume", "--retain", "--recovery-id", RECOVERY,
             "--deadline", deadline.isoformat(), "--rate-usd", str(rate), "--max-usd", "6",
-            "--region", "EU-CZ-1"]
+            "--region", region]
 
 def child_environment(env):
     # Explicitly drop controller/gateway and infrastructure credentials, even
@@ -75,6 +79,9 @@ class Worker:
         if not re.fullmatch(r"[A-Za-z0-9]{4,40}", pod):
             raise PermissionError("invalid Pod identity")
         self.pod, self.deadline, self.rate = pod, deadline, rate
+        self.region = env.get("ANVIL_RESUME_REGION")
+        if self.region not in REGIONS:
+            raise PermissionError("worker region outside approved scope")
         self.env = child_environment(env)
         self.env["RUNPOD_POD_ID"] = pod
         self.popen, self.clock = popen, clock
@@ -147,7 +154,7 @@ class Worker:
         try:
             if self.clock() >= self.deadline:
                 raise TimeoutError("worker deadline expired before process start")
-            proc = self.popen(command(self.deadline, self.rate), env=self.env, stdout=subprocess.PIPE,
+            proc = self.popen(command(self.deadline, self.rate, self.region), env=self.env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, start_new_session=True)
             while True:
                 line = proc.stdout.readline(MAX+1)
@@ -241,3 +248,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

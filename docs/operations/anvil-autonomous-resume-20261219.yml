@@ -4,7 +4,7 @@
 name: Anvil exact retained autonomous resume
 on:
   push:
-    branches: [ops/anvil-resume-20261219]
+    branches: [ops/anvil-resume-global-20261222]
     paths: [.github/workflows/anvil-autonomous-resume-20261219.yml]
 permissions:
   contents: read
@@ -60,3 +60,4 @@ jobs:
           RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
           RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
         run: python -u scripts/anvil_autonomous_resume.py watch
+

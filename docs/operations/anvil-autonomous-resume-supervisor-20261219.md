@@ -10,7 +10,7 @@ and owner authorization are recorded in
 
 The exact mission is bound in `scripts/anvil_resume_scope.py`. The durable
 plan-consumption key is invariant across Git commits and Actions attempts. It
-binds the single GPU SKU, region, 600 GB scratch allocation, existing Global
+binds the single GPU SKU, allowed region set, 600 GB scratch allocation, existing Global
 volume, recovery identity, exact image and source, 2 hour lease, $2.80/hour
 and $6 compute ceilings, 360 GB retained export ceiling, and no promotion or
 protected evaluation. The price includes a conservative $0.09/hour scratch
@@ -69,3 +69,22 @@ provider availability during teardown. A provider outage can defeat any
 API-based deletion deadline; unverified cleanup must be reported, not called
 success. No guarantee of an invoice cap during an external API outage is made.
 No paid activation is authorized by qualification or by replenishing funds.
+
+
+## December 22 placement repair
+
+The Czech S3 journal endpoint and bucket remain unchanged; they are not a GPU
+placement constraint. The pinned manual launcher supports exactly EU-CZ-1,
+EUR-IS-1, and EUR-IS-2 (not arbitrary worldwide locations). Admission verifies
+the existing Global volume identity and live stock/secure price for those
+regions, selecting the lowest admitted rate, then stock and region as tie
+breakers. The selected location is frozen in the create request, intent, worker
+command and final receipt; controller and independent watchdog recheck that
+exact location before creation. No automatic second create or region retry is
+permitted after allocation intent.
+
+The authorization scope digest changes, but the original durable allocation
+key is preserved to prevent accidental double spending across supervisor
+versions. GPU type, budget, lease, image, model recovery and retention are
+unchanged. The repair branch is inactive pending fresh exact CPU qualification.
+Catalog stock is not a guarantee of placement or a verified Global mount.

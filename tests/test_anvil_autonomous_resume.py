@@ -35,7 +35,9 @@ def rehash(packet):
     packet["result"]["evidence"].update(sha256=s.digest(doc),bytes=len(s.canonical(doc)))
     return packet
 
-def packet_fixture(plan=None,rate=RATE):
+REGION="EUR-IS-1"
+
+def packet_fixture(plan=None,rate=RATE,region=REGION):
     plan=plan or s.expected_worker_plan(LAUNCHER,POD,DEADLINE)
     refs={role:s.EXISTING.get(role,s.digest(role)) for role in s.ROLES}
     rows={}
@@ -67,7 +69,7 @@ def packet_fixture(plan=None,rate=RATE):
          "frontier":frontier,"role_update_receipts":receipts,"credit_records":credits,
          "scientific_claim":False,"opportunity_protocol_ref":s.OPPORTUNITY}
     packet={"scope":{"activation":s.RECOVERY,"pod_id":plan["pod_id"],"deadline":plan["deadline"],
-                     "region_operator_declared":s.REGION,"rate_operator_declared":str(rate),
+                     "region_operator_declared":region,"rate_operator_declared":str(rate),
                      "max_usd":"6","max_persistent_bytes":s.MAX_EXPORT,"plan_ref":s.digest(plan)},
             "result":{"schema":"anvil.ctde-sequential-real-result.v1","pod_id":plan["pod_id"],
                       "plan_ref":s.digest(plan),"gpu":s.GPU,"seed":plan["campaign"]["seed"],
@@ -79,11 +81,12 @@ def packet_fixture(plan=None,rate=RATE):
                        "total_bytes":300_000_000_000,"destination":"/workspace-global/anvil-ctde-population-exports-v1/"+s.RECOVERY}}}
     return rehash(packet)
 
+
 class ScopeTests(unittest.TestCase):
     def setUp(self):
         self.plan=s.expected_worker_plan(LAUNCHER,POD,DEADLINE)
         self.account=SimpleNamespace(autopay_enabled=False,credit_balance_usd=Decimal("8"),already_spending_usd_per_hour=Decimal(".04"))
-        self.quote=SimpleNamespace(gpu_id=s.GPU,datacenter_id=s.REGION,cloud="SECURE",
+        self.quote=SimpleNamespace(gpu_id=s.GPU,datacenter_id=REGION,cloud="SECURE",
                                 gpu_memory_gb=96,price_usd_per_hour=Decimal("2.69"))
 
     def test_exact_frozen_worker_plan_and_gateway_match(self):
@@ -91,11 +94,24 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(self.plan["pod_id"],POD)
         self.assertTrue(self.plan["manual_operator"] and self.plan["resume"])
         self.assertEqual((g.SOURCE,g.MANIFEST_HASH,g.RECOVERY),(s.SOURCE,s.MANIFEST_HASH,s.RECOVERY))
-        self.assertEqual(g.command(DEADLINE,RATE),[g.LAUNCHER,"--run","--resume","--retain","--recovery-id",s.RECOVERY,
-                              "--deadline",DEADLINE.isoformat(),"--rate-usd","2.78","--max-usd","6","--region",s.REGION])
+        self.assertEqual(g.command(DEADLINE,RATE,REGION),[g.LAUNCHER,"--run","--resume","--retain","--recovery-id",s.RECOVERY,
+                              "--deadline",DEADLINE.isoformat(),"--rate-usd","2.78","--max-usd","6","--region",REGION])
+
+    def test_region_scope_and_legacy_allocation_key(self):
+        old=deepcopy(s.SCOPE)
+        for key in ("regions","journal_region","allocation_ref"): old.pop(key)
+        old["region"]="EU-CZ-1"
+        self.assertEqual(s.digest(old),s.ALLOCATION_REF)
+        self.assertNotEqual(s.PLAN_REF,s.ALLOCATION_REF)
+        self.assertEqual(tuple(s.REGIONS),g.REGIONS)
+        for region in s.REGIONS:
+            self.assertEqual(g.command(DEADLINE,RATE,region)[-1],region)
+        with self.assertRaises(PermissionError): g.command(DEADLINE,RATE,"US-XX-1")
+        with self.assertRaises(PermissionError):
+            s.validate_receipt(packet_fixture(self.plan),plan=self.plan,rate=RATE,region="EUR-IS-2")
 
     def test_funding_and_quote(self):
-        self.assertEqual(s.admit_quote(self.account,self.quote,True),RATE)
+        self.assertEqual(s.admit_quote(self.account,self.quote,True,region=REGION),RATE)
         for obj,key,value in ((self.account,"credit_balance_usd",Decimal("-1")),
                               (self.account,"credit_balance_usd",Decimal("5")),
                               (self.account,"credit_balance_usd",Decimal("NaN")),
@@ -106,8 +122,8 @@ class ScopeTests(unittest.TestCase):
                               (self.quote,"gpu_memory_gb",80),(self.quote,"gpu_id","other"),
                               (self.quote,"cloud","COMMUNITY"),(self.quote,"datacenter_id","other")):
             with self.subTest(key=key,value=value), patch.object(obj,key,value), self.assertRaises(PermissionError):
-                s.admit_quote(self.account,self.quote,True)
-        with self.assertRaises(PermissionError): s.admit_quote(self.account,self.quote,False)
+                s.admit_quote(self.account,self.quote,True,region=REGION)
+        with self.assertRaises(PermissionError): s.admit_quote(self.account,self.quote,False,region=REGION)
 
     def test_exact_activation_fence(self):
         env={"GITHUB_REPOSITORY":"kys928/Hephaestus","GITHUB_REF":"refs/heads/"+s.BRANCH,
@@ -129,7 +145,7 @@ class ScopeTests(unittest.TestCase):
             with self.assertRaises(PermissionError): s.worker_deadline(NOW,NOW+timedelta(seconds=delta))
 
     def test_receipt_positive(self):
-        result=s.validate_receipt(packet_fixture(self.plan),plan=self.plan,rate=RATE)
+        result=s.validate_receipt(packet_fixture(self.plan),plan=self.plan,rate=RATE,region=REGION)
         self.assertEqual({r:result["role_refs"][r] for r in s.EXISTING},s.EXISTING)
         self.assertEqual(len(result["role_refs"]),5)
 
@@ -138,29 +154,29 @@ class ScopeTests(unittest.TestCase):
                           ("region_operator_declared","x"),("rate_operator_declared","2.80"),
                           ("max_usd","7"),("max_persistent_bytes",s.MAX_EXPORT+1)):
             packet=packet_fixture(self.plan);packet["scope"][key]=value
-            with self.subTest(scope=key),self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE)
+            with self.subTest(scope=key),self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE,region=REGION)
         for key,value in (("rounds",2),("production_promotion_authorized",True),("optimizer_retained",False),
                           ("weights_retained",False),("disposable",True),("gpu","wrong"),("vram_bytes",80_000_000_000)):
             packet=packet_fixture(self.plan);packet["result"][key]=value
-            with self.subTest(result=key),self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE)
+            with self.subTest(result=key),self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE,region=REGION)
         for role in s.ROLES:
             for field,value in (("cold_reload_verified",False),("changed_parameters",0),("receipt_ref",s.digest("fake"))):
                 packet=packet_fixture(self.plan);packet["result"]["roles"][role][field]=value
-                with self.subTest(role=role,field=field),self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE)
+                with self.subTest(role=role,field=field),self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE,region=REGION)
         for role in s.EXISTING:
             packet=packet_fixture(self.plan);packet["result"]["roles"][role]["checkpoint_ref"]=s.digest("other")
-            with self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE)
+            with self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE,region=REGION)
         for field,value in (("destination","/other"),("readback_verified",False),("total_bytes",s.MAX_EXPORT+1)):
             packet=packet_fixture(self.plan);packet["result"]["export"][field]=value
-            with self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE)
+            with self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE,region=REGION)
 
     def test_evidence_tampering_and_incomplete_cooperative_gate(self):
         packet=packet_fixture(self.plan);packet["result"]["evidence"]["sha256"]=s.digest("fake")
-        with self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE)
+        with self.assertRaises(PermissionError): s.validate_receipt(packet,plan=self.plan,rate=RATE,region=REGION)
         packet=packet_fixture(self.plan);doc=packet["result"]["evidence"]["document"];doc["scientific_claim"]=True
-        with self.assertRaises(PermissionError): s.validate_receipt(rehash(packet),plan=self.plan,rate=RATE)
+        with self.assertRaises(PermissionError): s.validate_receipt(rehash(packet),plan=self.plan,rate=RATE,region=REGION)
         packet=packet_fixture(self.plan);doc=packet["result"]["evidence"]["document"];doc["result"]["actual_actor_optimizer_updates"]=4
-        with self.assertRaises(PermissionError): s.validate_receipt(rehash(packet),plan=self.plan,rate=RATE)
+        with self.assertRaises(PermissionError): s.validate_receipt(rehash(packet),plan=self.plan,rate=RATE,region=REGION)
 
 class Proc:
     def __init__(self,data,code=0):
@@ -173,7 +189,7 @@ def worker_fixture(data,code=0):
     calls=[]
     def popen(args,**kw):
         calls.append((args,kw));return Proc(data,code)
-    w=g.Worker(POD,DEADLINE,RATE,{"PATH":"/bin","RUNPOD_API_KEY":"fixture","ANVIL_RESUME_TOKEN":"fixture",
+    w=g.Worker(POD,DEADLINE,RATE,{"PATH":"/bin","ANVIL_RESUME_REGION":REGION,"RUNPOD_API_KEY":"fixture","ANVIL_RESUME_TOKEN":"fixture",
                         "ANVIL_TLS_KEY_B64":"fixture","PYTHONPATH":"fixture"},popen=popen,clock=lambda:NOW)
     return w,calls
 
@@ -193,7 +209,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(settle(w)["state"],"complete")
         self.assertEqual(w.packet(),packet)
         self.assertEqual(len(calls),1)
-        self.assertEqual(calls[0][0],g.command(DEADLINE,RATE))
+        self.assertEqual(calls[0][0],g.command(DEADLINE,RATE,REGION))
         self.assertEqual(set(calls[0][1]["env"]),{"PATH","RUNPOD_POD_ID","PYTHONPATH"})
         self.assertEqual(w.snapshot()["recovered"],["judge"])
 
@@ -265,10 +281,10 @@ class Box:
         if key=="watchdog-create-request" and self.auto_grant:
             self.messages["watchdog-create-grant"]=self.c.grant_record(self.identity,doc,self.clock())
     def allocation_intent(self,plan):
-        assert plan==s.PLAN_REF
+        assert plan==s.ALLOCATION_REF
         return deepcopy(self.intent)
     def consume_allocation(self,plan,doc):
-        assert plan==s.PLAN_REF
+        assert plan==s.ALLOCATION_REF
         if self.intent is not None: raise PermissionError("already consumed")
         self.intent=deepcopy(doc)
     def retain(self,ref,artifact):
@@ -289,7 +305,7 @@ class Provider:
         self.creates+=1
         assert operation_id==self.identity.marker and gpu_type_ids==[s.GPU]
         env={**body["env"],"HEPHAESTUS_OPERATION_ID":self.identity.operation_id,"HEPHAESTUS_REQUEST_SHA256":"e"*64}
-        row={**body,"name":self.identity.name,"id":POD,"dataCenterId":s.REGION,"env":env,"costPerHr":"2.69"}
+        row={**body,"name":self.identity.name,"id":POD,"dataCenterId":REGION,"env":env,"costPerHr":"2.69"}
         if self.bad_scope: row["disk"]=700
         self.rows[POD]=row
         if self.ambiguous: raise OSError("lost create response")
@@ -333,11 +349,49 @@ class ControllerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             return self.c.controller(self.identity,self.provider,self.box,Path(root),run_id="1",
               clock=self.clock,pause=self.clock.pause,watchdog=flags.get("watchdog",lambda _:NOW),
-              admission=flags.get("admission",lambda *_:RATE),
+              admission=flags.get("admission",lambda *_,**__: (REGION,RATE)),
               registry=lambda _:{"amd64_manifest_digest":s.AMD64},
               schema=flags.get("schema",lambda *_:None),
               tls_factory=lambda _: (b"cert",{"ANVIL_TLS_CERT_B64":"fixture-cert","ANVIL_TLS_KEY_B64":"fixture-key"}),
               client_factory=factory,heartbeat=flags.get("heartbeat",lambda:NOW))
+
+    def test_live_selection_uses_global_volume_not_journal_location(self):
+        queried=[]
+        def request(url,method,body):
+            if "/global-volumes/" in url: return {"id":s.GLOBAL}
+            region=url.split("/")[-1].split("?")[0]
+            queried.append(region)
+            return {"id":region,"gpuAvailability":([] if region=="EU-CZ-1" else
+                [{"id":s.GPU,"availability":"HIGH" if region=="EUR-IS-1" else "LOW"}])}
+        pricing=SimpleNamespace(_request=request,
+            account=lambda:SimpleNamespace(autopay_enabled=False,credit_balance_usd=Decimal("8"),already_spending_usd_per_hour=Decimal(".04")),
+            quote_gpu=lambda *,gpu_id,datacenter_id:SimpleNamespace(gpu_id=gpu_id,datacenter_id=datacenter_id,
+                cloud="SECURE",gpu_memory_gb=96,price_usd_per_hour=Decimal("2.69")))
+        self.assertEqual(self.c.live_admission(self.provider,self.identity,pricing),(REGION,RATE))
+        self.assertEqual(queried,list(s.REGIONS))
+        queried.clear()
+        self.assertEqual(self.c.live_admission(self.provider,self.identity,pricing,selected_region="EUR-IS-2"),("EUR-IS-2",RATE))
+        self.assertEqual(queried,["EUR-IS-2"])
+        with self.assertRaises(PermissionError):
+            self.c.live_admission(self.provider,self.identity,pricing,selected_region="EU-CZ-1")
+        with self.assertRaises(PermissionError):
+            self.c.live_admission(self.provider,self.identity,pricing,selected_region="US-XX-1")
+
+    def test_explicit_region_binding_and_recheck(self):
+        tls={"ANVIL_TLS_CERT_B64":"fixture-cert","ANVIL_TLS_KEY_B64":"fixture-key"}
+        for region in s.REGIONS:
+            intent,body=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls,region=region)
+            self.assertEqual(body["dataCenterIds"],[region])
+            self.assertEqual(body["env"]["ANVIL_RESUME_REGION"],region)
+            self.assertEqual(intent["plan_ref"],s.ALLOCATION_REF)
+            self.assertEqual(intent["scope_ref"],s.PLAN_REF)
+            with self.assertRaises(PermissionError):
+                self.c.validate_intent({**intent,"region":"US-XX-1"},self.identity,self.ready)
+        def changed(*args,selected_region=None):
+            return ("EUR-IS-2" if selected_region else REGION,RATE)
+        result=self.run_controller(admission=changed)
+        self.assertEqual(result["failure"]["stage"],"final_admission")
+        self.assertEqual(self.provider.creates,0)
 
     def test_complete_single_create_and_start_exact_cleanup(self):
         result=self.run_controller()
@@ -347,7 +401,7 @@ class ControllerTests(unittest.TestCase):
         self.assertIsNotNone(self.box.intent);self.assertIn(result["receipt_ref"],self.box.objects)
 
     def test_no_funds_no_watchdog_no_schema_no_grant_never_create(self):
-        cases=[("no_funds",{"admission":lambda *_: (_ for _ in ()).throw(PermissionError())}),
+        cases=[("no_funds",{"admission":lambda *_,**__: (_ for _ in ()).throw(PermissionError())}),
                ("invalid_watchdog",{"watchdog":lambda _:NOW-timedelta(seconds=400)}),
                ("schema_failure",{"schema":lambda *_: (_ for _ in ()).throw(ValueError())}),
                ("no_grant",{})]
@@ -409,7 +463,7 @@ class ControllerTests(unittest.TestCase):
         # Simulate controller/watchdog interleaving without any provider API.
         self.box.auto_grant=False
         tls={"ANVIL_TLS_CERT_B64":"fixture-cert","ANVIL_TLS_KEY_B64":"fixture-key"}
-        intent,body=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls)
+        intent,body=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls,region=REGION)
         self.box.publish_message("watchdog-create-request",intent)
         step=0
         def pause(seconds):
@@ -417,39 +471,40 @@ class ControllerTests(unittest.TestCase):
             self.clock.pause(seconds);step+=1
             if step==1:
                 self.assertIn("watchdog-create-grant",self.box.messages)
-                self.box.consume_allocation(s.PLAN_REF,intent)
+                self.box.consume_allocation(s.ALLOCATION_REF,intent)
                 self.provider._create_pod(body,self.identity.marker,[s.GPU])
                 self.box.publish_message("setup-ready",{"activation":MARKER,"plan_ref":s.PLAN_REF,"pod_id":POD,
                                 "manifest":s.MANIFEST_HASH,"verified_at":self.clock().isoformat()})
             if step==2:
                 packet=packet_fixture();ref=s.digest(packet);self.box.objects[ref]=s.canonical(packet)
-                summary=s.validate_receipt(packet,plan=s.expected_worker_plan(LAUNCHER,POD,DEADLINE),rate=RATE)
+                summary=s.validate_receipt(packet,plan=s.expected_worker_plan(LAUNCHER,POD,DEADLINE),rate=RATE,region=REGION)
                 self.box.publish_message("terminal-request",{"schema":"anvil.autonomous-resume-terminal.v1","activation":MARKER,
                     "plan_ref":s.PLAN_REF,"create_attempted":True,"create_acknowledged":True,"known_pod_ids":[POD],
                     "receipt_ref":ref,"summary":summary,"failure":None,"primary_cleanup_confirmed":False,"scientific_claim":False})
-        report=self.c.watchdog_loop(self.identity,self.provider,self.box,self.ready,clock=self.clock,pause=pause)
+        report=self.c.watchdog_loop(self.identity,self.provider,self.box,self.ready,clock=self.clock,pause=pause,admission=lambda *_,**__: (REGION,RATE))
         self.assertTrue(report["independent_cleanup_confirmed"] and report["receipt_hash_and_contract_verified"])
         self.assertEqual(self.provider.deletes,[POD])
 
     def test_watchdog_late_acknowledgement_after_empty_cleanup(self):
         self.box.auto_grant=False
         tls={"ANVIL_TLS_CERT_B64":"fixture-cert","ANVIL_TLS_KEY_B64":"fixture-key"}
-        intent,body=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls)
+        intent,body=self.c.make_request(self.identity,self.ready,RATE,DEADLINE,NOW,"x"*64,tls,region=REGION)
         self.box.publish_message("watchdog-create-request",intent)
         step=0
         def pause(seconds):
             nonlocal step
             self.clock.pause(seconds);step+=1
             if step==1:
-                self.box.consume_allocation(s.PLAN_REF,intent)
+                self.box.consume_allocation(s.ALLOCATION_REF,intent)
                 self.box.publish_message("terminal-request",{"schema":"anvil.autonomous-resume-terminal.v1","activation":MARKER,
                     "plan_ref":s.PLAN_REF,"create_attempted":True,"create_acknowledged":False,"known_pod_ids":[],
                     "receipt_ref":None,"summary":None,"failure":{"stage":"create"},"primary_cleanup_confirmed":True,"scientific_claim":False})
             if step==4: self.provider._create_pod(body,self.identity.marker,[s.GPU])
             if step>12: self.clock.t=NOW+timedelta(seconds=s.LEASE)
-        report=self.c.watchdog_loop(self.identity,self.provider,self.box,self.ready,clock=self.clock,pause=pause)
+        report=self.c.watchdog_loop(self.identity,self.provider,self.box,self.ready,clock=self.clock,pause=pause,admission=lambda *_,**__: (REGION,RATE))
         self.assertFalse(report["early_reconciled"]);self.assertFalse(report["receipt_hash_and_contract_verified"])
         self.assertEqual(self.provider.deletes,[POD]);self.assertTrue(report["independent_cleanup_confirmed"])
 
 if __name__=="__main__":
     unittest.main()
+

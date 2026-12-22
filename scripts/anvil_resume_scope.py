@@ -18,7 +18,10 @@ IMAGE = "ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc
 AMD64 = "sha256:73377bf59d41b74a54a56d192f4b27370b613ebb7f369362470fda16559c708f"
 MANIFEST_HASH = "83d3bb48012c41aac3b22612858e8f570e59a127d50545ce4c229922ebd37315"
 GPU = "NVIDIA RTX PRO 6000 Blackwell Server Edition"
-REGION = "EU-CZ-1"
+JOURNAL_REGION = "EU-CZ-1"
+REGIONS = ("EU-CZ-1", "EUR-IS-1", "EUR-IS-2")
+# Preserve the original one-shot allocation key across the placement repair.
+ALLOCATION_REF = "sha256:6ed4e6eeb9d774e441249c023343ceb2013a9295f43ac614290d48ce27b23efb"
 DISK = 600
 DISK_MARGIN = Decimal("0.09")
 RATE = Decimal("2.80")
@@ -29,7 +32,7 @@ STARTUP = 300
 MIN_WORK = 5400
 GLOBAL = "cmw51pjsk000007l9a0mv1jga"
 REGIONAL = "cviwpryzao"
-BRANCH = "ops/anvil-resume-20261219"
+BRANCH = "ops/anvil-resume-global-20261222"
 WORKFLOW = "anvil-autonomous-resume-20261219.yml"
 QUALIFY = "anvil-resume-supervisor-cpu-20261219.yml"
 APPROVAL = "configs/research/anvil_autonomous_resume_activation_20261219.json"
@@ -55,7 +58,8 @@ def is_ref(value):
 
 SCOPE = {
     "schema": "anvil.autonomous-resume-scope.v1", "mission": MISSION,
-    "recovery_id": RECOVERY, "source": SOURCE, "image": IMAGE, "region": REGION,
+    "recovery_id": RECOVERY, "source": SOURCE, "image": IMAGE, "regions": list(REGIONS),
+    "journal_region": JOURNAL_REGION, "allocation_ref": ALLOCATION_REF,
     "gpu": GPU, "vram_gb": 96, "gpu_count": 1, "max_pods": 1, "disk_gb": DISK,
     "max_rate_usd": str(RATE), "max_compute_usd": str(COST), "lease_seconds": LEASE,
     "global_volume": GLOBAL, "max_persistent_bytes": MAX_EXPORT,
@@ -90,8 +94,8 @@ def validate_activation(doc, env):
             or type(doc["qualification_run_id"]) is not int or doc["qualification_run_id"] <= 0):
         raise PermissionError("activation does not bind exact authorized scope")
 
-def admit_quote(account, quote, stock):
-    if (quote.gpu_id != GPU or quote.datacenter_id != REGION or quote.cloud != "SECURE"
+def admit_quote(account, quote, stock, *, region):
+    if (quote.gpu_id != GPU or region not in REGIONS or quote.datacenter_id != region or quote.cloud != "SECURE"
             or quote.gpu_memory_gb != 96 or not stock):
         raise PermissionError("exact approved GPU unavailable")
     price = quote.price_usd_per_hour
@@ -135,13 +139,13 @@ def expected_worker_plan(launcher, pod_id, deadline):
                 manual_operator=True, resume=True, optimizer_profile_ref=OPTIMIZER)
     return plan
 
-def validate_receipt(packet, *, plan, rate):
+def validate_receipt(packet, *, plan, rate, region):
     if set(packet) != {"scope", "result"}:
         raise PermissionError("unexpected worker packet")
     scope, result = packet["scope"], packet["result"]
     if (scope["activation"] != RECOVERY or scope["pod_id"] != plan["pod_id"]
             or scope["plan_ref"] != digest(plan) or scope["deadline"] != plan["deadline"]
-            or scope["region_operator_declared"] != REGION
+            or region not in REGIONS or scope["region_operator_declared"] != region
             or Decimal(scope["rate_operator_declared"]) != rate or Decimal(scope["max_usd"]) != COST
             or scope["max_persistent_bytes"] != MAX_EXPORT):
         raise PermissionError("manual launcher scope differs")
@@ -200,3 +204,4 @@ def validate_receipt(packet, *, plan, rate):
             or export["destination"] != "/workspace-global/anvil-ctde-population-exports-v1/" + RECOVERY):
         raise PermissionError("retained export receipt differs")
     return {"role_refs": refs, "frontier_ref": doc["frontier_ref"], "export_ref": export["population_export_ref"]}
+
