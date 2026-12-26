@@ -164,6 +164,13 @@ def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),
         if p.is_symlink() or p.is_file() and p.stat().st_nlink!=1:raise PermissionError("staged local alias denied")
         if p.stat().st_dev!=scratch.stat().st_dev:raise PermissionError("nested mount in local scratch")
     read_dirs=[_canonical(p) for p in runtime_ro];exec_dirs=[_canonical(p) for p in runtime_exec]
+    # CUDA names newly created threads via /proc/self/task/<tid>/comm.
+    # Resolve in this exact inference process, not its parent. Allow only
+    # WRITE and TRUNCATE under its own numeric task subtree, never /proc root,
+    # other processes, file creation, metadata changes, or Global.
+    task_root=_canonical(Path("/proc")/str(os.getpid())/"task")
+    if task_root!=Path("/proc/self/task").resolve(strict=True) or not Path("/proc").is_mount():
+        raise PermissionError("self proc task identity differs")
     for p in read_dirs+exec_dirs:
         if p==scratch or p in scratch.parents or scratch in p.parents or p==source or p in source.parents or source in p.parents:
             raise PermissionError("allowlist overlaps source or scratch")
@@ -188,6 +195,7 @@ def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),
         _rule(fd,scratch,SCRATCH)
         for p in read_dirs:_rule(fd,p,READONLY)
         for p in exec_dirs:_rule(fd,p,RUNTIME_READ)
+        _rule(fd,task_root,WRITE|TRUNCATE)
         # Listing devices is allowed, but regular-file reads/writes require an
         # exact rule; no broad /dev write rule or /dev/shm write grant.
         _rule(fd,Path("/dev"),READ_DIR)
@@ -199,4 +207,5 @@ def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),
     finally:os.close(fd)
     _metadata_filter(lib,inference=True)
     return {"landlock_abi":version,"handled_fs_mask":HANDLED,"metadata_blocked":True,
-            "global_open_read_write_denied":True,"scratch_write_domain":True,"gpu_device_count":len(gpu),"physical_gpu_nodes":device_receipt["physical_gpu_nodes"]}
+            "global_open_read_write_denied":True,"scratch_write_domain":True,"gpu_device_count":len(gpu),"physical_gpu_nodes":device_receipt["physical_gpu_nodes"],
+            "proc_task_write_scope":"self_numeric_task_only","proc_task_write_mask":WRITE|TRUNCATE}
