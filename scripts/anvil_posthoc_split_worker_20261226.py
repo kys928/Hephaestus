@@ -36,16 +36,17 @@ def copy_adapter(stream,dst,expected_bytes,expected_sha,deadline):
             check_deadline(deadline);piece=stream.read(1<<20)
             if not piece:break
             n+=len(piece)
-            if n>expected_bytes:raise ValueError("adapter archive length exceeds registry")
+            if n>expected_bytes:raise ValueError("adapter_archive_length_exceeds_registry")
             h.update(piece);out.write(piece)
         out.flush();os.fsync(out.fileno())
-    if n!=expected_bytes or h.hexdigest()!=expected_sha or dst.stat().st_mode&0o777!=0o400:
-        raise PermissionError("adapter registry hash, length or mode differs")
+    if n!=expected_bytes:raise ValueError("adapter_archive_length_mismatch")
+    if h.hexdigest()!=expected_sha:raise PermissionError("adapter_archive_sha256_mismatch")
+    if dst.stat().st_mode&0o777!=0o400:raise PermissionError("adapter_local_mode_mismatch")
     readback=sha256()
     with dst.open("rb") as f:
         for piece in iter(lambda:f.read(1<<20),b""):
             check_deadline(deadline);readback.update(piece)
-    if readback.hexdigest()!=expected_sha:raise PermissionError("local adapter readback differs")
+    if readback.hexdigest()!=expected_sha:raise PermissionError("adapter_local_sha256_mismatch")
     return {"bytes":n,"sha256":expected_sha}
 
 class LocalAdapterSource:
@@ -77,16 +78,32 @@ def stage(root,deadline):
     guard=restrict_staging(root,GLOBAL_MOUNT,runtime_ro=ro,runtime_exec=exe)
     print("ANVIL_EVAL_STAGE=base_stage",flush=True)
     cache=root/"base-cache";base=stager(manifest,cache,volume=volume,deadline=deadline)
+    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"base_stage","bytes":base.get("payload_bytes"),"files":base.get("files"),"seconds":base.get("seconds"),"receipt_ref":digest(base)}),flush=True)
     print("ANVIL_EVAL_STAGE=trained_stage",flush=True)
     weights=root/"weights";weights.mkdir(mode=0o700)
     _,trained=stage_trained(GLOBAL_MOUNT/"anvil-ctde-population-exports-v1"/RECOVERY/"weights",weights,deadline)
+    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"trained_stage","bytes":trained.get("source_bytes_read"),"files":trained.get("files"),"seconds":trained.get("seconds"),"receipt_ref":digest(trained)}),flush=True)
     print("ANVIL_EVAL_STAGE=adapter_stage",flush=True)
     adapters=root/"archives";adapters.mkdir(mode=0o700)
     source=global_role_archive_source(volume,stack);receipts={}
     for role in ROLES:
-        spec=stack.resolve(role);body=source.get_object(Bucket=GLOBAL_ID,Key=spec.adapter.s3_key)["Body"]
-        try:receipts[role]=copy_adapter(body,adapters/(role+".tar.gz"),spec.adapter.bytes,spec.adapter.sha256,deadline)
-        finally:body.close()
+        spec=stack.resolve(role);step="archive_open";body=None
+        try:
+            print("ANVIL_EVAL_STAGE=adapter_"+role+"_open",flush=True)
+            body=source.get_object(Bucket=GLOBAL_ID,Key=spec.adapter.s3_key)["Body"]
+            step="archive_copy"
+            print("ANVIL_EVAL_STAGE=adapter_"+role+"_copy",flush=True)
+            receipts[role]=copy_adapter(body,adapters/(role+".tar.gz"),spec.adapter.bytes,spec.adapter.sha256,deadline)
+            print("ANVIL_EVAL_STAGE=adapter_"+role+"_verified",flush=True)
+        except Exception as e:
+            codes={"adapter_archive_length_mismatch","adapter_archive_length_exceeds_registry","adapter_archive_sha256_mismatch","adapter_local_mode_mismatch","adapter_local_sha256_mismatch"}
+            detail=str(e) if str(e) in codes else None
+            print("ANVIL_EVAL_ADAPTER_FAILURE="+json.dumps({"role":role,"step":step,"exception":type(e).__name__,"errno":getattr(e,"errno",None),
+                "detail":detail,"archive_sha256":spec.adapter.sha256,"expected_bytes":spec.adapter.bytes}),flush=True)
+            raise
+        finally:
+            if body is not None:body.close()
+    print("ANVIL_EVAL_STAGE=stage_receipt",flush=True)
     done={"schema":"anvil.split-staged.v1","plan_ref":digest(plan),"guard":guard,
           "base":base,"trained":trained,"adapters":receipts,"trained_refs":TRAINED}
     path=root/"stage_receipt.json";path.write_bytes(canonical(done))
