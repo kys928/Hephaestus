@@ -147,7 +147,9 @@ with TemporaryDirectory() as root:
 guard={"source_read_only_domain":True,"metadata_blocked":True,"gpu_ioctls_allowed":False}
 ig={"proc_task_write_scope":"self_numeric_task_only","proc_task_write_mask":16386,"proc_thread_comm_verified":True,"global_open_read_write_denied":True,"metadata_blocked":True,"gpu_device_count":2,"physical_gpu_nodes":["/dev/nvidia7"]}
 packet={"staging":{"guard":guard},"inference_guard":ig,"early_cuda_admission":{"guard":ig,"scalar_probe":True,"model_loaded":False,"device":{"fixture":True}},"inference_device":{"fixture":True},"training_executed":False,"promotion_authorized":False}
+packet["inference_handoff"]={"schema":"anvil.inference-handoff.v1","preflight_ref":digest(packet["early_cuda_admission"]),"stage_fixture_ref":digest({"schema":"anvil.inference-handoff-fixture.v1","pre_staging":True,"model_loaded":False}),"typed_paths_verified":True,"env_paths_verified":True,"staged_empty":True,"model_loaded":False}
 assert controller.verify_split_guards(packet)
+fails(lambda:controller.verify_split_guards({**packet,"inference_handoff":None}))
 fails(lambda:controller.verify_split_guards({**packet,"inference_guard":{"global_open_read_write_denied":False}}))
 print("PASS: verified local-only original adapters, model-only staged identities and split guard receipt")
 
@@ -160,6 +162,8 @@ with TemporaryDirectory() as root:
             proof={"schema":"anvil.early-cuda-admission.v1","guard":{"global_open_read_write_denied":True,"proc_task_write_scope":"self_numeric_task_only","proc_task_write_mask":16386,"proc_thread_comm_verified":True},"scalar_probe":True,"model_loaded":False}
             (child/"preflight.json").write_bytes(entry.canonical(proof))
             on_line("ANVIL_EVAL_PREFLIGHT_RECEIPT="+digest(proof))
+        elif "--handoff-only" in args:
+            return original_process(args,deadline,on_line)
         elif "--stage" in args:
             done={"fixture":"stage"}
             (child/"stage_receipt.json").write_bytes(entry.canonical(done))
@@ -177,5 +181,6 @@ with TemporaryDirectory() as root:
     entry.coordinator(root,datetime.now(timezone.utc)+timedelta(minutes=20))
     entry.process=original_process
     assert len(list((root/"evidence").glob("*.json")))==3
-    assert json.loads((root/"evidence/result.json").read_bytes())=={"fixture":"paired"}
+    assert json.loads((root/"evidence/result.json").read_bytes())["fixture"]=="paired"
+    assert json.loads((root/"evidence/result.json").read_bytes())["inference_handoff"]["typed_paths_verified"] is True
 print("PASS: stage and inference separate child handoff, hash-bound row forwarding and complete result custody")
