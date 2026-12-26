@@ -37,5 +37,5 @@ jobs:
                   result=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])._request(url,"GET",None)
                   text=json.dumps(result).lower()
                   print("LOG_CLASSIFICATION="+json.dumps({"mount_permission_denied":"permission denied" in text or "operation not permitted" in text,"unshare":"unshare" in text,"cuda_out_of_memory":"out of memory" in text,"traceback":"traceback" in text}))
-              except Exception as exc:print("LOG_GET_UNAVAILABLE="+type(exc).__name__)
+              except Exception as exc:print("LOG_GET_UNAVAILABLE="+type(exc).__name__+" status="+str(getattr(exc,"code",None)))
           PY
