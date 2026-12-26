@@ -1,0 +1,27 @@
+{
+  "schema": "anvil.landlock-capability-smoke-activation.v1",
+  "authorized": true,
+  "plan_ref": "sha256:8d04afedd0066e47b19e2fa4633724f561e7f1383794040ac32b0b1aaa8b6817",
+  "allocation_ref": "sha256:50040324fd57d6b10c11e887adb331f76c1a76f22db9eacd08979258715737e0",
+  "region": "EU-NL-1",
+  "qualified_source": "752659366acdabfddab9e5ef7a6b0dd04a0b5154",
+  "cpu_run_id": 51954262774,
+  "image_run_id": 51954262736,
+  "scope": {
+    "maximum_cost_usd": "0.47",
+    "maximum_hourly_usd": "2.80",
+    "lease_seconds": 600,
+    "work_seconds": 360,
+    "teardown_reserve_seconds": 240,
+    "maximum_allocations": 1,
+    "global_volume": "cmw51pjsk000007l9a0mv1jga",
+    "capability_only": true,
+    "model_loading": false,
+    "inference": false,
+    "training": false,
+    "promotion": false,
+    "global_file_reads": false,
+    "global_writes": false,
+    "minimum_storage_reserve_usd": "1.00"
+  }
+}
