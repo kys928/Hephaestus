@@ -26,6 +26,15 @@ jobs:
           base="https://api.runpod.io/v2"; sku="NVIDIA RTX PRO 6000 Blackwell Server Edition"
           assert p._request(base+"/global-volumes/cmw51pjsk000007l9a0mv1jga","GET",None).get("id")=="cmw51pjsk000007l9a0mv1jga"
           account=p.account();draw=account.already_spending_usd_per_hour
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          from hephaestus.providers.runpod.execution import RunPodExecutionAdapter
+          from hephaestus.providers.runpod.config import RunPodConfig
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          with TemporaryDirectory() as root:
+              provider=RunPodExecutionAdapter(RunPodConfig("EU-CZ-1","cviwpryzao","https://s3api-eu-cz-1.runpod.io",base),EnvironmentSecretsProvider(),state_root=Path(root))
+              pods=provider.list_pods()
+              print("LIVE_PODS_READ_ONLY="+json.dumps([{"id":x.get("id"),"name":x.get("name"),"status":x.get("desiredStatus",x.get("status")),"region":x.get("dataCenterId"),"hourly":x.get("costPerHr",x.get("cost"))} for x in pods]))
           print("ACCOUNT_READ_ONLY="+json.dumps({"balance_usd":str(account.credit_balance_usd),"ongoing_hourly_usd":str(draw),"autopay_enabled":account.autopay_enabled}))
           rows=p._request(base+"/catalog/datacenters?include=GPU_AVAILABILITY","GET",None)["dataCenters"]
           candidates=[]
