@@ -83,18 +83,30 @@ def run_watchdog(scope,*,broker,provider,clock=utcnow):
     work=datetime.fromisoformat(scope["work_deadline"])
     known=set()
     broker.publish_independent_grant(scope)
-    while clock()<hard:
-        terminal=broker.read_terminal(scope)
-        if terminal:
-            known.update(terminal["known_ids"])
-        known.update(provider.discover_exact(operation))
-        if terminal or clock()>=work or broker.abort_requested(scope):
-            provider.cleanup_exact(operation,sorted(known))
-            # Ambiguous create remains under surveillance until hard deadline.
-            if terminal and (not terminal["create_attempted"] or terminal["known_ids"]) and not provider.discover_exact(operation):
-                break
-        broker.wait_bounded()
-    provider.cleanup_exact(operation,sorted(known))
+    try:
+        while clock()<hard:
+            try:
+                terminal=broker.read_terminal(scope)
+                if terminal:
+                    known.update(terminal["known_ids"])
+                known.update(provider.discover_exact(operation))
+                if terminal or clock()>=work or broker.abort_requested(scope):
+                    provider.cleanup_exact(operation,sorted(known))
+                    if terminal and (not terminal["create_attempted"] or terminal["known_ids"]) and not provider.discover_exact(operation):
+                        break
+                elif known:
+                    for pod in sorted(known):
+                        if provider.verify_owned(pod,scope) is not True:raise PermissionError("watchdog Pod scope differs")
+            except Exception:
+                # A lost independent observation cannot imply safety. Announce
+                # abort, attempt cleanup, and keep observing until deadline.
+                try:broker.publish_abort(scope)
+                except Exception:pass
+                try:provider.cleanup_exact(operation,sorted(known))
+                except Exception:pass
+            broker.wait_bounded()
+    finally:
+        provider.cleanup_exact(operation,sorted(known))
     discovery=provider.discover_exact(operation);known.update(discovery)
     proof=provider.independent_readback(operation,sorted(known))
     confirmed=admit_teardown(sorted(known),proof,discovery_empty=not discovery,operation_id=operation)
