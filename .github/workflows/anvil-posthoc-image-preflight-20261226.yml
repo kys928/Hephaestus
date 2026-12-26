@@ -1,7 +1,7 @@
 name: Anvil exact no-mount-admin image preflight
 on:
   push:
-    branches: [repair/anvil-guarded-scalar-probe-20261226]
+    branches: [repair/anvil-guard-layer-factorial-20261226]
     paths: ['.github/workflows/anvil-posthoc-image-preflight-20261226.yml', '.github/workflows/anvil-posthoc-cpu-preflight-20261226.yml', 'scripts/anvil_posthoc_eval_*', 'scripts/anvil_landlock_*', 'scripts/test_anvil_*', 'docs/operations/anvil-posthoc-live-20261226.yml']
 permissions:
   contents: read
