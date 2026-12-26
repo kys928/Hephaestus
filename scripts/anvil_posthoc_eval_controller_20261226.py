@@ -8,6 +8,8 @@ from datetime import datetime,timezone
 from anvil_posthoc_eval_admission_20261226 import validate_admission,admit_teardown,ref
 from hephaestus.schemas.anvil_ctde import digest
 from hephaestus.training.anvil_ctde import replay_document
+from pathlib import Path
+from anvil_posthoc_eval_20261226 import freeze,summarize
 
 def utcnow():return datetime.now(timezone.utc)
 
@@ -17,7 +19,7 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
     No allocation or start retry, including ambiguous provider response.
     """
     operation=scope["operation_id"];known=[];attempted=False;started=False
-    terminal=None;retained=[]
+    terminal=None;retained=[];rows=[]
     try:
         # The independent watchdog must publish a grant for this exact scope,
         # not merely say that its process exists.
@@ -48,12 +50,14 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
                     raise PermissionError("row digest differs")
                 replay_document(packet["row"]["trace"],initial_prefix=packet["row"]["initial"])
                 if broker.retain_verified(name,packet) is not True:raise PermissionError("row custody failed")
-                retained.append(name)
+                retained.append(name);rows.append(packet['row'])
             if status["state"]=="complete":
                 if len(retained)!=2:raise PermissionError("incomplete first pair")
                 packet=client.artifact("result.json")
                 if packet["report"]["complete"] or packet["report"]["completed_rows"]!=2 or packet["report"]["reports"]["trained"]["n"]!=1:
                     raise PermissionError("minimum paired receipt differs")
+                registry=(Path(__file__).resolve().parents[1]/"configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
+                if summarize(freeze(registry),rows)!=packet["report"]:raise PermissionError("independent paired result differs")
                 if broker.retain_verified("result.json",packet) is not True:raise PermissionError("result custody failed")
                 terminal={"result_ref":digest(packet),"failure":None};break
             if status["state"]=="failed":raise RuntimeError("worker failed")
