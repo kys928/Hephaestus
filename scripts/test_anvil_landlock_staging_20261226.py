@@ -1,7 +1,7 @@
 """Actual kernel-level staging guard regression; no model or provider calls."""
 import errno,fcntl,json,os,subprocess,sys,tempfile
 from pathlib import Path
-from anvil_landlock_staging_20261226 import restrict_staging,abi_version
+from anvil_landlock_staging_20261226 import restrict_staging,restrict_inference,abi_version
 
 def denied(label,fn,checks):
     try:fn()
@@ -49,6 +49,18 @@ def child(root):
         else:os._exit(1)
     assert os.waitpid(pid,0)[1]==0
     print(json.dumps({"guard":permit,"denial_checks":checks,"descendant_inherits":True}),flush=True)
+def inference_child(root):
+    root=Path(root);scratch=root/'inference-scratch';source=root/'source';p=source/'fixture'
+    result=restrict_inference(scratch,source,require_mount=False,require_gpu=False)
+    checks={}
+    assert (scratch/'local').read_text()=='staged'
+    denied('inference_global_read',lambda:p.read_text(),checks)
+    denied('inference_global_write',lambda:p.write_text('bad'),checks)
+    denied('inference_global_metadata',lambda:os.chmod(p,0o777),checks)
+    os.symlink(p,scratch/'escape')
+    denied('inference_symlink_read',lambda:(scratch/'escape').read_text(),checks)
+    print(json.dumps({'inference_guard':result,'denial_checks':checks}),flush=True)
+
 def parent():
     print("LANDLOCK_ABI="+str(abi_version()),flush=True)
     from anvil_landlock_base_stage_20261226 import adapt
@@ -67,6 +79,8 @@ def parent():
         after=(p.stat().st_mode,p.stat().st_uid,p.stat().st_gid,p.stat().st_mtime_ns,p.stat().st_size)
         assert before==after and p.read_text()=="untouched" and list(source.iterdir())==[p]
         assert (outside/"secret").read_text()=="outside"
+        inf=base/'inference-scratch';inf.mkdir(mode=0o700);(inf/'local').write_text('staged')
+        subprocess.run([sys.executable,__file__,'--inference-child',str(base)],check=True)
         # Separate child: fail closed on overlapping paths, nonempty scratch,
         # missing mount; these failures occur before source access.
         for mode in ("overlap","not_empty","mount_required"):
@@ -77,6 +91,7 @@ def parent():
     print("PASS: actual Landlock+seccomp, immutable source, denied metadata and symlink escape, fail-closed configurations")
 if __name__=="__main__":
     if len(sys.argv)>1 and sys.argv[1]=="--child":child(sys.argv[2])
+    elif len(sys.argv)>1 and sys.argv[1]=="--inference-child":inference_child(sys.argv[2])
     elif len(sys.argv)>1 and sys.argv[1]=="--negative":
         mode,scratch,source=sys.argv[2:]
         try:restrict_staging(source if mode=="overlap" else scratch,source,require_mount=mode=="mount_required")
