@@ -54,7 +54,7 @@ def freeze(registry_bytes):
             "recovery":RECOVERY,"teams":teams,"cases":cases,"episode_budgets":BUDGET,
             "external_certification":False,"promotion_authorized":False}
 
-def run_frozen(plan,registry_bytes,policy_for,admit_row,retain_row):
+def run_frozen(plan,registry_bytes,policy_for,admit_row,retain_row, *, maximum_rows=None):
     """Caller owns private admitted runtime and independent deadline/watchdog.
     policy_for(role,ref) returns frozen inference-only LazyPolicy; admit_row must
     enforce lease and exact resource ownership; retain_row is durable append-only.
@@ -62,11 +62,13 @@ def run_frozen(plan,registry_bytes,policy_for,admit_row,retain_row):
     """
     if digest(plan)!=digest(freeze(registry_bytes)): raise PermissionError("plan differs")
     cases={s.identity:s for s in selected_cases()}
+    if maximum_rows is not None and (type(maximum_rows) is not int or maximum_rows<2 or maximum_rows>84): raise ValueError("invalid row ceiling")
     scores=[]
     for case in plan["cases"]:
         ep=CooperativeEpisode(NeuralSandbox(cases[case["ref"]]),**BUDGET)
         initial=ep.state()
         for arm in case["order"]:
+            if maximum_rows is not None and len(scores)>=maximum_rows: return summarize(plan,scores)
             if admit_row(case["ref"],arm) is not True: raise PermissionError("row not admitted")
             refs=plan["teams"][arm]
             team={r:policy_for(r,refs[r]) for r in ROLES}
