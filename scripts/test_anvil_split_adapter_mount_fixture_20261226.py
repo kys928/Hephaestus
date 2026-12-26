@@ -46,11 +46,18 @@ def diagnostic_fixture():
         def wait(self,timeout):return 1
         def poll(self):return 1
     g=gw.Gateway.__new__(gw.Gateway);g.root=Path('/fixture');g.scripts=Path('/fixture');g.deadline=datetime.now(timezone.utc)+timedelta(minutes=1)
-    g.popen=lambda *a,**k:FailedProcess();g.lock=threading.Lock();g.state='running';g.rows=[];g.failure=None;g.result=None;g.stage='gateway_ready';g.adapter_failure=None;g.stage_evidence=[]
+    g.popen=lambda *a,**k:FailedProcess();g.lock=threading.Lock();g.state='running';g.rows=[];g.failure=None;g.result=None;g.stage='gateway_ready';g.adapter_failure=None;g.cuda_diagnostic=None;g.stage_evidence=[]
     g._run();status=g.status()
     assert status['failure']=='PermissionError' and status['stage']=='adapter_planner_open' and status['adapter_failure']==diag and status['stage_evidence']==[evidence]
     assert 'raw secret' not in json.dumps(status)
     print('PASS: first exact per-role archive errno and prior staging receipt preserved, generic wrapper cannot overwrite')
+    cuda={"step":"cuda_device_count","exception":"PermissionError","errno":13,"path":"/dev/nvidia-uvm","observed":{"torch_version":"2.8.0+cu128","compiled_cuda":"12.8"},"hints":["permission denied"]}
+    lines=['ANVIL_EVAL_STAGE=inference_preflight_cuda','ANVIL_EVAL_CUDA_DIAGNOSTIC='+json.dumps(cuda),'ANVIL_EVAL_EXCEPTION=PermissionError','ANVIL_EVAL_EXCEPTION=RuntimeError']
+    FailedProcess.stdout=io.BytesIO(('\\n'.join(lines)+'\\n').encode())
+    g.state='running';g.failure=None;g.adapter_failure=None;g.cuda_diagnostic=None;g.stage_evidence=[]
+    g._run();status=g.status()
+    assert status['failure']=='PermissionError' and status['stage']=='inference_preflight_cuda' and status['cuda_diagnostic']==cuda
+    print('PASS: exact CUDA call, errno, path, observations survive gateway failure wrapper')
 
 def parent():
     diagnostic_fixture()
