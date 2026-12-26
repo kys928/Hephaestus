@@ -76,13 +76,6 @@ def stage(root,deadline):
     volume=GlobalVolumeConfig(GLOBAL_ID)
     ro,exe=runtime_paths()
     guard=restrict_staging(root,GLOBAL_MOUNT,runtime_ro=ro,runtime_exec=exe)
-    print("ANVIL_EVAL_STAGE=base_stage",flush=True)
-    cache=root/"base-cache";base=stager(manifest,cache,volume=volume,deadline=deadline)
-    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"base_stage","bytes":base.get("payload_bytes"),"files":base.get("files"),"seconds":base.get("seconds"),"receipt_ref":digest(base)}),flush=True)
-    print("ANVIL_EVAL_STAGE=trained_stage",flush=True)
-    weights=root/"weights";weights.mkdir(mode=0o700)
-    _,trained=stage_trained(GLOBAL_MOUNT/"anvil-ctde-population-exports-v1"/RECOVERY/"weights",weights,deadline)
-    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"trained_stage","bytes":trained.get("source_bytes_read"),"files":trained.get("files"),"seconds":trained.get("seconds"),"receipt_ref":digest(trained)}),flush=True)
     print("ANVIL_EVAL_STAGE=adapter_stage",flush=True)
     adapters=root/"archives";adapters.mkdir(mode=0o700)
     source=global_role_archive_source(volume,stack);receipts={}
@@ -103,12 +96,25 @@ def stage(root,deadline):
             raise
         finally:
             if body is not None:body.close()
+    from time import monotonic
+    adapter_receipt={"schema":"anvil.adapter-stage.v1","roles":receipts}
+    (root/"adapter_receipt.json").write_bytes(canonical(adapter_receipt))
+    if json.loads((root/"adapter_receipt.json").read_bytes())!=adapter_receipt:raise RuntimeError("adapter receipt readback differs")
+    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"adapter_stage","bytes":sum(x["bytes"] for x in receipts.values()),"files":len(receipts),"seconds":0,"receipt_ref":digest(adapter_receipt)}),flush=True)
+    print("ANVIL_EVAL_STAGE=base_stage",flush=True)
+    cache=root/"base-cache";base=stager(manifest,cache,volume=volume,deadline=deadline)
+    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"base_stage","bytes":base.get("payload_bytes"),"files":base.get("files"),"seconds":base.get("seconds"),"receipt_ref":digest(base)}),flush=True)
+    print("ANVIL_EVAL_STAGE=trained_stage",flush=True)
+    weights=root/"weights";weights.mkdir(mode=0o700)
+    _,trained=stage_trained(GLOBAL_MOUNT/"anvil-ctde-population-exports-v1"/RECOVERY/"weights",weights,deadline)
+    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"trained_stage","bytes":trained.get("source_bytes_read"),"files":trained.get("files"),"seconds":trained.get("seconds"),"receipt_ref":digest(trained)}),flush=True)
     print("ANVIL_EVAL_STAGE=stage_receipt",flush=True)
     done={"schema":"anvil.split-staged.v1","plan_ref":digest(plan),"guard":guard,
           "base":base,"trained":trained,"adapters":receipts,"trained_refs":TRAINED}
     path=root/"stage_receipt.json";path.write_bytes(canonical(done))
     with path.open("rb") as f:os.fsync(f.fileno())
     if json.loads(path.read_bytes())!=done:raise RuntimeError("stage receipt readback differs")
+    print("ANVIL_EVAL_STAGE=stage_receipt_written",flush=True)
     print("ANVIL_EVAL_STAGE_RECEIPT="+digest(done),flush=True)
 
 def local_checkpoint_verifier(weights):
@@ -134,6 +140,34 @@ def local_checkpoint_verifier(weights):
         return doc
     return verifier
 
+def cuda_admit():
+    import torch
+    if torch.__version__!="2.8.0+cu128" or torch.version.cuda!="12.8" or torch.cuda.device_count()!=1 or not torch.cuda.is_bf16_supported():
+        raise PermissionError("pinned CUDA runtime differs")
+    prop=torch.cuda.get_device_properties(0)
+    if prop.name!="NVIDIA RTX PRO 6000 Blackwell Server Edition" or prop.total_memory<90*1024**3 or (prop.major,prop.minor)!=(12,0):
+        raise PermissionError("exact qualified GPU differs")
+    return torch,{"name":prop.name,"total_memory":prop.total_memory,"compute_capability":[prop.major,prop.minor],"logical_devices":1}
+
+def early_cuda_probe(work,deadline):
+    check_deadline(deadline);work=Path(work)
+    ro,exe=runtime_paths()
+    print("ANVIL_EVAL_STAGE=inference_preflight_guard_start",flush=True)
+    guard=restrict_inference(work,GLOBAL_MOUNT,runtime_ro=ro,runtime_exec=exe)
+    print("ANVIL_EVAL_STAGE=inference_preflight_guard_installed",flush=True)
+    print("ANVIL_EVAL_STAGE=inference_preflight_cuda",flush=True)
+    torch,device=cuda_admit()
+    # A single scalar device operation confirms the admitted device can be
+    # opened under the no-Global guard. No real model or inference.
+    x=torch.ones((1,),device="cuda",dtype=torch.float32)
+    torch.cuda.synchronize()
+    if float(x.item())!=1.0:raise RuntimeError("bounded CUDA scalar differs")
+    del x;torch.cuda.empty_cache()
+    result={"schema":"anvil.early-cuda-admission.v1","guard":guard,"device":device,"scalar_probe":True,"model_loaded":False}
+    path=work/"preflight.json";path.write_bytes(canonical(result))
+    if json.loads(path.read_bytes())!=result:raise RuntimeError("preflight receipt differs")
+    print("ANVIL_EVAL_PREFLIGHT_RECEIPT="+digest(result),flush=True)
+
 def infer(staged,work,deadline,stage_ref,retain_row):
     staged=Path(staged);work=Path(work);check_deadline(deadline)
     rb,plan,stack=read_registry()
@@ -143,14 +177,11 @@ def infer(staged,work,deadline,stage_ref,retain_row):
     ro,exe=runtime_paths()
     # No Global file opens, only canonical staged local read-only domain,
     # distinct writable working scratch and exact GPU device endpoints.
+    print("ANVIL_EVAL_STAGE=inference_guard_start",flush=True)
     guard=restrict_inference(work,GLOBAL_MOUNT,runtime_ro=(*ro,staged),runtime_exec=exe)
+    print("ANVIL_EVAL_STAGE=inference_guard_installed",flush=True)
     print("ANVIL_EVAL_STAGE=cuda_probe",flush=True)
-    import torch
-    if torch.__version__!="2.8.0+cu128" or torch.version.cuda!="12.8" or torch.cuda.device_count()!=1 or not torch.cuda.is_bf16_supported():
-        raise PermissionError("pinned CUDA runtime differs")
-    prop=torch.cuda.get_device_properties(0)
-    if prop.name!="NVIDIA RTX PRO 6000 Blackwell Server Edition" or prop.total_memory<90*1024**3 or (prop.major,prop.minor)!=(12,0):
-        raise PermissionError("exact qualified GPU differs")
+    torch,device=cuda_admit()
     manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
     cache=staged/"base-cache";weights=staged/"weights"
     verifier=local_checkpoint_verifier(weights)
@@ -175,5 +206,5 @@ def infer(staged,work,deadline,stage_ref,retain_row):
         print("ANVIL_EVAL_STAGE=paired_rollout",flush=True)
         report=run_frozen(plan,rb,runtime.policy,lambda c,a:datetime.now(timezone.utc)<deadline,retain_row,maximum_rows=2)
         if report["complete"] or report["completed_rows"]!=2 or report["reports"]["trained"]["n"]!=1:raise PermissionError("minimum paired report differs")
-        return {"staging":stage_receipt,"inference_guard":guard,"report":report,"scientific_claim":False,"promotion_authorized":False,"training_executed":False}
+        return {"staging":stage_receipt,"inference_guard":guard,"inference_device":device,"report":report,"scientific_claim":False,"promotion_authorized":False,"training_executed":False}
     finally:runtime.release()
