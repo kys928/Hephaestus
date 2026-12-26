@@ -135,6 +135,19 @@ def restrict_staging(scratch,source,*,runtime_ro=(),runtime_exec=(),require_moun
     return {"landlock_abi":version,"handled_fs_mask":HANDLED,"metadata_blocked":True,
             "source_read_only_domain":True,"scratch_write_domain":True,"gpu_ioctls_allowed":False}
 
+def validate_gpu_paths(paths,*,require_gpu=True):
+    """Allow one actual physical index, not specifically nvidia0. A CUDA
+    logical count/device check remains mandatory after kernel guard install."""
+    import re
+    names=[str(p) for p in paths]
+    if len(set(names))!=len(names):raise PermissionError("duplicate GPU device")
+    allowed=r"/dev/(?:nvidia[0-9]+|nvidiactl|nvidia-uvm|nvidia-uvm-tools|nvidia-modeset|nvidia-caps/nvidia-cap[0-9]+)"
+    if any(not re.fullmatch(allowed,n) for n in names):raise PermissionError("unexpected GPU device path")
+    numeric=[n for n in names if re.fullmatch(r"/dev/nvidia[0-9]+",n)]
+    if require_gpu and (len(numeric)!=1 or "/dev/nvidiactl" not in names):
+        raise PermissionError("exact one physical GPU device and control node required")
+    return {"physical_gpu_nodes":numeric,"gpu_device_count":len(names)}
+
 def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),require_mount=True,require_gpu=True):
     """Separate, fresh inference child. Global is not granted any read,
     execute or write rule; it has no inherited FD from the staging process.
@@ -162,8 +175,7 @@ def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),
             for child in sorted(p.glob("nvidia-cap*")):
                 if child.is_symlink() or not stat.S_ISCHR(child.stat().st_mode):raise PermissionError("unexpected GPU cap device")
                 gpu.append(child)
-    if require_gpu and (Path("/dev/nvidia0") not in gpu or Path("/dev/nvidiactl") not in gpu):
-        raise PermissionError("exact local GPU devices missing")
+    device_receipt=validate_gpu_paths(gpu,require_gpu=require_gpu)
     version=abi_version()
     if version<3:raise PermissionError("Landlock ABI >=3 required")
     lib=_seccomp_library()
@@ -187,4 +199,4 @@ def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),
     finally:os.close(fd)
     _metadata_filter(lib,inference=True)
     return {"landlock_abi":version,"handled_fs_mask":HANDLED,"metadata_blocked":True,
-            "global_open_read_write_denied":True,"scratch_write_domain":True,"gpu_device_count":len(gpu)}
+            "global_open_read_write_denied":True,"scratch_write_domain":True,"gpu_device_count":len(gpu),"physical_gpu_nodes":device_receipt["physical_gpu_nodes"]}
