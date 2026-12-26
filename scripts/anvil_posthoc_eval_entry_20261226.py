@@ -153,7 +153,9 @@ def coordinator(root,deadline):
             if path.resolve(strict=True)!=path or path.is_symlink() or path.stat().st_size>MAX:raise PermissionError("result path differs")
             raw=path.read_bytes()
             if sha256(raw).hexdigest()!=ref or len(completed)!=2:raise PermissionError("paired result signal differs")
-            write_packet(out/"result.json",raw);print(line,flush=True)
+            packet=json.loads(raw);packet["inference_handoff"]=handoff_doc
+            raw=canonical(packet);write_packet(out/"result.json",raw)
+            print("ANVIL_EVAL_RESULT="+sha256(raw).hexdigest(),flush=True)
         elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
         elif line.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC=") and len(line)<4096:print(line,flush=True)
         elif line.startswith("ANVIL_EVAL_WORKER_EXCEPTION_DETAIL=") and len(line)<4096:print(line,flush=True)
