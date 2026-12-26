@@ -16,8 +16,8 @@ from anvil_posthoc_eval_admission_20261226 import PLAN_REF,ref
 ROOT=Path(__file__).resolve().parents[1]
 APPROVAL="configs/research/anvil_posthoc_eval_activation_20261226.json"
 WORKFLOW=".github/workflows/anvil-posthoc-live-20261226.yml"
-BRANCH="repair/anvil-split-staging-inference-20261226"
-ALLOC=ref({"plan_ref":PLAN_REF,"mission":"landlock-split-inference-v1","authorized_date":"2026-12-26","max_pods":1,"cap":"3.50","lease_seconds":4500})
+BRANCH="repair/anvil-split-adapter-diagnostic-20261226"
+ALLOC=ref({"plan_ref":PLAN_REF,"mission":"landlock-early-cuda-adapter-first-v2","authorized_date":"2026-12-26","max_pods":1,"cap":"2.80","lease_seconds":3600})
 def get(route):
     req=Request("https://api.github.com/repos/kys928/Hephaestus"+route,headers={"Authorization":"Bearer "+os.environ["GITHUB_TOKEN"],"Accept":"application/vnd.github+json"})
     with urlopen(req,timeout=10) as r:return json.load(r)
@@ -55,7 +55,7 @@ def main(mode):
         bound=BoundProvider(provider,identity,ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]),box)
         broker=Broker(box,root,bound,mode=mode)
         if mode=="watchdog":
-            start=now();hard=start+timedelta(seconds=4500)
+            start=now();hard=start+timedelta(seconds=3600)
             if bound.discover_exact(identity.operation_id) or box.allocation_intent(ALLOC) is not None:
                 raise PermissionError("prior or consumed evaluation allocation")
             broker.box.publish_message("ready",{"started":start.isoformat(),"job_id":str(active_job("watchdog")["id"])})
@@ -79,7 +79,7 @@ def main(mode):
         else:raise TimeoutError("watchdog not ready")
         j=active_job("watchdog")
         if ready["job_id"]!=str(j["id"]):raise PermissionError("watchdog identity differs")
-        start=datetime.fromisoformat(ready["started"]);hard=start+timedelta(seconds=4500)
+        start=datetime.fromisoformat(ready["started"]);hard=start+timedelta(seconds=3600)
         scope={"operation_id":identity.operation_id,"allocation_ref":ALLOC,"plan_ref":PLAN_REF,"global_volume":GLOBAL,"gpu":SKU,
             "region":doc["region"],"training":False,"promotion":False,"max_allocations":1,
             "start":start.isoformat(),"hard_deadline":hard.isoformat(),"work_deadline":(hard-timedelta(seconds=360)).isoformat(),
