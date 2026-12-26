@@ -1,0 +1,28 @@
+{
+  "schema": "anvil.adapter-only-probe-activation.v1",
+  "authorized": true,
+  "plan_ref": "sha256:c070a0045e58edbb28d3294229a2d6ad595af92f9b162fc9f99c3b2eaa00a7f9",
+  "allocation_ref": "sha256:a4ea1a29c035169e0ac3f0a006a235ca607c4c15c0751c1b86d1938d97c95609",
+  "region": "EU-SE-1",
+  "qualified_source": "5e9cafc9f0dd562a9fab4c81bf7fd01515876f73",
+  "cpu_run_id": 51960106100,
+  "image_run_id": 51960106138,
+  "scope": {
+    "maximum_cost_usd": "0.11",
+    "maximum_hourly_usd": "0.66",
+    "lease_seconds": 600,
+    "work_seconds": 360,
+    "teardown_reserve_seconds": 240,
+    "maximum_allocations": 1,
+    "global_volume": "cmw51pjsk000007l9a0mv1jga",
+    "gpu": "NVIDIA A40",
+    "scratch_disk_gb": 120,
+    "adapter_only": true,
+    "model_loading": false,
+    "inference": false,
+    "training": false,
+    "promotion": false,
+    "global_writes": false,
+    "minimum_storage_reserve_usd": "1.00"
+  }
+}
