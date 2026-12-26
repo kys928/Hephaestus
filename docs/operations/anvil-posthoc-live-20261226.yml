@@ -1,8 +1,8 @@
 # INACTIVE: may only be installed with exact separately qualified activation.
-name: Anvil $0.47 no-Global native-vs-guarded CUDA scalar probe
+name: Anvil $0.47 no-Global CUDA guard-layer factorial
 on:
   push:
-    branches: [repair/anvil-guarded-scalar-probe-20261226]
+    branches: [repair/anvil-guard-layer-factorial-20261226]
     paths: [.github/workflows/anvil-posthoc-live-20261226.yml]
 permissions:
   contents: read
