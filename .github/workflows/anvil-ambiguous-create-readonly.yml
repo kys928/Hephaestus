@@ -1,0 +1,57 @@
+name: Anvil ambiguous create current read-only receipt
+on:
+  push:
+    branches: [repair/anvil-typed-inference-handoff-20261226]
+    paths: [.github/workflows/anvil-ambiguous-create-readonly.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  independently-observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q -e '.[s3,independent-certification]' numpy==2.3.5 jsonschema==4.25.1
+      - name: Observe exact worker phase, verify private row hashes and independent teardown
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+          PYTHONPATH: src:scripts
+        run: |
+          python -u - <<'PY'
+          import json,os,time,tempfile,base64
+          from pathlib import Path
+          from urllib.request import Request,urlopen
+          from datetime import datetime,timezone
+          from hashlib import sha256
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          from hephaestus.providers.runpod.execution import RunPodExecutionAdapter,RunPodApiError
+          from hephaestus.providers.runpod.storage import RunPodNetworkVolumeStorage
+          from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedWriter
+          from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from hephaestus.storage.verified import read_verified_json
+          from hephaestus.schemas.anvil_ctde import digest
+          from anvil_posthoc_eval_provider_20261226 import EvalIdentity,config
+          from anvil_posthoc_eval_20261226 import freeze,summarize
+          marker="e6df2a11e11cdc720ce1b45e661ef4f1dd31811f";rid=51977722460
+          alloc="sha256:94feafd181053ac2316ca17aaa75ee511289448156b89f030d41a12a46a5a683"
+          identity=EvalIdentity(marker);cfg=config();secrets=EnvironmentSecretsProvider()
+          registry=Path("configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
+          with tempfile.TemporaryDirectory() as root:
+              p=RunPodExecutionAdapter(cfg,secrets,state_root=Path(root)/"provider")
+              s=RunPodNetworkVolumeStorage.from_boto3(cfg,secrets);box=AnvilRetainedWriter(s.client,"cviwpryzao",marker)
+              def read(name):
+                  try:return box.read_message(name)
+                  except FileNotFoundError:return None
+              intent=box.allocation_intent(alloc);terminal=read("terminal-request");grant=read("watchdog-create-grant");review=read("terminal-review")
+              account=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]).account()
+              rows=identity.discover(p)
+              print("AMBIGUOUS_CREATE_SNAPSHOT="+json.dumps({"terminal":terminal,"review":review,"grant_present":grant is not None,"scope_start":intent["scope"]["start"] if intent else None,"work_deadline":intent["scope"]["work_deadline"] if intent else None,"hard_deadline":intent["scope"]["hard_deadline"] if intent else None,"admission":intent["admission"] if intent else None,"exact_owned_pod_ids":[x["id"] for x in rows],"balance_usd":str(account.credit_balance_usd),"ongoing_hourly_usd":str(account.already_spending_usd_per_hour),"autopay":account.autopay_enabled}),flush=True)
+
+          PY
