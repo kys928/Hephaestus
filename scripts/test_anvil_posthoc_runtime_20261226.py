@@ -38,7 +38,7 @@ scope={"plan_ref":a.PLAN_REF,"global_volume":a.GLOBAL,"gpu":a.SKU,"region":"EUR-
        "work_deadline":(now+timedelta(minutes=87)).isoformat(),"controller_run_id":"controller"}
 watch={"scope_ref":a.ref(scope),"independent":True,"state":"armed","run_id":"watchdog"}
 live={"region":"EUR-IS-1","global_available":True,"total_hourly_rate_usd":"2.80","balance_usd":"9.00","storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":False}
-assert a.validate_admission(scope,now=now,watchdog=watch,live=live)["max_cost_usd"]=="4.20"
+assert a.Decimal(a.validate_admission(scope,now=now,watchdog=watch,live=live)["max_cost_usd"])==a.Decimal("4.20")
 fails(lambda:a.validate_admission(scope,now=now,watchdog={**watch,"independent":False},live=live))
 fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"balance_usd":"4.50"}))
 fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"allocation_consumed":True}))
