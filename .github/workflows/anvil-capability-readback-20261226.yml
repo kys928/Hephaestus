@@ -1,0 +1,72 @@
+name: Anvil A40 adapter-only independent readback
+on:
+  push:
+    branches: [repair/anvil-adapter-only-probe-20261226]
+    paths: [.github/workflows/anvil-capability-readback-20261226.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q -e '.[s3,independent-certification]' numpy==2.3.5 jsonschema==4.25.1
+      - name: Observe and verify diagnostic custody and exact terminated Pod independently
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+          PYTHONPATH: src:scripts
+        run: |
+          python -u - <<'PY'
+          import json,os,time,tempfile,base64
+          from pathlib import Path
+          from urllib.request import Request,urlopen
+          from hashlib import sha256
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          from hephaestus.providers.runpod.execution import RunPodExecutionAdapter,RunPodApiError
+          from hephaestus.providers.runpod.storage import RunPodNetworkVolumeStorage
+          from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedWriter
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from hephaestus.storage.verified import read_verified_json
+          from hephaestus.schemas.anvil_ctde import digest
+          from anvil_posthoc_eval_provider_20261226 import EvalIdentity,config
+          marker="ae50e2bdb4014b1e3d939b9921efea10b756ef55";rid=51960609913
+          alloc="sha256:a4ea1a29c035169e0ac3f0a006a235ca607c4c15c0751c1b86d1938d97c95609"
+          identity=EvalIdentity(marker);cfg=config();secrets=EnvironmentSecretsProvider()
+          with tempfile.TemporaryDirectory() as root:
+              p=RunPodExecutionAdapter(cfg,secrets,state_root=Path(root)/"provider")
+              s=RunPodNetworkVolumeStorage.from_boto3(cfg,secrets);box=AnvilRetainedWriter(s.client,"cviwpryzao",marker)
+              def read(name):
+                  try:return box.read_message(name)
+                  except FileNotFoundError:return None
+              previous=None
+              for i in range(90):
+                  req=Request(f"https://api.github.com/repos/kys928/Hephaestus/actions/runs/{rid}/jobs",headers={"Authorization":"Bearer "+os.environ["GITHUB_TOKEN"]})
+                  with urlopen(req,timeout=10) as r:jobs=json.load(r)["jobs"]
+                  rows=identity.discover(p);grant=read("watchdog-create-grant");intent=box.allocation_intent(alloc);terminal=read("terminal-request");review=read("terminal-review")
+                  summary={"pods":len(rows),"watchdog":next((j["status"] for j in jobs if j["name"]=="watchdog"),None),"controller":next((j["status"] for j in jobs if j["name"]=="controller"),None),"grant":grant is not None,"consumed":intent is not None,"pod_ids":[x["id"] for x in rows],"price_usd_per_hour":[x.get("costPerHr",x.get("cost")) for x in rows]}
+                  if summary!=previous:print("CAPABILITY_MONITOR="+json.dumps(summary),flush=True);previous=summary
+                  if review and terminal or (jobs and all(j["status"]=="completed" for j in jobs)):break
+                  time.sleep(6)
+              account=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]).account()
+              absent={}
+              for pod in (terminal or {}).get("known_ids",[]):
+                  try:p.get_pod(pod)
+                  except RunPodApiError as e:
+                      if e.status_code!=404:raise
+                      absent[pod]=True
+                  else:absent[pod]=False
+              meta=read("telemetry-000000");diagnostic=None
+              if meta:
+                  raw=b"".join(base64.b64decode(read_verified_json(box,r)["base64"],validate=True) for r in meta["chunks"])
+                  assert len(raw)==meta["bytes"] and sha256(raw).hexdigest()==meta["sha256"]
+                  diagnostic=json.loads(raw)
+                  if terminal and terminal["result_ref"]:assert digest(diagnostic)==terminal["result_ref"]
+              print("CAPABILITY_FINAL_READBACK="+json.dumps({"terminal":terminal,"review":review,"diagnostic":diagnostic,"known_pods_404":absent,"discovery_count":len(identity.discover(p)),"balance_usd":str(account.credit_balance_usd),"ongoing_hourly_usd":str(account.already_spending_usd_per_hour),"autopay":account.autopay_enabled,"consumed":intent is not None,"admission":intent["admission"] if intent else None}),flush=True)
+          PY
