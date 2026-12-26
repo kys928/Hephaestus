@@ -66,8 +66,8 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
         # watchdog must perform exact-operation discovery and readback.
         terminal.update(operation_id=operation,known_ids=known,create_attempted=attempted,
                         start_attempted=started,retained_rows=retained)
-        broker.publish_terminal(terminal)
-        provider.cleanup_exact(operation,known)
+        try:broker.publish_terminal(terminal)
+        finally:provider.cleanup_exact(operation,known)
     return terminal
 
 def run_watchdog(scope,*,broker,provider,clock=utcnow):
