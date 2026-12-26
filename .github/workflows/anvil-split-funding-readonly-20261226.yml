@@ -45,9 +45,9 @@ jobs:
               if len(hits)!=1:continue
               try:q=p.quote_gpu(gpu_id=sku,datacenter_id=region)
               except Exception:continue
-              rate=q.price_usd_per_hour+Decimal(".09");cost=rate*Decimal("1.25");reserve=Decimal("1.00")+draw*Decimal("1.25")
-              if q.gpu_id==sku and q.gpu_memory_gb==96 and q.cloud=="SECURE" and q.datacenter_id==region and 0<rate<=Decimal("2.80") and cost<=Decimal("3.50"):
+              rate=q.price_usd_per_hour+Decimal(".09");cost=rate*Decimal("1");reserve=Decimal("1.00")+draw*Decimal("1")
+              if q.gpu_id==sku and q.gpu_memory_gb==96 and q.cloud=="SECURE" and q.datacenter_id==region and 0<rate<=Decimal("2.80") and cost<=Decimal("2.80"):
                   candidates.append({"region":region,"total_rate_usd_hour":str(rate),"lease_max_usd":str(cost),"reserve_plus_ongoing_usd":str(reserve),"stock":hits[0]["availability"],"fundable":account.autopay_enabled is False and account.credit_balance_usd>=cost+reserve})
-          print("READ_ONLY_75MIN_QUOTES="+json.dumps(candidates))
+          print("READ_ONLY_60MIN_QUOTES="+json.dumps(candidates))
           print("PROVIDER_CREATES=0; STARTS=0")
           PY
