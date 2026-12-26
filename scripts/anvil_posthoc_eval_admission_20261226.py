@@ -9,11 +9,11 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from hashlib import sha256
 import json
-PLAN_REF="sha256:"+sha256(b"anvil.capability-smoke.v1:landlock-abi3-seccomp-staging-only:no-model-no-writes").hexdigest()
+PLAN_REF="sha256:"+sha256(b"anvil.capability-smoke.v1:five-original-adapter-archive-hashes-landlock:no-model-no-writes").hexdigest()
 GLOBAL="cmw51pjsk000007l9a0mv1jga"
-SKU="NVIDIA RTX PRO 6000 Blackwell Server Edition"
-RATE=Decimal("2.80")
-LIMIT=Decimal("0.47")
+SKU="NVIDIA A40"
+RATE=Decimal("0.66")
+LIMIT=Decimal("0.11")
 SECONDS=600
 RESERVE=240
 STORAGE_RESERVE=Decimal("1.00") # conservative minimum, raise to verified actual liability
