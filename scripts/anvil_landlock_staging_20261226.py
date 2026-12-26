@@ -97,6 +97,7 @@ def restrict_staging(scratch,source,*,runtime_ro=(),runtime_exec=(),require_moun
     scratch=_canonical(scratch);source=_canonical(source)
     if scratch==source or scratch in source.parents or source in scratch.parents:
         raise PermissionError("source and scratch overlap")
+    if any(scratch.iterdir()):raise PermissionError('fresh empty scratch required; preexisting aliases prohibited')
     if scratch.stat().st_mode&0o077:
         raise PermissionError("scratch must be private")
     if require_mount and (not os.path.ismount(source) or scratch.stat().st_dev==source.stat().st_dev):
