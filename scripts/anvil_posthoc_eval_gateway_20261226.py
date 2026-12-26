@@ -39,7 +39,7 @@ class Gateway:
     def __init__(self,deadline,files,*,root=ROOT,popen=subprocess.Popen):
         if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=5400:raise PermissionError("lease outside bound")
         self.deadline=deadline;self.root=root;self.popen=popen;self.lock=threading.Lock()
-        self.state="ready";self.rows=[];self.failure=None;self.result=None
+        self.state="ready";self.rows=[];self.failure=None;self.result=None;self.stage="gateway_ready"
         root.mkdir(mode=0o700,parents=True,exist_ok=False)
         # Keep script path separate from model scratch; ROOT calculation of
         # worker is pinned runtime source unless scripts are written there.
@@ -63,7 +63,17 @@ class Gateway:
                 if len(raw)>MAX:raise ValueError("worker output limit")
                 line=raw.decode("utf-8",errors="replace").strip()
                 with self.lock:
-                    if line.startswith("ANVIL_EVAL_ROW="):
+                    if line.startswith("ANVIL_EVAL_STAGE="):
+                        stage=line.split("=",1)[1]
+                        if stage in ("mount_verified","cuda_probe","base_stage","trained_stage","frozen_actor_setup","paired_rollout","retention"):self.stage=stage
+                    elif line.startswith("ANVIL_EVAL_EXCEPTION="):
+                        kind=line.split("=",1)[1]
+                        if re.fullmatch(r"[A-Za-z_]{1,60}",kind):self.failure=kind
+                    elif line.startswith("unshare:") and "Operation not permitted" in line:
+                        self.failure="mount_namespace_permission_denied"
+                    elif line.startswith("mount:") and ("permission denied" in line.lower() or "operation not permitted" in line.lower()):
+                        self.failure="read_only_bind_permission_denied"
+                    elif line.startswith("ANVIL_EVAL_ROW="):
                         name=line.split("=",1)[1]
                         if not re.fullmatch(r"[a-f0-9]{64}\.json",name) or name in self.rows:raise PermissionError("row receipt invalid")
                         self.rows.append(name)
@@ -72,14 +82,16 @@ class Gateway:
                         if not re.fullmatch(r"[a-f0-9]{64}",value):raise PermissionError("result receipt invalid")
                         self.result=value
             code=proc.wait(timeout=15)
-            with self.lock:self.state="complete" if code==0 and len(self.rows)==2 and self.result else "failed"
+            with self.lock:
+                self.state="complete" if code==0 and len(self.rows)==2 and self.result else "failed"
+                if self.state=="failed" and self.failure is None:self.failure="worker_exit_"+str(code)
         except Exception as e:
             with self.lock:self.state="failed";self.failure=type(e).__name__
         finally:
             if proc is not None and proc.poll() is None:proc.kill()
 
     def status(self):
-        with self.lock:return {"pod_id":os.environ.get("RUNPOD_POD_ID"),"state":self.state,"rows":list(self.rows),"result":self.result,"failure":self.failure}
+        with self.lock:return {"pod_id":os.environ.get("RUNPOD_POD_ID"),"state":self.state,"rows":list(self.rows),"result":self.result,"failure":self.failure,"stage":self.stage}
 
     def artifact(self,name):
         with self.lock:
