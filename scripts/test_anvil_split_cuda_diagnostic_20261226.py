@@ -36,7 +36,7 @@ for key,value,step in (
     ("prop.name","NVIDIA RTX 5090","gpu_name"),("prop.total_memory",48*1024**3,"gpu_memory"),("prop.major",8,"gpu_compute_capability"),
 ):record(fixture(**{key:value}),step)
 row=record(fixture(**{"cuda.get_device_properties":deny}),"cuda_device_properties")
-assert row["errno"]==13 and row["path"]=="/dev/nvidia-uvm" and row["hints"]==["permission denied"]
+assert row["errno"]==13 and row["path"]=="/dev/nvidia-uvm" and set(row["hints"])=={"permission denied","nvidia-uvm"}
 def unsafe(*a,**k):raise PermissionError(1,"private token secret","/workspace-global/private")
 row=record(fixture(**{"cuda.device_count":unsafe}),"cuda_device_count")
 assert row["errno"]==1 and row["path"] is None and not row["hints"]
