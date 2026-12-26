@@ -69,12 +69,14 @@ def coordinator(root,deadline):
             preflight_ref=value
         elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
         elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
+    from time import monotonic
+    preflight_started=monotonic()
     preflight_deadline=min(deadline-timedelta(minutes=12),datetime.now(timezone.utc)+timedelta(minutes=3))
     process(["--preflight","--root",str(pre),"--deadline",preflight_deadline.isoformat()],preflight_deadline,pre_event)
     proof=json.loads((pre/"preflight.json").read_bytes())
     if not preflight_ref or digest(proof)!=preflight_ref or proof.get("scalar_probe") is not True or proof.get("model_loaded") is not False or proof["guard"].get("global_open_read_write_denied") is not True:
         raise PermissionError("early CUDA admission missing or failed")
-    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"early_cuda_admission","bytes":len((pre/"preflight.json").read_bytes()),"files":1,"seconds":0,"receipt_ref":preflight_ref}),flush=True)
+    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"early_cuda_admission","bytes":len((pre/"preflight.json").read_bytes()),"files":1,"seconds":round(monotonic()-preflight_started,3),"receipt_ref":preflight_ref}),flush=True)
     stage_ref=None
     def stage_event(line):
         nonlocal stage_ref
