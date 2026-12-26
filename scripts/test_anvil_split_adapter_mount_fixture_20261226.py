@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from hashlib import sha256
 from datetime import datetime,timezone,timedelta
-import os,json,sys,tempfile,subprocess,shutil
+import os,json,sys,tempfile,subprocess,shutil,io,threading
 from hephaestus.schemas.anvil_ctde import ROLES,canonical
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig,global_role_archive_source
 from anvil_landlock_staging_20261226 import restrict_staging
@@ -36,7 +36,24 @@ def child(root):
     with path.open("rb") as f:os.fsync(f.fileno())
     assert json.loads(path.read_bytes())==done
     print("PASS: exact mount-source opening, guarded archive copy/readback and staging receipt fsync",flush=True)
+def diagnostic_fixture():
+    import anvil_posthoc_eval_gateway_20261226 as gw
+    evidence={'phase':'base_stage','bytes':123,'files':2,'seconds':1.5,'receipt_ref':'sha256:'+'a'*64}
+    diag={'role':'planner','step':'archive_open','exception':'PermissionError','errno':13,'detail':None,'archive_sha256':'b'*64,'expected_bytes':123}
+    lines=['ANVIL_EVAL_STAGE_EVIDENCE='+json.dumps(evidence),'ANVIL_EVAL_STAGE=adapter_planner_open','ANVIL_EVAL_ADAPTER_FAILURE='+json.dumps(diag),'ANVIL_EVAL_EXCEPTION=PermissionError','ANVIL_EVAL_EXCEPTION=RuntimeError','raw secret not retained']
+    class FailedProcess:
+        stdout=io.BytesIO(('\n'.join(lines)+'\n').encode())
+        def wait(self,timeout):return 1
+        def poll(self):return 1
+    g=gw.Gateway.__new__(gw.Gateway);g.root=Path('/fixture');g.scripts=Path('/fixture');g.deadline=datetime.now(timezone.utc)+timedelta(minutes=1)
+    g.popen=lambda *a,**k:FailedProcess();g.lock=threading.Lock();g.state='running';g.rows=[];g.failure=None;g.result=None;g.stage='gateway_ready';g.adapter_failure=None;g.stage_evidence=[]
+    g._run();status=g.status()
+    assert status['failure']=='PermissionError' and status['stage']=='adapter_planner_open' and status['adapter_failure']==diag and status['stage_evidence']==[evidence]
+    assert 'raw secret' not in json.dumps(status)
+    print('PASS: first exact per-role archive errno and prior staging receipt preserved, generic wrapper cannot overwrite')
+
 def parent():
+    diagnostic_fixture()
     assert os.path.ismount(MOUNT),"/dev/shm must be a distinct mount"
     fixture=MOUNT/"hephaestus"
     if fixture.exists():raise PermissionError("fixture path already exists")
