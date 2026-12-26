@@ -18,6 +18,10 @@ def verify_split_guards(packet):
     for guard in (i,early.get("guard",{})):
         if guard.get("proc_task_write_scope")!="self_numeric_task_only" or guard.get("proc_task_write_mask")!=(1<<1|1<<14) or guard.get("proc_thread_comm_verified") is not True:
             raise PermissionError("narrow self-task CUDA proof differs")
+    fixture_ref=digest({"schema":"anvil.inference-handoff-fixture.v1","pre_staging":True,"model_loaded":False})
+    expected={"schema":"anvil.inference-handoff.v1","preflight_ref":digest(early),"stage_fixture_ref":fixture_ref,
+              "typed_paths_verified":True,"env_paths_verified":True,"staged_empty":True,"model_loaded":False}
+    if packet.get("inference_handoff")!=expected:raise PermissionError("actual inference handoff receipt differs")
     return True
 
 def utcnow():return datetime.now(timezone.utc)
@@ -71,11 +75,11 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
                 if broker.retain_verified("result.json",packet) is not True:raise PermissionError("result custody failed")
                 terminal={"result_ref":digest(packet),"failure":None};break
             if status["state"]=="failed":
-                allowed={"gateway_ready","base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","cuda_probe","frozen_actor_setup","paired_rollout","retention"} | {"adapter_"+r+"_"+p for r in ("judge","diagnosis","planner","controller","evaluator") for p in ("open","copy","verified")}
+                allowed={"inference_handoff_start","inference_handoff_verified","inference_child_inputs_verified","gateway_ready","base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","cuda_probe","frozen_actor_setup","paired_rollout","retention"} | {"adapter_"+r+"_"+p for r in ("judge","diagnosis","planner","controller","evaluator") for p in ("open","copy","verified")}
                 failure=status.get("failure")
                 import re
                 worker_diagnostic={"stage":status.get("stage") if status.get("stage") in allowed else None,"failure":failure if isinstance(failure,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",failure) else None,
-                    "adapter_failure":status.get("adapter_failure"),"cuda_diagnostic":status.get("cuda_diagnostic"),"stage_evidence":status.get("stage_evidence")}
+                    "adapter_failure":status.get("adapter_failure"),"cuda_diagnostic":status.get("cuda_diagnostic"),"worker_exception_detail":status.get("worker_exception_detail"),"stage_evidence":status.get("stage_evidence")}
                 raise RuntimeError("worker failed")
             broker.wait_bounded()
         if terminal is None:raise TimeoutError("work deadline")
