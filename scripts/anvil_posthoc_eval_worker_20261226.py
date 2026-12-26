@@ -106,3 +106,24 @@ def open_runtime(root, deadline, *, lease_valid):
     runtime=SequentialRuntime(weights,load_actor=load_frozen,execution_ref=digest(plan),
         checkpoint_verifier=verifier)
     return runtime,{"base":stage,"trained":trained_stage,"plan_ref":digest(plan)}
+
+def evaluate_first_pair(root, deadline, *, lease_valid, retain_row):
+    """Minimum credible paired inference smoke. The durable sink is supplied by
+    the authenticated controller; it must verify each content hash on readback.
+    No implicit retries or further rows if the lease fails.
+    """
+    from anvil_posthoc_eval_20261226 import run_frozen
+    rb=(ROOT/"configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
+    plan=freeze(rb)
+    runtime,staging=open_runtime(root,deadline,lease_valid=lease_valid)
+    def admit(case,arm):
+        return lease_valid() is True and datetime.now(timezone.utc)<deadline
+    def retain(row):
+        return retain_row({"row_ref":digest(row),"row":row}) is True
+    try:
+        report=run_frozen(plan,rb,runtime.policy,admit,retain,maximum_rows=2)
+        if report["complete"] or report["completed_rows"]!=2 or report["reports"]["trained"]["n"]!=1:
+            raise PermissionError("unexpected minimum paired result")
+        return {"staging":staging,"report":report,"scientific_claim":False,
+                "promotion_authorized":False,"training_executed":False}
+    finally:runtime.release()
