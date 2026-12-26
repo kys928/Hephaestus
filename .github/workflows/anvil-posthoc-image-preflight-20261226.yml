@@ -1,8 +1,8 @@
-name: Anvil split evaluation exact pinned image preflight
+name: Anvil exact no-mount-admin image preflight
 on:
   push:
-    branches: [repair/anvil-guarded-cuda-diagnosis-20261226]
-    paths: ['.github/workflows/anvil-posthoc-image-preflight-20261226.yml', '.github/workflows/anvil-posthoc-cpu-preflight-20261226.yml', 'scripts/anvil_posthoc_*', 'scripts/anvil_landlock_*', 'scripts/test_anvil_split_*', 'scripts/test_anvil_landlock_*', 'scripts/test_anvil_posthoc_*', 'docs/operations/anvil-posthoc-live-20261226.yml']
+    branches: [repair/anvil-guarded-scalar-probe-20261226]
+    paths: ['.github/workflows/anvil-posthoc-image-preflight-20261226.yml', '.github/workflows/anvil-posthoc-cpu-preflight-20261226.yml', 'scripts/anvil_posthoc_eval_*', 'scripts/anvil_landlock_*', 'scripts/test_anvil_*', 'docs/operations/anvil-posthoc-live-20261226.yml']
 permissions:
   contents: read
 jobs:
@@ -14,15 +14,11 @@ jobs:
         with:
           persist-credentials: false
       - run: docker pull ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba
-      - name: Pinned image, default seccomp and no mount-admin capability, no GPU
+      - name: No extra capabilities, default container seccomp, real staging and inference isolation tests
         run: |
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/scripts:/candidate:ro" --entrypoint /bin/bash ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba -ceu '
           export PYTHONPATH=/candidate:/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/opt/anvil-runtime/overlay
-          export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
-          python -c "import anvil_posthoc_split_worker_20261226, anvil_posthoc_eval_entry_20261226, anvil_posthoc_eval_gateway_20261226"
+          python -c "import anvil_posthoc_eval_entry_20261226, anvil_posthoc_eval_gateway_20261226, anvil_landlock_staging_20261226"
           python /candidate/test_anvil_landlock_staging_20261226.py
-          python /candidate/test_anvil_split_stage_fixture_20261226.py
-          python /candidate/test_anvil_split_adapter_mount_fixture_20261226.py
-          python /candidate/test_anvil_split_handoff_fixture_20261226.py
-          python /candidate/test_anvil_split_cuda_diagnostic_20261226.py --pinned-native-cpu
+          python /candidate/test_anvil_scalar_probe_20261226.py --native-cpu
           '
