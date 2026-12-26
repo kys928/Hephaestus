@@ -112,3 +112,28 @@ def handler(gateway,token):
             if self.path!="/start" or self.headers.get("Content-Length","0")!="0":self.send_json(400,{"error":"invalid"});return
             accepted=gateway.start();self.send_json(202 if accepted else 409,{"accepted":accepted})
     return H
+
+def main():
+    raw=(BASE/"runtime.json").read_bytes()
+    doc=json.loads(raw)
+    canonical=json.dumps(doc,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()
+    if sha256(canonical).hexdigest()!="83d3bb48012c41aac3b22612858e8f570e59a127d50545ce4c229922ebd37315" or doc["source_commit"]!=SOURCE:
+        raise PermissionError("baked runtime identity differs")
+    if os.environ.get("ANVIL_EVAL_REGION")=="EU-CZ-1":raise PermissionError("excluded region")
+    deadline=datetime.fromisoformat(os.environ["ANVIL_EVAL_DEADLINE"])
+    files=bundle_from_env(os.environ,os.environ["ANVIL_EVAL_BUNDLE_SHA256"])
+    token=os.environ["ANVIL_EVAL_TOKEN"]
+    if re.fullmatch(r"[a-f0-9]{64}",token) is None:raise PermissionError("invalid private bearer")
+    gateway=Gateway(deadline,files)
+    cert=ROOT/"cert.pem";key=ROOT/"key.pem"
+    for p,k in ((cert,"ANVIL_TLS_CERT_B64"),(key,"ANVIL_TLS_KEY_B64")):
+        fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        with os.fdopen(fd,"wb") as stream:stream.write(base64.b64decode(os.environ[k],validate=True))
+    server=ThreadingHTTPServer(("0.0.0.0",8443),handler(gateway,token))
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
+    server.socket=ctx.wrap_socket(server.socket,server_side=True)
+    server.timeout=1
+    while datetime.now(timezone.utc)<deadline:server.handle_request()
+    server.server_close()
+
+if __name__=="__main__":main()
