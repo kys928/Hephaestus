@@ -1,8 +1,8 @@
 # INACTIVE: may only be installed with exact separately qualified activation.
-name: Anvil early-admission split first-pair inference
+name: Anvil targeted self-task CUDA early-admission first-pair inference
 on:
   push:
-    branches: [repair/anvil-split-adapter-diagnostic-20261226]
+    branches: [repair/anvil-self-task-cuda-20261226]
     paths: [.github/workflows/anvil-posthoc-live-20261226.yml]
 permissions:
   contents: read
