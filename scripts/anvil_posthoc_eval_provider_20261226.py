@@ -78,7 +78,7 @@ class BoundProvider:
     def create_once(self,scope,admitted):
         if self.body is None or self.box.allocation_intent(scope["allocation_ref"]) is None:
             raise PermissionError("missing exact request or durable allocation")
-        row=self.provider._create_pod(self.body,operation_id=self.identity.operation_id,gpu_type_ids=[SKU])
+        row=self.provider._create_pod(self.body,operation_id=self.identity.marker,gpu_type_ids=[SKU])
         return row["id"]
     def verify_owned(self,pod,scope):
         x=self.provider.get_pod(pod);self.identity.owned(x);g=x["gpu"];env=x["env"]
