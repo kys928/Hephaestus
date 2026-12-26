@@ -2,7 +2,7 @@ name: Anvil posthoc pinned image preflight
 on:
   push:
     branches: [evaluation/anvil-posthoc-preflight-20261226]
-    paths: [.github/workflows/anvil-posthoc-image-preflight-20261226.yml]
+    paths: ['.github/workflows/anvil-posthoc-image-preflight-20261226.yml', '.github/workflows/anvil-posthoc-cpu-preflight-20261226.yml', 'scripts/anvil_posthoc_eval_*', 'scripts/test_anvil_posthoc_*', 'docs/operations/anvil-posthoc-live-20261226.yml']
 permissions:
   contents: read
 jobs:
