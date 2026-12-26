@@ -7,7 +7,7 @@ from pathlib import Path
 from hashlib import sha256
 from hephaestus.schemas.anvil_ctde import canonical,digest
 MAX=32*1024*1024
-STAGES={"base_stage","trained_stage","adapter_stage","cuda_probe","frozen_actor_setup","paired_rollout","retention"}
+STAGES={"base_stage","trained_stage","adapter_stage","stage_receipt","cuda_probe","frozen_actor_setup","paired_rollout","retention"} | {"adapter_"+r+"_"+p for r in ("judge","diagnosis","planner","controller","evaluator") for p in ("open","copy","verified")}
 def remaining(deadline):return (deadline-datetime.now(timezone.utc)).total_seconds()
 def write_packet(path,raw):
     if len(raw)>MAX:raise ValueError("private packet ceiling")
@@ -63,6 +63,7 @@ def coordinator(root,deadline):
             if not re.fullmatch(r"sha256:[a-f0-9]{64}",value) or stage_ref:raise PermissionError("stage ref differs")
             stage_ref=value
         elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
+        elif line.startswith(("ANVIL_EVAL_ADAPTER_FAILURE=","ANVIL_EVAL_STAGE_EVIDENCE=")) and len(line)<4096:print(line,flush=True)
         elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
     # Preserve a minimum eight-minute inference window; no futile model
     # load if transfer consumed the complete work lease.
