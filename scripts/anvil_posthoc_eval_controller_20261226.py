@@ -1,0 +1,99 @@
+"""Inference-specific controller and independent watchdog core.
+
+Dependency injection intentionally separates qualification from live provider
+binding. A production activation must pin exact source, image, transport,
+journal and watchdog wiring; this module exposes no CLI activation.
+"""
+from datetime import datetime,timezone
+from anvil_posthoc_eval_admission_20261226 import validate_admission,admit_teardown,ref
+from hephaestus.schemas.anvil_ctde import digest
+from hephaestus.training.anvil_ctde import replay_document
+
+def utcnow():return datetime.now(timezone.utc)
+
+def run_controller(scope,*,broker,provider,transport,clock=utcnow):
+    """Single allocation and one authenticated start. Broker owns durable
+    intent, independent grants, evidence and watchdog reconciliation.
+    No allocation or start retry, including ambiguous provider response.
+    """
+    operation=scope["operation_id"];known=[];attempted=False;started=False
+    terminal=None;retained=[]
+    try:
+        # The independent watchdog must publish a grant for this exact scope,
+        # not merely say that its process exists.
+        watchdog=broker.watchdog_grant(scope)
+        live=provider.readonly_admission(scope)
+        admitted=validate_admission(scope,now=clock(),watchdog=watchdog,live=live)
+        if broker.consume_once(scope,admitted) is not True:
+            raise PermissionError("durable allocation admission missing")
+        if broker.watchdog_still_active(scope) is not True:
+            raise PermissionError("watchdog absent immediately before allocation")
+        attempted=True
+        pod=provider.create_once(scope,admitted)
+        known=[pod]
+        if provider.verify_owned(pod,scope) is not True:raise PermissionError("Pod ownership differs")
+        if broker.watchdog_still_active(scope) is not True:raise PermissionError("watchdog absent")
+        client=transport.connect(pod,scope)
+        if client.status().get("pod_id")!=pod:raise PermissionError("gateway pod differs")
+        started=True
+        client.start_once() # lost response is not retryable
+        while clock()<datetime.fromisoformat(admitted["work_deadline"]):
+            if broker.watchdog_still_active(scope) is not True:raise PermissionError("watchdog absent")
+            status=client.status()
+            if status.get("pod_id")!=pod:raise PermissionError("gateway pod differs")
+            for name in status["rows"]:
+                if name in retained:continue
+                packet=client.artifact(name)
+                if packet["row_ref"]!=digest(packet["row"]) or name!=packet["row_ref"][7:]+".json":
+                    raise PermissionError("row digest differs")
+                replay_document(packet["row"]["trace"],initial_prefix=packet["row"]["initial"])
+                if broker.retain_verified(name,packet) is not True:raise PermissionError("row custody failed")
+                retained.append(name)
+            if status["state"]=="complete":
+                if len(retained)!=2:raise PermissionError("incomplete first pair")
+                packet=client.artifact("result.json")
+                if packet["report"]["complete"] or packet["report"]["completed_rows"]!=2 or packet["report"]["reports"]["trained"]["n"]!=1:
+                    raise PermissionError("minimum paired receipt differs")
+                if broker.retain_verified("result.json",packet) is not True:raise PermissionError("result custody failed")
+                terminal={"result_ref":digest(packet),"failure":None};break
+            if status["state"]=="failed":raise RuntimeError("worker failed")
+            broker.wait_bounded()
+        if terminal is None:raise TimeoutError("work deadline")
+    except Exception as exc:
+        terminal={"result_ref":None,"failure":type(exc).__name__}
+    finally:
+        # Never rely on this primary cleanup alone; independently monitored
+        # watchdog must perform exact-operation discovery and readback.
+        terminal.update(operation_id=operation,known_ids=known,create_attempted=attempted,
+                        start_attempted=started,retained_rows=retained)
+        broker.publish_terminal(terminal)
+        provider.cleanup_exact(operation,known)
+    return terminal
+
+def run_watchdog(scope,*,broker,provider,clock=utcnow):
+    """Independent process must acquire its own provider and durable broker.
+    Keep discovering exact owned resources until hard deadline if create
+    acceptance was ambiguous; never delete unrelated resources.
+    """
+    operation=scope["operation_id"];hard=datetime.fromisoformat(scope["hard_deadline"])
+    work=datetime.fromisoformat(scope["work_deadline"])
+    known=set()
+    broker.publish_independent_grant(scope)
+    while clock()<hard:
+        terminal=broker.read_terminal(scope)
+        if terminal:
+            known.update(terminal["known_ids"])
+        known.update(provider.discover_exact(operation))
+        if terminal or clock()>=work or broker.abort_requested(scope):
+            provider.cleanup_exact(operation,sorted(known))
+            # Ambiguous create remains under surveillance until hard deadline.
+            if terminal and (not terminal["create_attempted"] or terminal["known_ids"]) and not provider.discover_exact(operation):
+                break
+        broker.wait_bounded()
+    provider.cleanup_exact(operation,sorted(known))
+    discovery=provider.discover_exact(operation);known.update(discovery)
+    proof=provider.independent_readback(operation,sorted(known))
+    confirmed=admit_teardown(sorted(known),proof,discovery_empty=not discovery,operation_id=operation)
+    review={"scope_ref":ref(scope),"independent_cleanup_confirmed":confirmed,"known_ids":sorted(known)}
+    broker.publish_review(review)
+    return review
