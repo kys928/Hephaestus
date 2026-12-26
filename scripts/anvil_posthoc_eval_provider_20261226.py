@@ -21,10 +21,10 @@ from anvil_posthoc_eval_admission_20261226 import GLOBAL,SKU,ref
 
 IMAGE="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba"
 AMD64="sha256:73377bf59d41b74a54a56d192f4b27370b613ebb7f369362470fda16559c708f"
-DISK=600
+DISK=120
 SCRIPTS=Path(__file__).resolve().parent
 REGIONAL="cviwpryzao"
-PREFIX="hephaestus-anvil-landlock"
+PREFIX="hephaestus-anvil-adapters"
 class EvalIdentity(AnvilPodIdentity):
     @property
     def name(self):return PREFIX+"-"+self.operation_id[:32]
@@ -59,13 +59,13 @@ class BoundProvider:
         account=p.account();row=p._request(base+"/catalog/datacenters/"+region+"?include=GPU_AVAILABILITY","GET",None)
         hits=[q for q in row["gpuAvailability"] if q["id"]==SKU and q["availability"] in ("HIGH","MEDIUM","LOW")]
         q=p.quote_gpu(gpu_id=SKU,datacenter_id=region)
-        if account.autopay_enabled is not False or row["id"]!=region or len(hits)!=1 or q.gpu_id!=SKU or q.gpu_memory_gb!=96 or q.cloud!="SECURE" or q.datacenter_id!=region:
+        if account.autopay_enabled is not False or row["id"]!=region or len(hits)!=1 or q.gpu_id!=SKU or q.gpu_memory_gb!=48 or q.cloud!="SECURE" or q.datacenter_id!=region:
             raise PermissionError("live quote, stock or funding contract differs")
         if not account.credit_balance_usd.is_finite() or not account.already_spending_usd_per_hour.is_finite() or account.already_spending_usd_per_hour<0:
             raise PermissionError("invalid live funding")
         competitors=[x for x in self.provider.list_pods() if str(x.get("name","")).startswith(("hephaestus-anvil-","hephaestus-anvil-posthoc-"))]
         if competitors:raise PermissionError("competing Anvil Pod exists")
-        return {"region":region,"global_available":global_ok,"total_hourly_rate_usd":str(q.price_usd_per_hour+Decimal(".09")),
+        return {"region":region,"global_available":global_ok,"total_hourly_rate_usd":str(q.price_usd_per_hour+Decimal(".02")),
             "balance_usd":str(account.credit_balance_usd-account.already_spending_usd_per_hour*Decimal(600)/Decimal(3600)),
             "storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":self.box.allocation_intent(scope["allocation_ref"]) is not None}
     def prepare(self,scope):
@@ -89,7 +89,7 @@ class BoundProvider:
             raise PermissionError("independent gateway source or lease differs")
         if self.body is not None and (x["entrypoint"]!=self.body["entrypoint"] or x["cmd"]!=self.body["cmd"] or any(env.get(k)!=v for k,v in self.body["env"].items())):
             raise PermissionError("allocated worker payload differs")
-        if not 0<usd(x.get("costPerHr",x.get("cost")))+Decimal(".09")<=Decimal("2.80"):
+        if not 0<usd(x.get("costPerHr",x.get("cost")))+Decimal(".02")<=Decimal("0.66"):
             raise PermissionError("allocated rate outside scope")
         return True
     def cleanup_exact(self,operation,ids):
