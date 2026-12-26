@@ -9,13 +9,13 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from hashlib import sha256
 import json
-PLAN_REF="sha256:a46bb47cd9d1696e4765bc512cc0659b7a1ab7971f37ee2cbb291d2a4db5fc45"
-GLOBAL="cmw51pjsk000007l9a0mv1jga"
+PLAN_REF="sha256:"+sha256(b"anvil.cuda-scalar-smoke.v1:same-sku-native-guarded:no-global:no-model").hexdigest()
+GLOBAL=None
 SKU="NVIDIA RTX PRO 6000 Blackwell Server Edition"
 RATE=Decimal("2.80")
-LIMIT=Decimal("2.80")
-SECONDS=3600
-RESERVE=360
+LIMIT=Decimal("0.47")
+SECONDS=600
+RESERVE=240
 STORAGE_RESERVE=Decimal("1.00") # conservative minimum, raise to verified actual liability
 
 def ref(doc):
@@ -24,8 +24,9 @@ def ref(doc):
 def validate_admission(scope,*,now,watchdog,live):
     if scope["plan_ref"]!=PLAN_REF or scope["global_volume"]!=GLOBAL or scope["gpu"]!=SKU:
         raise PermissionError("wrong inference scope")
-    if scope["region"]=="EU-CZ-1" or scope["region"]!=live["region"] or live["global_available"] is not True:
-        raise PermissionError("placement changed or Global unavailable")
+    if scope["region"]=="EU-CZ-1" or scope["region"]!=live["region"] or live["no_global_mounts"] is not True:
+        raise PermissionError("placement changed or unexpected mount")
+    if scope.get("capability_only") is not True:raise PermissionError("not capability-only scope")
     if scope["training"] is not False or scope["promotion"] is not False or scope["max_allocations"]!=1:
         raise PermissionError("invalid inference scope")
     start=datetime.fromisoformat(scope["start"]);hard=datetime.fromisoformat(scope["hard_deadline"])
