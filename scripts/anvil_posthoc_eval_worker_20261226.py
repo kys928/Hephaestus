@@ -68,7 +68,6 @@ def open_runtime(root, deadline, *, lease_valid):
     if any(key in os.environ for key in ("RUNPOD_API_KEY","RUNPOD_S3_SECRET_ACCESS_KEY","RUNPOD_S3_ACCESS_KEY_ID","GITHUB_TOKEN","HF_TOKEN","ANVIL_POSTGRES_DSN")):
         raise PermissionError("control plane credentials in worker")
     os.environ.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
-    print('ANVIL_EVAL_STAGE=cuda_probe',flush=True)
     import torch
     if torch.__version__!="2.8.0+cu128" or torch.version.cuda!="12.8" or torch.cuda.device_count()!=1 or not torch.cuda.is_bf16_supported():
         raise PermissionError("pinned CUDA runtime differs")
@@ -81,18 +80,14 @@ def open_runtime(root, deadline, *, lease_valid):
         raise PermissionError("private canonical worker root and Global mount required")
     if not os.statvfs(volume.mount_path).f_flag & os.ST_RDONLY:
         raise PermissionError("Global evaluation mount is not effectively read-only")
-    print("ANVIL_EVAL_STAGE=mount_verified",flush=True)
     rb=(ROOT/"configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
     plan=freeze(rb)
     stack,_=verified_original_roles(plan["registry_ref"])
     manifest=json.loads((ROOT/"configs/models/anvil_sequential_model_files.json").read_bytes())
     cache=root/"base-cache"
-    print('ANVIL_EVAL_STAGE=base_stage',flush=True)
     stage=stage_cached_population(manifest,cache,volume=volume,deadline=deadline)
     weights=root/"weights";weights.mkdir(mode=0o700,exist_ok=False)
-    print('ANVIL_EVAL_STAGE=trained_stage',flush=True)
     verifier,trained_stage=stage_trained(volume.mount_path/"anvil-ctde-population-exports-v1"/RECOVERY/"weights",weights,deadline)
-    print('ANVIL_EVAL_STAGE=frozen_actor_setup',flush=True)
     specialists=SequentialSpecialists(registry_ref=plan["registry_ref"],
         adapter_source=global_role_archive_source(volume,stack),bucket=GLOBAL,adapter_cache=root/"adapters",
         hf_cache={r:cache for r in ROLES},checkpoint_root=weights,
@@ -128,7 +123,6 @@ def evaluate_first_pair(root, deadline, *, lease_valid, retain_row):
     def retain(row):
         return retain_row({"row_ref":digest(row),"row":row}) is True
     try:
-        print('ANVIL_EVAL_STAGE=paired_rollout',flush=True)
         report=run_frozen(plan,rb,runtime.policy,admit,retain,maximum_rows=2)
         if report["complete"] or report["completed_rows"]!=2 or report["reports"]["trained"]["n"]!=1:
             raise PermissionError("unexpected minimum paired result")
