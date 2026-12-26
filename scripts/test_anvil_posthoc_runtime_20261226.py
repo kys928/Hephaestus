@@ -34,13 +34,13 @@ with TemporaryDirectory() as root:
     w.TRAINED=original
 now=datetime.now(timezone.utc)
 scope={"plan_ref":a.PLAN_REF,"global_volume":a.GLOBAL,"gpu":a.SKU,"region":"EUR-IS-1","training":False,"promotion":False,"max_allocations":1,
-       "start":now.isoformat(),"hard_deadline":(now+timedelta(minutes=75)).isoformat(),
-       "work_deadline":(now+timedelta(minutes=69)).isoformat(),"controller_run_id":"controller"}
+       "start":now.isoformat(),"hard_deadline":(now+timedelta(minutes=60)).isoformat(),
+       "work_deadline":(now+timedelta(minutes=54)).isoformat(),"controller_run_id":"controller"}
 watch={"scope_ref":a.ref(scope),"independent":True,"state":"armed","run_id":"watchdog"}
 live={"region":"EUR-IS-1","global_available":True,"total_hourly_rate_usd":"2.80","balance_usd":"9.00","storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":False}
-assert a.Decimal(a.validate_admission(scope,now=now,watchdog=watch,live=live)["max_cost_usd"])==a.Decimal("3.50")
+assert a.Decimal(a.validate_admission(scope,now=now,watchdog=watch,live=live)["max_cost_usd"])==a.Decimal("2.80")
 fails(lambda:a.validate_admission(scope,now=now,watchdog={**watch,"independent":False},live=live))
-fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"balance_usd":"4.40"}))
+fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"balance_usd":"3.60"}))
 fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"allocation_consumed":True}))
 assert a.admit_teardown(["pod"],{"pod":{"status":"absent","operation_id":"op"}},discovery_empty=True,operation_id="op")
 fails(lambda:a.admit_teardown(["pod"],{},discovery_empty=True,operation_id="op"))
