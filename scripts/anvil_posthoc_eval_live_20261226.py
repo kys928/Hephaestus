@@ -16,7 +16,7 @@ from anvil_posthoc_eval_admission_20261226 import PLAN_REF,ref
 ROOT=Path(__file__).resolve().parents[1]
 APPROVAL="configs/research/anvil_posthoc_eval_activation_20261226.json"
 WORKFLOW=".github/workflows/anvil-posthoc-live-20261226.yml"
-BRANCH="repair/anvil-guarded-scalar-probe-20261226"
+BRANCH="repair/anvil-guard-layer-factorial-20261226"
 ALLOC=ref({"plan_ref":PLAN_REF,"authorized_date":"2026-12-26","max_pods":1,"cap":"0.47","lease_seconds":600})
 def get(route):
     req=Request("https://api.github.com/repos/kys928/Hephaestus"+route,headers={"Authorization":"Bearer "+os.environ["GITHUB_TOKEN"],"Accept":"application/vnd.github+json"})
