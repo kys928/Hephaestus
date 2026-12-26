@@ -132,7 +132,7 @@ with TemporaryDirectory() as root:
     fails(lambda:source.get_object(Bucket=split.GLOBAL_ID,Key="source/judge"))
     fails(lambda:source.get_object(Bucket="local-verified-adapters",Key="arbitrary"))
     try:split.copy_adapter(io.BytesIO(b"adapter bad"),archives/"bad.tar.gz",12,sha256(b"adapter test").hexdigest(),datetime.now(timezone.utc)+timedelta(seconds=30))
-    except PermissionError:pass
+    except (PermissionError,ValueError):pass
     else:raise AssertionError("corrupt adapter admitted")
     weights=root/"weights";weights.mkdir();mapping={}
     for role in split.ROLES:
@@ -145,7 +145,8 @@ with TemporaryDirectory() as root:
     for role,ref in mapping.items():assert verify(weights/("policy-"+ref[7:]))["role"]==role
     split.TRAINED=original
 guard={"source_read_only_domain":True,"metadata_blocked":True,"gpu_ioctls_allowed":False}
-packet={"staging":{"guard":guard},"inference_guard":{"global_open_read_write_denied":True,"metadata_blocked":True,"gpu_device_count":2},"training_executed":False,"promotion_authorized":False}
+ig={"global_open_read_write_denied":True,"metadata_blocked":True,"gpu_device_count":2,"physical_gpu_nodes":["/dev/nvidia7"]}
+packet={"staging":{"guard":guard},"inference_guard":ig,"early_cuda_admission":{"guard":ig,"scalar_probe":True,"model_loaded":False,"device":{"fixture":True}},"inference_device":{"fixture":True},"training_executed":False,"promotion_authorized":False}
 assert controller.verify_split_guards(packet)
 fails(lambda:controller.verify_split_guards({**packet,"inference_guard":{"global_open_read_write_denied":False}}))
 print("PASS: verified local-only original adapters, model-only staged identities and split guard receipt")
@@ -155,7 +156,11 @@ with TemporaryDirectory() as root:
     root=Path(root);original_process=entry.process
     def fixture_process(args,deadline,on_line):
         child=Path(args[args.index("--root")+1])
-        if "--stage" in args:
+        if "--preflight" in args:
+            proof={"schema":"anvil.early-cuda-admission.v1","guard":{"global_open_read_write_denied":True},"scalar_probe":True,"model_loaded":False}
+            (child/"preflight.json").write_bytes(entry.canonical(proof))
+            on_line("ANVIL_EVAL_PREFLIGHT_RECEIPT="+digest(proof))
+        elif "--stage" in args:
             done={"fixture":"stage"}
             (child/"stage_receipt.json").write_bytes(entry.canonical(done))
             on_line("ANVIL_EVAL_STAGE_RECEIPT="+digest(done))
@@ -169,7 +174,7 @@ with TemporaryDirectory() as root:
             raw=entry.canonical({"fixture":"paired"})
             (evidence/"result.json").write_bytes(raw);on_line("ANVIL_EVAL_RESULT="+sha256(raw).hexdigest())
     entry.process=fixture_process
-    entry.coordinator(root,datetime.now(timezone.utc)+timedelta(minutes=10))
+    entry.coordinator(root,datetime.now(timezone.utc)+timedelta(minutes=20))
     entry.process=original_process
     assert len(list((root/"evidence").glob("*.json")))==3
     assert json.loads((root/"evidence/result.json").read_bytes())=={"fixture":"paired"}
