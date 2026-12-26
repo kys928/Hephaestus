@@ -115,3 +115,16 @@ class ProviderFixture:
 binding=BoundProvider(ProviderFixture(),identity,None,IntentBox());binding.body=request_body
 assert binding.create_once({**scope,"allocation_ref":"fixture"},{})=="fixture-pod"
 print("PASS: existing SDK ownership hash and exact provider name binding")
+
+import io,threading
+class FailedProcess:
+    stdout=io.BytesIO(b"unshare: unshare failed: Operation not permitted\nsecret raw output not retained\n")
+    def wait(self,timeout):return 1
+    def poll(self):return 1
+g=gw.Gateway.__new__(gw.Gateway)
+g.root=Path("/fixture");g.scripts=Path("/fixture");g.deadline=now+timedelta(minutes=1)
+g.popen=lambda *a,**k:FailedProcess();g.lock=threading.Lock();g.state="running";g.rows=[];g.failure=None;g.result=None;g.stage="gateway_ready"
+g._run()
+assert g.state=="failed" and g.failure=="mount_namespace_permission_denied" and g.stage=="gateway_ready"
+assert "secret raw" not in json.dumps(g.status())
+print("PASS: fail-closed mount denial and redacted worker diagnostics remain attributable")
