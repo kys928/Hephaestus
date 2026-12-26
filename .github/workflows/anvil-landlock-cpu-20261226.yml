@@ -1,0 +1,27 @@
+name: Anvil no-mount-admin staging isolation preflight
+on:
+  push:
+    branches: [repair/anvil-landlock-readonly-20261226]
+    paths: ['scripts/anvil_landlock_staging_20261226.py','scripts/test_anvil_landlock_staging_20261226.py','.github/workflows/anvil-landlock-cpu-20261226.yml']
+permissions:
+  contents: read
+jobs:
+  host-kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test_anvil_landlock_staging_20261226.py
+  pinned-image-default-seccomp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker pull ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba
+      - name: Actual pinned image, zero added capabilities, default container seccomp
+        run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges             -v "$PWD/scripts:/candidate:ro" --entrypoint python             ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba             /candidate/test_anvil_landlock_staging_20261226.py
