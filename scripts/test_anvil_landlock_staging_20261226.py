@@ -17,6 +17,9 @@ def child(root):
     assert p.read_text()=="untouched"
     assert list(source.iterdir())==[p]
     q.write_text("local write allowed");assert q.read_text()=="local write allowed"
+    sealed=scratch/'sealed'
+    with os.fdopen(os.open(sealed,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400),'wb') as stream:stream.write(b'atomic read-only create')
+    assert sealed.stat().st_mode&0o777==0o400 and sealed.read_bytes()==b'atomic read-only create'
     os.symlink(p,scratch/"escape")
     assert (scratch/"escape").read_text()=="untouched"
     checks={}
@@ -48,6 +51,13 @@ def child(root):
     print(json.dumps({"guard":permit,"denial_checks":checks,"descendant_inherits":True}),flush=True)
 def parent():
     print("LANDLOCK_ABI="+str(abi_version()),flush=True)
+    from anvil_landlock_base_stage_20261226 import adapt
+    raw=(Path(__file__).parent/'anvil_ctde_sequential_stage.py').read_bytes()
+    modified=adapt(raw);compile(modified,'guarded_staging','exec')
+    assert b'dst.chmod(0o400)' not in modified and b'os.O_NOFOLLOW,0o400' in modified
+    try:adapt(raw+b' ')
+    except PermissionError:pass
+    else:raise AssertionError('changed pinned source admitted')
     with tempfile.TemporaryDirectory() as root:
         base=Path(root);source=base/"source";scratch=base/"scratch";outside=base/"outside"
         for p in (source,scratch,outside):p.mkdir(mode=0o700)
