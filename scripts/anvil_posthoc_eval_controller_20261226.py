@@ -110,6 +110,8 @@ def run_watchdog(scope,*,broker,provider,clock=utcnow):
     discovery=provider.discover_exact(operation);known.update(discovery)
     proof=provider.independent_readback(operation,sorted(known))
     confirmed=admit_teardown(sorted(known),proof,discovery_empty=not discovery,operation_id=operation)
-    review={"scope_ref":ref(scope),"independent_cleanup_confirmed":confirmed,"known_ids":sorted(known)}
+    terminal=broker.read_terminal(scope)
+    verified=bool(terminal and terminal.get("failure") is None and broker.verify_pair_receipt())
+    review={"scope_ref":ref(scope),"independent_cleanup_confirmed":confirmed,"known_ids":sorted(known),"receipt_verified":verified}
     broker.publish_review(review)
     return review
