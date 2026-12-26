@@ -1,0 +1,41 @@
+name: Anvil posthoc terminated-worker evidence recovery
+on:
+  push:
+    branches: [evaluation/anvil-posthoc-preflight-20261226]
+    paths: [.github/workflows/anvil-posthoc-terminated-logs-20261226.yml]
+permissions:
+  contents: read
+jobs:
+  read-only-discovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q -e '.[s3,independent-certification]'
+      - name: Discover documented Pod log read endpoints
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: |
+          python -u - <<'PY'
+          import json,os
+          from urllib.request import urlopen
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          with urlopen("https://api.runpod.io/v2/openapi.json",timeout=10) as r:spec=json.load(r)
+          endpoints=[path for path,v in spec["paths"].items() if "log" in path.lower() and "pod" in path.lower() and "get" in v]
+          print("DOCUMENTED_READ_ONLY_POD_LOG_ENDPOINTS="+json.dumps(endpoints))
+          # No guessed endpoint or mutation. Only an exact documented GET
+          # endpoint accepting the terminated Pod ID is examined.
+          for e in endpoints:
+              if e.count("{")!=1:continue
+              import re
+              url="https://api.runpod.io"+(e if e.startswith("/v2/") else "/v2"+e)
+              url=re.sub(r"\{[^}]+\}","jvfo9ccjp97wx8",url)
+              try:
+                  result=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])._request(url,"GET",None)
+                  text=json.dumps(result).lower()
+                  print("LOG_CLASSIFICATION="+json.dumps({"mount_permission_denied":"permission denied" in text or "operation not permitted" in text,"unshare":"unshare" in text,"cuda_out_of_memory":"out of memory" in text,"traceback":"traceback" in text}))
+              except Exception as exc:print("LOG_GET_UNAVAILABLE="+type(exc).__name__)
+          PY
