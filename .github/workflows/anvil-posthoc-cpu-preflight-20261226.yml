@@ -1,0 +1,27 @@
+name: Anvil posthoc CPU preflight
+on:
+  push:
+    branches: [evaluation/anvil-posthoc-preflight-20261226]
+    paths: [.github/workflows/anvil-posthoc-cpu-preflight-20261226.yml, scripts/anvil_posthoc_eval_20261226.py, scripts/test_anvil_posthoc_eval_20261226.py]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frozen-evaluation-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: src
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install numpy==2.3.5
+      - run: python scripts/test_anvil_posthoc_eval_20261226.py
