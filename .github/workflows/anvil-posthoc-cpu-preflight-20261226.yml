@@ -1,7 +1,7 @@
 name: Anvil posthoc CPU preflight
 on:
   push:
-    branches: [repair/anvil-typed-inference-handoff-20261226]
+    branches: [repair/anvil-provider-ambiguity-evidence-20261226]
     paths: ['.github/workflows/anvil-posthoc-cpu-preflight-20261226.yml', '.github/workflows/anvil-posthoc-image-preflight-20261226.yml', 'scripts/anvil_posthoc_*', 'scripts/anvil_landlock_*', 'scripts/test_anvil_split_*', 'scripts/test_anvil_typed_*', 'scripts/test_anvil_guarded_tiny_*', 'scripts/test_anvil_self_task_*', 'scripts/test_anvil_landlock_*', 'scripts/test_anvil_posthoc_*', 'docs/operations/anvil-posthoc-live-20261226.yml']
   workflow_dispatch:
 permissions:
