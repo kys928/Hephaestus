@@ -60,6 +60,8 @@ class Broker:
         validate_admission(scope,now=now(),watchdog=grant,live=self.bound.readonly_admission(scope))
         self.box.publish_message("grant",grant)
     def read_terminal(self,scope):return self.read("terminal")
+    def publish_abort(self,scope):
+        if self.read("abort") is None:self.box.publish_message("abort",{"scope_ref":ref(scope),"reason":"independent_observation_failed"})
     def abort_requested(self,scope):return self.read("abort") is not None
     def publish_review(self,review):self.box.publish_message("review",review)
     def wait_bounded(self):time.sleep(3)
