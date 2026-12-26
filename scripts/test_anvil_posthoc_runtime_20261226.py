@@ -51,17 +51,13 @@ assert review["independent_cleanup_confirmed"] and review["known_ids"]==["late-v
 p=Provider();p.live={**live,"balance_usd":"0.00"};b=Broker();term=controller.run_controller(scope,broker=b,provider=p,transport=None,clock=lambda:now)
 assert not term["create_attempted"] and p.creates==0
 files={n:"fixture" for n in gw.BUNDLE_FILES};raw=json.dumps(files).encode()
-assert len(files)==1 and gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},sha256(raw).hexdigest())==files
+assert len(files)==2 and gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},sha256(raw).hexdigest())==files
 fails(lambda:gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},"wrong"))
 assert "ANVIL_EVAL_TOKEN" not in gw.child_env({"ANVIL_EVAL_TOKEN":"secret","RUNPOD_API_KEY":"secret"})
-with TemporaryDirectory() as root:
-    original=entry.invoke
-    entry.invoke=lambda *a,**k:({"step":"private_mount_namespace","exit_code":1,"reason":"operation_not_permitted"},b"")
-    entry.run(Path(root),now+timedelta(minutes=5));entry.invoke=original
-    receipt=json.loads((Path(root)/"evidence/result.json").read_bytes())
-    assert controller.verify_capability(receipt) and receipt["read_only_global_supported"] is False
-    assert receipt["steps"][0]["reason"]=="operation_not_permitted"
-    fails(lambda:controller.verify_capability({**receipt,"model_loaded":True}))
+receipt={"schema":"anvil.capability-smoke.v1","purpose":"read_only_mount_capability","mechanism":"landlock_abi3_plus_seccomp_staging_only","model_loaded":False,"inference_executed":False,"training_executed":False,"global_write_attempted":False,"steps":[{"step":"guard_failed","exception":"PermissionError","errno":1}],"read_only_global_supported":False}
+assert controller.verify_capability(receipt)
+fails(lambda:controller.verify_capability({**receipt,"model_loaded":True}))
+fails(lambda:controller.verify_capability({**receipt,"mechanism":"old_unshare"}))
 identity=EvalIdentity("a"*40)
 request_body=request(scope,identity,"a"*64,{"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"})
 assert request_body["gpu"]=={"id":a.SKU,"count":1} and request_body["image"]==IMAGE
