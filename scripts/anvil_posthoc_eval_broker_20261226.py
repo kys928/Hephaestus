@@ -75,12 +75,21 @@ class Broker:
     def publish_review(self,review):self.box.publish_message("terminal-review",review)
     def wait_bounded(self):time.sleep(8)
 
-    def verify_capability_receipt(self):
-        from anvil_posthoc_eval_controller_20261226 import verify_capability
-        meta=self.read("telemetry-000000")
-        if meta is None or meta["name"]!="result.json":return False
-        raw=b"".join(base64.b64decode(read_verified_json(self.box,r)["base64"],validate=True) for r in meta["chunks"])
-        if len(raw)!=meta["bytes"] or sha256(raw).hexdigest()!=meta["sha256"]:raise PermissionError("independent retained evidence differs")
-        packet=json.loads(raw);verify_capability(packet)
-        terminal=self.read("terminal")
-        return bool(terminal and terminal["result_ref"]==digest(packet) and terminal["failure"] is None)
+    def verify_pair_receipt(self):
+        from anvil_posthoc_eval_20261226 import freeze,summarize
+        rows=[]
+        for i in range(3):
+            meta=self.read(f"telemetry-{i:06d}")
+            if meta is None:return False
+            raw=b"".join(base64.b64decode(read_verified_json(self.box,r)["base64"],validate=True) for r in meta["chunks"])
+            if len(raw)!=meta["bytes"] or sha256(raw).hexdigest()!=meta["sha256"]:raise PermissionError("independent retained evidence differs")
+            packet=json.loads(raw)
+            if i<2:
+                if packet["row_ref"]!=digest(packet["row"]):raise PermissionError("row digest differs")
+                rows.append(packet["row"])
+            else:
+                registry=(Path(__file__).resolve().parents[1]/"configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
+                if meta["name"]!="result.json" or summarize(freeze(registry),rows)!=packet["report"]:raise PermissionError("paired report differs")
+                terminal=self.read("terminal")
+                return bool(terminal and terminal["result_ref"]==digest(packet) and terminal["failure"] is None)
+        return False
