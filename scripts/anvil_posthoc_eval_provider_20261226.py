@@ -84,6 +84,9 @@ class BoundProvider:
         x=self.provider.get_pod(pod);self.identity.owned(x);g=x["gpu"];env=x["env"]
         if x["cloud"]!="SECURE" or x["dataCenterId"]!=scope["region"] or g["id"]!=SKU or g["count"]!=1 or x["image"]!=IMAGE or x["disk"]!=DISK or x["mounts"]!=GlobalVolumeConfig(GLOBAL).mounts():
             raise PermissionError("allocated Pod differs")
+        gateway,raw=material()
+        if x["entrypoint"]!=["python","-u"] or x["cmd"]!=["-c",gateway] or env.get("ANVIL_EVAL_BUNDLE_SHA256")!=sha256(raw).hexdigest() or env.get("ANVIL_EVAL_BUNDLE")!=b64encode(raw).decode() or env.get("ANVIL_EVAL_REGION")!=scope["region"] or env.get("ANVIL_EVAL_DEADLINE")!=scope["work_deadline"]:
+            raise PermissionError("independent gateway source or lease differs")
         if self.body is not None and (x["entrypoint"]!=self.body["entrypoint"] or x["cmd"]!=self.body["cmd"] or any(env.get(k)!=v for k,v in self.body["env"].items())):
             raise PermissionError("allocated worker payload differs")
         if not 0<usd(x.get("costPerHr",x.get("cost")))+Decimal(".09")<=Decimal("2.80"):
