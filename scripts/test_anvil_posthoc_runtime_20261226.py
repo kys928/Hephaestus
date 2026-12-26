@@ -149,3 +149,28 @@ packet={"staging":{"guard":guard},"inference_guard":{"global_open_read_write_den
 assert controller.verify_split_guards(packet)
 fails(lambda:controller.verify_split_guards({**packet,"inference_guard":{"global_open_read_write_denied":False}}))
 print("PASS: verified local-only original adapters, model-only staged identities and split guard receipt")
+
+import anvil_posthoc_eval_entry_20261226 as entry
+with TemporaryDirectory() as root:
+    root=Path(root);original_process=entry.process
+    def fixture_process(args,deadline,on_line):
+        child=Path(args[args.index("--root")+1])
+        if "--stage" in args:
+            done={"fixture":"stage"}
+            (child/"stage_receipt.json").write_bytes(entry.canonical(done))
+            on_line("ANVIL_EVAL_STAGE_RECEIPT="+digest(done))
+        else:
+            assert "--infer" in args and child==root/"inference"
+            assert args[args.index("--staged")+1]==str(root/"staged")
+            evidence=child/"evidence";evidence.mkdir()
+            for arm in ("original","trained"):
+                row={"fixture":arm};packet={"row_ref":digest(row),"row":row};name=packet["row_ref"][7:]+".json"
+                (evidence/name).write_bytes(entry.canonical(packet));on_line("ANVIL_EVAL_ROW="+name)
+            raw=entry.canonical({"fixture":"paired"})
+            (evidence/"result.json").write_bytes(raw);on_line("ANVIL_EVAL_RESULT="+sha256(raw).hexdigest())
+    entry.process=fixture_process
+    entry.coordinator(root,datetime.now(timezone.utc)+timedelta(minutes=10))
+    entry.process=original_process
+    assert len(list((root/"evidence").glob("*.json")))==3
+    assert json.loads((root/"evidence/result.json").read_bytes())=={"fixture":"paired"}
+print("PASS: stage and inference separate child handoff, hash-bound row forwarding and complete result custody")
