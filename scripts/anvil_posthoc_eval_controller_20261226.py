@@ -11,6 +11,11 @@ from hephaestus.training.anvil_ctde import replay_document
 from pathlib import Path
 from anvil_posthoc_eval_20261226 import freeze,summarize
 
+def verify_capability(packet):
+    if packet.get('schema')!='anvil.capability-smoke.v1' or packet.get('purpose')!='read_only_mount_capability' or any(packet.get(k) is not False for k in ('model_loaded','inference_executed','training_executed','global_write_attempted')) or type(packet.get('read_only_global_supported')) is not bool or not isinstance(packet.get('steps'),list) or not packet['steps']:
+        raise PermissionError('capability receipt scope differs')
+    return True
+
 def utcnow():return datetime.now(timezone.utc)
 
 def run_controller(scope,*,broker,provider,transport,clock=utcnow):
@@ -43,23 +48,12 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
             if broker.watchdog_still_active(scope) is not True:raise PermissionError("watchdog absent")
             status=client.status()
             if status.get("pod_id")!=pod:raise PermissionError("gateway pod differs")
-            for name in status["rows"]:
-                if name in retained:continue
-                packet=client.artifact(name)
-                if packet["row_ref"]!=digest(packet["row"]) or name!=packet["row_ref"][7:]+".json":
-                    raise PermissionError("row digest differs")
-                replay_document(packet["row"]["trace"],initial_prefix=packet["row"]["initial"])
-                if broker.retain_verified(name,packet) is not True:raise PermissionError("row custody failed")
-                retained.append(name);rows.append(packet['row'])
+            if status["rows"]:raise PermissionError("capability probe emitted model rows")
             if status["state"]=="complete":
-                if len(retained)!=2:raise PermissionError("incomplete first pair")
                 packet=client.artifact("result.json")
-                if packet["report"]["complete"] or packet["report"]["completed_rows"]!=2 or packet["report"]["reports"]["trained"]["n"]!=1:
-                    raise PermissionError("minimum paired receipt differs")
-                registry=(Path(__file__).resolve().parents[1]/"configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
-                if summarize(freeze(registry),rows)!=packet["report"]:raise PermissionError("independent paired result differs")
-                if broker.retain_verified("result.json",packet) is not True:raise PermissionError("result custody failed")
-                terminal={"result_ref":digest(packet),"failure":None};break
+                verify_capability(packet)
+                if broker.retain_verified("result.json",packet) is not True:raise PermissionError("diagnostic custody failed")
+                terminal={"result_ref":digest(packet),"failure":None,"diagnostic":packet};break
             if status["state"]=="failed":
                 allowed={"gateway_ready","mount_verified","cuda_probe","base_stage","trained_stage","frozen_actor_setup","paired_rollout","retention"}
                 failure=status.get("failure")
@@ -117,7 +111,7 @@ def run_watchdog(scope,*,broker,provider,clock=utcnow):
     proof=provider.independent_readback(operation,sorted(known))
     confirmed=admit_teardown(sorted(known),proof,discovery_empty=not discovery,operation_id=operation)
     terminal=broker.read_terminal(scope)
-    verified=bool(terminal and terminal.get("failure") is None and broker.verify_pair_receipt())
+    verified=bool(terminal and terminal.get("failure") is None and broker.verify_capability_receipt())
     review={"scope_ref":ref(scope),"independent_cleanup_confirmed":confirmed,"known_ids":sorted(known),"receipt_verified":verified}
     broker.publish_review(review)
     return review
