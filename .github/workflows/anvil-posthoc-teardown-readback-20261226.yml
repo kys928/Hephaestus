@@ -1,0 +1,51 @@
+name: Anvil posthoc teardown and funding readback
+on:
+  push:
+    branches: [evaluation/anvil-posthoc-preflight-20261226]
+    paths: [.github/workflows/anvil-posthoc-teardown-readback-20261226.yml]
+permissions:
+  contents: read
+jobs:
+  independently-read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q -e '.[s3,independent-certification]' numpy==2.3.5 jsonschema==4.25.1
+      - name: Read exact Pod absence, durable allocation and current balance
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+          PYTHONPATH: src:scripts
+        run: |
+          python -u - <<'PY'
+          import json,os,tempfile
+          from pathlib import Path
+          from hephaestus.infrastructure.secrets import EnvironmentSecretsProvider
+          from hephaestus.providers.runpod.execution import RunPodExecutionAdapter,RunPodApiError
+          from hephaestus.providers.runpod.storage import RunPodNetworkVolumeStorage
+          from hephaestus.providers.runpod.anvil_live_retention import AnvilRetainedWriter
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          from anvil_posthoc_eval_provider_20261226 import EvalIdentity,config
+          marker="1b19f2e1cbfc6417ecf52c3b2b2711ea19d94262";pod="jvfo9ccjp97wx8"
+          identity=EvalIdentity(marker);cfg=config();secrets=EnvironmentSecretsProvider()
+          with tempfile.TemporaryDirectory() as root:
+              p=RunPodExecutionAdapter(cfg,secrets,state_root=Path(root)/"provider")
+              s=RunPodNetworkVolumeStorage.from_boto3(cfg,secrets)
+              box=AnvilRetainedWriter(s.client,"cviwpryzao",marker)
+              try:p.get_pod(pod)
+              except RunPodApiError as e:
+                  if e.status_code!=404:raise
+                  absent=True
+              else:absent=False
+              count=len(identity.discover(p))
+              account=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]).account()
+              intent=box.allocation_intent("sha256:f63d36408b1eb7589f69f967c07d341946feb6078db1d78c5ed596de64b8dfec")
+              terminal=box.read_message("terminal-request")
+              review=box.read_message("terminal-review")
+              print("ANVIL_POSTHOC_READBACK="+json.dumps({"pod_404":absent,"discovery_count":count,"balance_usd":str(account.credit_balance_usd),"ongoing_hourly_usd":str(account.already_spending_usd_per_hour),"autopay":account.autopay_enabled,"consumed":intent is not None,"scope_start":intent["scope"]["start"],"scope_rate_cost":intent["admission"]["max_cost_usd"],"terminal":terminal,"review":review}))
+              assert absent and count==0 and review["independent_cleanup_confirmed"]
+          PY
