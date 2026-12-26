@@ -12,8 +12,18 @@ from pathlib import Path
 from anvil_posthoc_eval_20261226 import freeze,summarize
 
 def verify_capability(packet):
-    if packet.get('mechanism')!='landlock_abi3_plus_seccomp_staging_only' or packet.get('schema')!='anvil.capability-smoke.v1' or packet.get('purpose')!='read_only_mount_capability' or any(packet.get(k) is not False for k in ('model_loaded','inference_executed','training_executed','global_write_attempted')) or type(packet.get('read_only_global_supported')) is not bool or not isinstance(packet.get('steps'),list) or not packet['steps']:
+    if packet.get('mechanism')!='landlock_adapter_inventory_only' or packet.get('schema')!='anvil.capability-smoke.v1' or packet.get('purpose')!='read_only_mount_capability' or any(packet.get(k) is not False for k in ('model_loaded','inference_executed','training_executed','global_write_attempted')) or type(packet.get('read_only_global_supported')) is not bool or not isinstance(packet.get('steps'),list) or not packet['steps']:
         raise PermissionError('capability receipt scope differs')
+    rows=packet["steps"][1:]
+    if packet.get("roles_probed")!=len(rows) or packet.get("roles_verified")!=sum(x.get("verified") is True for x in rows) or len({x.get("role") for x in rows})!=len(rows) or any(x.get("role") not in ("judge","diagnosis","planner","controller","evaluator") for x in rows):
+        raise PermissionError("adapter role receipt differs")
+    for x in rows:
+        role=x["role"];sha=x.get("expected_sha256","")
+        import re
+        if not re.fullmatch(r"[a-f0-9]{64}",sha) or x.get("path")!="hephaestus/runtime-models/role-mastery-v1/"+role+"/selected-adapter-"+sha[:24]+".tar.gz":
+            raise PermissionError("adapter archive path differs")
+        if x.get("verified") is True and (x.get("actual_sha256")!=sha or x.get("local_readback_sha256")!=sha or x.get("actual_bytes")!=x.get("expected_bytes")):
+            raise PermissionError("adapter verification claim differs")
     return True
 
 def utcnow():return datetime.now(timezone.utc)
