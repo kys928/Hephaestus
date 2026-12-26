@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 BASE=Path("/opt/anvil-runtime")
 ROOT=Path("/workspace/anvil-posthoc-eval")
 SOURCE="0cac5f6c272a06f4f5a4872507c9bee287ff4cf6"
-BUNDLE_FILES={"anvil_posthoc_eval_entry_20261226.py"}
+BUNDLE_FILES={"anvil_posthoc_eval_entry_20261226.py","anvil_posthoc_eval_20261226.py","anvil_posthoc_eval_worker_20261226.py","anvil_posthoc_split_worker_20261226.py","anvil_landlock_staging_20261226.py","anvil_landlock_base_stage_20261226.py"}
 MAX=32*1024*1024
 
 def bundle_from_env(env,expected):
@@ -37,7 +37,7 @@ def child_env(env):
 
 class Gateway:
     def __init__(self,deadline,files,*,root=ROOT,popen=subprocess.Popen):
-        if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=600:raise PermissionError("lease outside bound")
+        if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=4500:raise PermissionError("lease outside bound")
         self.deadline=deadline;self.root=root;self.popen=popen;self.lock=threading.Lock()
         self.state="ready";self.rows=[];self.failure=None;self.result=None;self.stage="gateway_ready"
         root.mkdir(mode=0o700,parents=True,exist_ok=False)
@@ -65,7 +65,7 @@ class Gateway:
                 with self.lock:
                     if line.startswith("ANVIL_EVAL_STAGE="):
                         stage=line.split("=",1)[1]
-                        if stage in ("mount_verified","cuda_probe","base_stage","trained_stage","frozen_actor_setup","paired_rollout","retention"):self.stage=stage
+                        if stage in ("mount_verified","cuda_probe","base_stage","trained_stage","adapter_stage","frozen_actor_setup","paired_rollout","retention"):self.stage=stage
                     elif line.startswith("ANVIL_EVAL_EXCEPTION="):
                         kind=line.split("=",1)[1]
                         if re.fullmatch(r"[A-Za-z_]{1,60}",kind):self.failure=kind
@@ -83,7 +83,7 @@ class Gateway:
                         self.result=value
             code=proc.wait(timeout=15)
             with self.lock:
-                self.state="complete" if code==0 and len(self.rows)==0 and self.result else "failed"
+                self.state="complete" if code==0 and len(self.rows)==2 and self.result else "failed"
                 if self.state=="failed" and self.failure is None:self.failure="worker_exit_"+str(code)
         except Exception as e:
             with self.lock:self.state="failed";self.failure=type(e).__name__
