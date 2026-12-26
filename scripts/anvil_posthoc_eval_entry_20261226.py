@@ -1,134 +1,130 @@
-"""Fixed coordinator for isolated staging and separate local-only inference.
-No model imports in coordinator, no provider credentials, no Global mutation.
-"""
-import argparse,json,os,re,subprocess,sys,threading
-from datetime import datetime,timezone,timedelta
+"""One native/guarded scalar comparison, no Global or model payload."""
+import argparse,contextlib,io,json,os,re,subprocess,sys
 from pathlib import Path
+from datetime import datetime,timezone
 from hashlib import sha256
-from hephaestus.schemas.anvil_ctde import canonical,digest
-MAX=32*1024*1024
-STAGES={"base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","cuda_probe","frozen_actor_setup","paired_rollout","retention"} | {"adapter_"+r+"_"+p for r in ("judge","diagnosis","planner","controller","evaluator") for p in ("open","copy","verified")}
-def remaining(deadline):return (deadline-datetime.now(timezone.utc)).total_seconds()
-def write_packet(path,raw):
-    if len(raw)>MAX:raise ValueError("private packet ceiling")
-    with path.open("xb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
-    if path.read_bytes()!=raw:raise RuntimeError("packet readback differs")
-def infer_child(staged,work,deadline,stage_ref,preflight_path,preflight_ref):
-    from anvil_posthoc_split_worker_20261226 import infer
-    proof=json.loads(Path(preflight_path).read_bytes())
-    if digest(proof)!=preflight_ref or proof.get("schema")!="anvil.early-cuda-admission.v1" or proof.get("scalar_probe") is not True or proof.get("model_loaded") is not False or proof["guard"].get("global_open_read_write_denied") is not True:
-        raise PermissionError("early CUDA proof differs")
-    # Guard is applied inside infer before torch or the model loader runs.
-    os.environ.update(HOME=str(work),TMPDIR=str(work),XDG_CACHE_HOME=str(work/"cache"),
-        HF_HOME=str(work/"hf"),TRITON_CACHE_DIR=str(work/"triton"),TORCH_HOME=str(work/"torch"),
-        HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",PYTHONDONTWRITEBYTECODE="1")
-    # work must be empty at guard admission; evidence is created only on first row.
-    evidence=work/"evidence"
-    def retain(row):
-        evidence.mkdir(mode=0o700,exist_ok=True)
-        packet={"row_ref":digest(row),"row":row};name=packet["row_ref"][7:]+".json"
-        write_packet(evidence/name,canonical(packet))
-        print("ANVIL_EVAL_ROW="+name,flush=True)
-        return True
-    result=infer(staged,work,deadline,stage_ref,retain)
-    if result['inference_device']!=proof['device'] or result['inference_guard']['physical_gpu_nodes']!=proof['guard']['physical_gpu_nodes']:raise PermissionError('evaluation GPU differs from early admission')
-    result['early_cuda_admission']=proof
-    evidence.mkdir(mode=0o700,exist_ok=True)
-    data=canonical(result);write_packet(evidence/"result.json",data)
-    print("ANVIL_EVAL_RESULT="+sha256(data).hexdigest(),flush=True)
-def stage_child(root,deadline):
-    from anvil_posthoc_split_worker_20261226 import stage
-    os.environ.update(HOME=str(root),TMPDIR=str(root),PYTHONDONTWRITEBYTECODE="1",
-                      HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
-    stage(root,deadline)
-def process(args,deadline,on_line,*,program=None):
-    if remaining(deadline)<=0:raise TimeoutError("child deadline expired")
-    p=subprocess.Popen([sys.executable,"-u",str(Path(program or __file__).resolve()),*args],
-        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,close_fds=True)
-    timer=threading.Timer(max(0,remaining(deadline)),p.kill);timer.daemon=True;timer.start()
+from anvil_landlock_staging_20261226 import restrict_inference
+def canonical(x):return json.dumps(x,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+def now():return datetime.now(timezone.utc)
+def no_global():
+    # Mount configuration is independently verified by the provider controller.
+    # The worker does not enumerate, read or write any Global data.
+    points=[line.split(" ")[4] for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+    if any(p=="/workspace-global" or p.startswith("/workspace-global/") or p=="/runpod-volume" or p.startswith("/runpod-volume/") for p in points):
+        raise PermissionError("unexpected workspace or Global mount")
+    return True
+def runtime_paths():
+    # Allowlisted operating-system/runtime trees only, no broad /workspace.
+    ro=tuple(Path(p).resolve(strict=True) for p in ("/etc","/proc","/sys") if Path(p).exists())
+    exe=tuple(Path(p).resolve(strict=True) for p in ("/usr","/opt/anvil-runtime") if Path(p).exists())
+    return ro,exe
+
+def _cuda_diag(step,observed,exc):
+    # No raw runtime message or arbitrary path enters the retained record.
+    # Record the exact API/predicate, typed observations, errno and known
+    # local driver/device path where available.
+    import re
+    filename=getattr(exc,"filename",None)
+    path=str(filename) if filename is not None else None
+    if path and not re.fullmatch(r"/dev/(?:nvidia[0-9]+|nvidiactl|nvidia-uvm|nvidia-uvm-tools|nvidia-modeset|nvidia-caps/nvidia-cap[0-9]+)",path):path=None
+    err=getattr(exc,"errno",None)
+    if type(err) is not int:err=None
+    msg=str(exc).lower()
+    hints=("permission denied","operation not permitted","no cuda gpus","cuda driver","driver version","cuda initialization","not supported","libcuda","nvidia-uvm","device count")
+    def safe(v):
+        if isinstance(v,str):return v if len(v)<=128 and re.fullmatch(r"[A-Za-z0-9 .()+_-]+",v) else "<unreported>"
+        return v if isinstance(v,(int,bool)) or v is None or (isinstance(v,list) and len(v)==2 and all(type(x) is int for x in v)) else None
+    print("ANVIL_EVAL_CUDA_DIAGNOSTIC="+json.dumps({"step":step,"exception":type(exc).__name__,"errno":err,"path":path,
+        "observed":{k:safe(v) for k,v in observed.items()},"hints":[x for x in hints if x in msg]},separators=(",",":")),flush=True)
+
+def cuda_admit(torch_module=None):
+    observed={};step="torch_import"
     try:
-        for line in p.stdout:
-            if len(line)>MAX:raise ValueError("child line ceiling")
-            on_line(line.decode("utf-8",errors="replace").strip())
-        code=p.wait(timeout=10)
-        if code!=0:raise RuntimeError("isolated child failed")
-    finally:
-        timer.cancel()
-        if p.poll() is None:p.kill();p.wait(timeout=10)
+        if torch_module is None:
+            import torch
+        else:torch=torch_module
+        step="torch_version";observed["torch_version"]=torch.__version__
+        if observed["torch_version"]!="2.8.0+cu128":raise PermissionError("pinned torch version differs")
+        step="compiled_cuda";observed["compiled_cuda"]=torch.version.cuda
+        if observed["compiled_cuda"]!="12.8":raise PermissionError("pinned CUDA version differs")
+        step="cuda_device_count";observed["logical_devices"]=torch.cuda.device_count()
+        if observed["logical_devices"]!=1:raise PermissionError("exact single logical CUDA device required")
+        step="cuda_is_available";observed["cuda_available"]=torch.cuda.is_available()
+        if observed["cuda_available"] is not True:raise PermissionError("CUDA initialization unavailable")
+        step="cuda_bf16";observed["bf16_supported"]=torch.cuda.is_bf16_supported()
+        if observed["bf16_supported"] is not True:raise PermissionError("pinned CUDA BF16 unavailable")
+        step="cuda_device_properties";prop=torch.cuda.get_device_properties(0)
+        observed.update(name=prop.name,total_memory=prop.total_memory,compute_capability=[prop.major,prop.minor])
+        step="gpu_name"
+        if prop.name!="NVIDIA RTX PRO 6000 Blackwell Server Edition":raise PermissionError("exact qualified GPU name differs")
+        step="gpu_memory"
+        if prop.total_memory<90*1024**3:raise PermissionError("exact qualified GPU memory differs")
+        step="gpu_compute_capability"
+        if (prop.major,prop.minor)!=(12,0):raise PermissionError("exact qualified GPU SM differs")
+        return torch,{"name":prop.name,"total_memory":prop.total_memory,"compute_capability":[prop.major,prop.minor],"logical_devices":1}
+    except Exception as e:
+        _cuda_diag(step,observed,e)
+        raise
+
+def cuda_scalar(torch,device):
+    step="cuda_scalar_allocate"
+    try:
+        x=torch.ones((1,),device="cuda",dtype=torch.float32)
+        step="cuda_scalar_sync";torch.cuda.synchronize()
+        step="cuda_scalar_readback"
+        if float(x.item())!=1.0:raise RuntimeError("bounded CUDA scalar differs")
+        step="cuda_scalar_cleanup";del x;torch.cuda.empty_cache()
+    except Exception as e:
+        _cuda_diag(step,device,e);raise
+
+def arm(mode,work):
+    no_global();work=Path(work)
+    if mode not in ("native","guarded"):raise ValueError("invalid arm")
+    os.environ.update(HOME=str(work),TMPDIR=str(work),XDG_CACHE_HOME=str(work/"cache"),PYTHONDONTWRITEBYTECODE="1")
+    guard=None;out=io.StringIO();device=None
+    with contextlib.redirect_stdout(out):
+        try:
+            if mode=="guarded":
+                ro,exe=runtime_paths()
+                try:guard=restrict_inference(work,Path("/dev/shm"),runtime_ro=ro,runtime_exec=exe)
+                except Exception as e:_cuda_diag("guard_install",{},e);raise
+            torch,device=cuda_admit()
+            cuda_scalar(torch,device)
+        except Exception as e:
+            lines=[v for v in out.getvalue().splitlines() if v.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC=")]
+            if len(lines)!=1:raise
+            diag=json.loads(lines[0].split("=",1)[1])
+            return {"arm":mode,"status":"failed","guard":guard,"device":device,"scalar_probe":False,"diagnostic":diag}
+    return {"arm":mode,"status":"passed","guard":guard,"device":device,"scalar_probe":True,"diagnostic":None}
 def coordinator(root,deadline):
-    root=Path(root)
-    if root.resolve()!=root or root.stat().st_mode&0o077:raise PermissionError("private scratch required")
-    staged=root/"staged";work=root/"inference";out=root/"evidence";pre=root/"admission"
-    for p in (staged,work,out,pre):p.mkdir(mode=0o700,exist_ok=False)
-    preflight_ref=None
-    def pre_event(line):
-        nonlocal preflight_ref
-        if line.startswith("ANVIL_EVAL_PREFLIGHT_RECEIPT="):
-            value=line.split("=",1)[1]
-            if not re.fullmatch(r"sha256:[a-f0-9]{64}",value) or preflight_ref:raise PermissionError("early receipt differs")
-            preflight_ref=value
-        elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
-        elif line.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC=") and len(line)<4096:print(line,flush=True)
-        elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
-    from time import monotonic
-    preflight_started=monotonic()
-    preflight_deadline=min(deadline-timedelta(minutes=12),datetime.now(timezone.utc)+timedelta(minutes=3))
-    process(["--preflight","--root",str(pre),"--deadline",preflight_deadline.isoformat()],preflight_deadline,pre_event)
-    proof=json.loads((pre/"preflight.json").read_bytes())
-    if not preflight_ref or digest(proof)!=preflight_ref or proof.get("scalar_probe") is not True or proof.get("model_loaded") is not False or proof["guard"].get("global_open_read_write_denied") is not True:
-        raise PermissionError("early CUDA admission missing or failed")
-    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"early_cuda_admission","bytes":len((pre/"preflight.json").read_bytes()),"files":1,"seconds":round(monotonic()-preflight_started,3),"receipt_ref":preflight_ref}),flush=True)
-    stage_ref=None
-    def stage_event(line):
-        nonlocal stage_ref
-        if line.startswith("ANVIL_EVAL_STAGE_RECEIPT="):
-            value=line.split("=",1)[1]
-            if not re.fullmatch(r"sha256:[a-f0-9]{64}",value) or stage_ref:raise PermissionError("stage ref differs")
-            stage_ref=value
-        elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
-        elif line.startswith(("ANVIL_EVAL_ADAPTER_FAILURE=","ANVIL_EVAL_STAGE_EVIDENCE=")) and len(line)<4096:print(line,flush=True)
-        elif line.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC=") and len(line)<4096:print(line,flush=True)
-        elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
-    # Preserve a minimum eight-minute inference window; no futile model
-    # load if transfer consumed the complete work lease.
-    stage_deadline=deadline-timedelta(minutes=8)
-    process(["--stage","--root",str(staged),"--deadline",stage_deadline.isoformat()],stage_deadline,stage_event)
-    if not stage_ref or digest(json.loads((staged/"stage_receipt.json").read_bytes()))!=stage_ref:raise PermissionError("stage receipt absent")
-    print("ANVIL_EVAL_STAGE=stage_child_exit",flush=True)
-    completed=[]
-    def infer_event(line):
-        if line.startswith("ANVIL_EVAL_ROW="):
-            name=line.split("=",1)[1]
-            if not re.fullmatch(r"[a-f0-9]{64}\.json",name) or name in completed:raise PermissionError("row signal differs")
-            path=work/"evidence"/name
-            if path.resolve(strict=True)!=path or path.is_symlink() or path.stat().st_size>MAX:raise PermissionError("row path differs")
-            raw=path.read_bytes();packet=json.loads(raw)
-            if packet["row_ref"]!=digest(packet["row"]) or name!=packet["row_ref"][7:]+".json":raise PermissionError("row hash differs")
-            write_packet(out/name,raw);completed.append(name);print(line,flush=True)
-        elif line.startswith("ANVIL_EVAL_RESULT="):
-            ref=line.split("=",1)[1];path=work/"evidence"/"result.json"
-            if path.resolve(strict=True)!=path or path.is_symlink() or path.stat().st_size>MAX:raise PermissionError("result path differs")
-            raw=path.read_bytes()
-            if sha256(raw).hexdigest()!=ref or len(completed)!=2:raise PermissionError("paired result signal differs")
-            write_packet(out/"result.json",raw);print(line,flush=True)
-        elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
-        elif line.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC=") and len(line)<4096:print(line,flush=True)
-        elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
-    print("ANVIL_EVAL_STAGE=inference_child_start",flush=True)
-    process(["--infer","--root",str(work),"--staged",str(staged),"--stage-ref",stage_ref,"--preflight-path",str(pre/"preflight.json"),"--preflight-ref",preflight_ref,"--deadline",deadline.isoformat()],deadline,infer_event)
-    if len(completed)!=2 or not (out/"result.json").is_file():raise PermissionError("paired evidence missing")
+    root=Path(root);no_global()
+    if root.stat().st_mode&0o077 or root.resolve()!=root:raise PermissionError("private scratch required")
+    evidence=root/"evidence";evidence.mkdir(mode=0o700,exist_ok=False)
+    rows=[]
+    for mode in ("native","guarded"):
+        work=root/mode;work.mkdir(mode=0o700,exist_ok=False)
+        print("ANVIL_EVAL_STAGE=scalar_"+mode,flush=True)
+        remaining=(deadline-now()).total_seconds()-10
+        if remaining<=0:raise TimeoutError("no diagnostic work budget")
+        try:
+            p=subprocess.run([sys.executable,"-u",str(Path(__file__).resolve()),"--arm",mode,"--root",str(work),"--deadline",deadline.isoformat()],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=min(75,remaining),check=False)
+            lines=[line for line in p.stdout.decode(errors="replace").splitlines() if line.startswith("ANVIL_SCALAR_ARM=")]
+            if p.returncode!=0 or len(lines)!=1:
+                rows.append({"arm":mode,"status":"failed","guard":None,"device":None,"scalar_probe":False,"diagnostic":{"step":"arm_exit","exception":"RuntimeError","errno":None,"path":None,"observed":{},"hints":[]}})
+            else:rows.append(json.loads(lines[0].split("=",1)[1]))
+        except subprocess.TimeoutExpired:
+            rows.append({"arm":mode,"status":"failed","guard":None,"device":None,"scalar_probe":False,"diagnostic":{"step":"arm_deadline","exception":"TimeoutError","errno":None,"path":None,"observed":{},"hints":[]}})
+    packet={"schema":"anvil.cuda-scalar-smoke.v1","purpose":"same_sku_native_guarded_comparison","global_mounted":False,"model_loaded":False,"inference_executed":False,"training_executed":False,"global_write_attempted":False,"arms":rows}
+    raw=canonical(packet);p=evidence/"result.json"
+    with p.open("xb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    if p.read_bytes()!=raw:raise RuntimeError("diagnostic packet differs")
+    print("ANVIL_EVAL_RESULT="+sha256(raw).hexdigest(),flush=True)
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--root",required=True);p.add_argument("--deadline",required=True)
-    p.add_argument("--stage",action="store_true");p.add_argument("--infer",action="store_true");p.add_argument("--preflight",action="store_true");p.add_argument("--staged");p.add_argument("--stage-ref");p.add_argument("--preflight-path");p.add_argument("--preflight-ref")
-    x=p.parse_args();d=datetime.fromisoformat(x.deadline)
+    p=argparse.ArgumentParser();p.add_argument("--root",required=True);p.add_argument("--deadline",required=True);p.add_argument("--arm",choices=("native","guarded"));x=p.parse_args()
+    d=datetime.fromisoformat(x.deadline)
     try:
-        if sum((x.stage,x.infer,x.preflight))>1:raise PermissionError("invalid mode")
-        if x.preflight:
-            from anvil_posthoc_split_worker_20261226 import early_cuda_probe
-            os.environ.update(HOME=x.root,TMPDIR=x.root,XDG_CACHE_HOME=str(Path(x.root)/"cache"),PYTHONDONTWRITEBYTECODE="1")
-            early_cuda_probe(x.root,d)
-        elif x.stage:stage_child(x.root,d)
-        elif x.infer:infer_child(x.staged,x.root,d,x.stage_ref,x.preflight_path,x.preflight_ref)
+        if now()>=d:raise TimeoutError("expired probe")
+        if x.arm:print("ANVIL_SCALAR_ARM="+json.dumps(arm(x.arm,x.root),separators=(",",":")),flush=True)
         else:coordinator(x.root,d)
     except Exception as e:
         print("ANVIL_EVAL_EXCEPTION="+type(e).__name__,flush=True);raise SystemExit(1) from None
