@@ -88,6 +88,8 @@ class Broker:
                 if packet["row_ref"]!=digest(packet["row"]):raise PermissionError("row digest differs")
                 rows.append(packet["row"])
             else:
+                from anvil_posthoc_eval_controller_20261226 import verify_split_guards
+                verify_split_guards(packet)
                 registry=(Path(__file__).resolve().parents[1]/"configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
                 if meta["name"]!="result.json" or summarize(freeze(registry),rows)!=packet["report"]:raise PermissionError("paired report differs")
                 terminal=self.read("terminal")
