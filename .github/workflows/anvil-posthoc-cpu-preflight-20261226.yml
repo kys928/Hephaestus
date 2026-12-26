@@ -2,7 +2,7 @@ name: Anvil posthoc CPU preflight
 on:
   push:
     branches: [evaluation/anvil-posthoc-preflight-20261226]
-    paths: [.github/workflows/anvil-posthoc-cpu-preflight-20261226.yml, scripts/anvil_posthoc_eval_20261226.py, scripts/test_anvil_posthoc_eval_20261226.py]
+    paths: [.github/workflows/anvil-posthoc-cpu-preflight-20261226.yml, scripts/anvil_posthoc_eval_20261226.py, scripts/test_anvil_posthoc_eval_20261226.py, scripts/anvil_posthoc_eval_worker_20261226.py, scripts/anvil_posthoc_eval_admission_20261226.py, scripts/test_anvil_posthoc_runtime_20261226.py]
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,3 +25,4 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install numpy==2.3.5
       - run: python scripts/test_anvil_posthoc_eval_20261226.py
+      - run: python scripts/test_anvil_posthoc_runtime_20261226.py
