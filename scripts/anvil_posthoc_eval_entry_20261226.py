@@ -44,4 +44,7 @@ if __name__=="__main__":
     p.add_argument("--root",required=True)
     p.add_argument("--deadline",required=True)
     x=p.parse_args()
-    run(x.root,datetime.fromisoformat(x.deadline))
+    try:run(x.root,datetime.fromisoformat(x.deadline))
+    except Exception as exc:
+        print("ANVIL_EVAL_EXCEPTION="+type(exc).__name__,flush=True)
+        raise SystemExit(1) from None
