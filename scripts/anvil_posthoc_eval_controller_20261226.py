@@ -11,6 +11,12 @@ from hephaestus.training.anvil_ctde import replay_document
 from pathlib import Path
 from anvil_posthoc_eval_20261226 import freeze,summarize
 
+def verify_split_guards(packet):
+    s=packet.get('staging',{}).get('guard',{});i=packet.get('inference_guard',{})
+    if not (s.get('source_read_only_domain') is True and s.get('metadata_blocked') is True and s.get('gpu_ioctls_allowed') is False and i.get('global_open_read_write_denied') is True and i.get('metadata_blocked') is True and i.get('gpu_device_count',0)>=2 and packet.get('training_executed') is False and packet.get('promotion_authorized') is False):
+        raise PermissionError('split guard evidence differs')
+    return True
+
 def utcnow():return datetime.now(timezone.utc)
 
 def run_controller(scope,*,broker,provider,transport,clock=utcnow):
@@ -19,7 +25,7 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
     No allocation or start retry, including ambiguous provider response.
     """
     operation=scope["operation_id"];known=[];attempted=False;started=False
-    terminal=None;retained=[];rows=[]
+    terminal=None;retained=[];rows=[];worker_diagnostic=None
     try:
         # The independent watchdog must publish a grant for this exact scope,
         # not merely say that its process exists.
@@ -54,13 +60,19 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
             if status["state"]=="complete":
                 if len(retained)!=2:raise PermissionError("incomplete first pair")
                 packet=client.artifact("result.json")
+                verify_split_guards(packet)
                 if packet["report"]["complete"] or packet["report"]["completed_rows"]!=2 or packet["report"]["reports"]["trained"]["n"]!=1:
                     raise PermissionError("minimum paired receipt differs")
                 registry=(Path(__file__).resolve().parents[1]/"configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
                 if summarize(freeze(registry),rows)!=packet["report"]:raise PermissionError("independent paired result differs")
                 if broker.retain_verified("result.json",packet) is not True:raise PermissionError("result custody failed")
                 terminal={"result_ref":digest(packet),"failure":None};break
-            if status["state"]=="failed":raise RuntimeError("worker failed")
+            if status["state"]=="failed":
+                allowed={"gateway_ready","base_stage","trained_stage","adapter_stage","cuda_probe","frozen_actor_setup","paired_rollout","retention"}
+                failure=status.get("failure")
+                import re
+                worker_diagnostic={"stage":status.get("stage") if status.get("stage") in allowed else None,"failure":failure if isinstance(failure,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",failure) else None}
+                raise RuntimeError("worker failed")
             broker.wait_bounded()
         if terminal is None:raise TimeoutError("work deadline")
     except Exception as exc:
@@ -69,7 +81,7 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
         # Never rely on this primary cleanup alone; independently monitored
         # watchdog must perform exact-operation discovery and readback.
         terminal.update(operation_id=operation,known_ids=known,create_attempted=attempted,
-                        start_attempted=started,retained_rows=retained)
+                        start_attempted=started,retained_rows=retained,worker_diagnostic=worker_diagnostic)
         try:broker.publish_terminal(terminal)
         finally:provider.cleanup_exact(operation,known)
     return terminal
