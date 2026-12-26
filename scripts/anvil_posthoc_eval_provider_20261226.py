@@ -24,14 +24,14 @@ AMD64="sha256:73377bf59d41b74a54a56d192f4b27370b613ebb7f369362470fda16559c708f"
 DISK=600
 SCRIPTS=Path(__file__).resolve().parent
 REGIONAL="cviwpryzao"
-PREFIX="hephaestus-anvil-capability"
+PREFIX="hephaestus-anvil-landlock"
 class EvalIdentity(AnvilPodIdentity):
     @property
     def name(self):return PREFIX+"-"+self.operation_id[:32]
 
 def material():
     gateway=(SCRIPTS/"anvil_posthoc_eval_gateway_20261226.py").read_text()
-    names=("anvil_posthoc_eval_entry_20261226.py",)
+    names=("anvil_posthoc_eval_entry_20261226.py","anvil_landlock_staging_20261226.py")
     raw=json.dumps({n:(SCRIPTS/n).read_text() for n in names},sort_keys=True,separators=(",",":")).encode()
     return gateway,raw
 
