@@ -65,15 +65,16 @@ def parent():
     os.environ["ANVIL_FIXTURE_FILE"]=str(source)
     original=entry.process;calls=[]
     def runner(args,deadline,on_line):
-        calls.append(args[0]);return original(args,deadline,on_line,program=__file__)
+        calls.append("real-handoff" if "--handoff-only" in args else args[0]);return original(args,deadline,on_line,program=entry.__file__ if "--handoff-only" in args else __file__)
     entry.process=runner
     try:
         with tempfile.TemporaryDirectory() as root:
             # Need 12min logical budget for early probe, fixture returns immediately.
             entry.coordinator(Path(root),datetime.now(timezone.utc)+timedelta(minutes=20))
-            assert calls==["--preflight","--stage","--infer"]
+            assert calls==["--preflight","real-handoff","--stage","--infer"]
             assert len(list((Path(root)/"evidence").glob("*.json")))==3
             assert json.loads((Path(root)/"evidence/result.json").read_bytes())["fixture"]=="paired"
+            assert json.loads((Path(root)/"evidence/result.json").read_bytes())["inference_handoff"]["typed_paths_verified"] is True
         calls.clear();os.environ["ANVIL_FIXTURE_FAIL"]="1"
         with tempfile.TemporaryDirectory() as root:
             observed=io.StringIO()
