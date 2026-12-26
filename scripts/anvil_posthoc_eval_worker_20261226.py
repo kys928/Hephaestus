@@ -78,6 +78,8 @@ def open_runtime(root, deadline, *, lease_valid):
     volume=GlobalVolumeConfig(GLOBAL)
     if not os.path.ismount(volume.mount_path) or root.resolve()!=root or root.is_relative_to(volume.mount_path) or root.stat().st_mode&0o077:
         raise PermissionError("private canonical worker root and Global mount required")
+    if not os.statvfs(volume.mount_path).f_flag & os.ST_RDONLY:
+        raise PermissionError("Global evaluation mount is not effectively read-only")
     rb=(ROOT/"configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
     plan=freeze(rb)
     stack,_=verified_original_roles(plan["registry_ref"])
