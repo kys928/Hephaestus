@@ -1,30 +1,67 @@
-"""Capability-only CPU contracts. Never allocate or load a model."""
-import base64,io,json,threading
-from datetime import datetime,timezone,timedelta
-from hashlib import sha256
+"""CPU-only verifier; no actor model or provider calls."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from datetime import datetime, timezone, timedelta
+from hashlib import sha256
+import json
+from hephaestus.schemas.anvil_ctde import digest
+from hephaestus.training.anvil_ctde_checkpoint import checkpoint_inventory
+import anvil_posthoc_eval_worker_20261226 as w
 import anvil_posthoc_eval_admission_20261226 as a
-import anvil_posthoc_eval_controller_20261226 as controller
-import anvil_posthoc_eval_gateway_20261226 as gw
-import anvil_posthoc_eval_entry_20261226 as entry
-import anvil_posthoc_eval_live_20261226 as live_entry
-from anvil_posthoc_eval_provider_20261226 import EvalIdentity,BoundProvider,request,IMAGE,validate_request_schema
+
 def fails(fn):
     try:fn()
     except (PermissionError,ValueError):return
     raise AssertionError("invalid scope accepted")
+
+with TemporaryDirectory() as root:
+    src=Path(root)/"source";dest=Path(root)/"dest";src.mkdir();dest.mkdir()
+    contents={"model/config.json":b'{}',"model/model.safetensors":b'fixture only',"optimizer.bin":b"not used"}
+    manifests={}
+    for role in w.ROLES:
+        doc={"role":role,"files":{k:{"bytes":len(v),"sha256":sha256(v).hexdigest()} for k,v in contents.items()}}
+        ref=digest(doc);manifests[role]=ref
+        p=src/("policy-"+ref[7:]);p.mkdir()
+        (p/"manifest.json").write_text(json.dumps(doc))
+        for k,v in contents.items():
+            f=p/k;f.parent.mkdir(exist_ok=True);f.write_bytes(v)
+    original=w.TRAINED;w.TRAINED=manifests
+    verifier,receipt=w.stage_trained(src,dest,datetime.now(timezone.utc)+timedelta(seconds=30))
+    for role,ref in manifests.items():
+        p=dest/("policy-"+ref[7:]);assert verifier(p)["role"]==role
+        assert not (p/"optimizer.bin").exists()
+        assert checkpoint_inventory(src/p.name)["role"]==role
+    w.TRAINED=original
 now=datetime.now(timezone.utc)
-scope={"plan_ref":a.PLAN_REF,"global_volume":a.GLOBAL,"gpu":a.SKU,"region":"EUR-IS-1","capability_only":True,"training":False,"promotion":False,"max_allocations":1,
-    "start":now.isoformat(),"hard_deadline":(now+timedelta(minutes=10)).isoformat(),"work_deadline":(now+timedelta(minutes=6)).isoformat(),"controller_run_id":"controller","operation_id":"only-owned"}
+scope={"plan_ref":a.PLAN_REF,"global_volume":a.GLOBAL,"gpu":a.SKU,"region":"EUR-IS-1","training":False,"promotion":False,"max_allocations":1,
+       "start":now.isoformat(),"hard_deadline":(now+timedelta(minutes=75)).isoformat(),
+       "work_deadline":(now+timedelta(minutes=69)).isoformat(),"controller_run_id":"controller"}
 watch={"scope_ref":a.ref(scope),"independent":True,"state":"armed","run_id":"watchdog"}
-live={"region":"EUR-IS-1","global_available":True,"total_hourly_rate_usd":"2.78","balance_usd":"5.00","storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":False}
-assert a.Decimal(a.validate_admission(scope,now=now,watchdog=watch,live=live)["max_cost_usd"])<=a.Decimal("0.47")
+live={"region":"EUR-IS-1","global_available":True,"total_hourly_rate_usd":"2.80","balance_usd":"9.00","storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":False}
+assert a.Decimal(a.validate_admission(scope,now=now,watchdog=watch,live=live)["max_cost_usd"])==a.Decimal("3.50")
 fails(lambda:a.validate_admission(scope,now=now,watchdog={**watch,"independent":False},live=live))
-fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"balance_usd":"1.25"}))
+fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"balance_usd":"4.40"}))
 fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"allocation_consumed":True}))
+assert a.admit_teardown(["pod"],{"pod":{"status":"absent","operation_id":"op"}},discovery_empty=True,operation_id="op")
+fails(lambda:a.admit_teardown(["pod"],{},discovery_empty=True,operation_id="op"))
+print("PASS: verified model-only staging (all 5), cost/lease/teardown contract")
+
+import anvil_posthoc_eval_gateway_20261226 as gw
+import base64
+files={n:"fixture" for n in gw.BUNDLE_FILES}
+raw=json.dumps(files).encode()
+assert gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},sha256(raw).hexdigest())==files
+fails(lambda:gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},"wrong"))
+assert "ANVIL_EVAL_TOKEN" not in gw.child_env({"ANVIL_EVAL_TOKEN":"secret","RUNPOD_API_KEY":"secret"})
+command=gw.mount_command(Path("/safe/entry.py"),Path("/safe/root"),now+timedelta(minutes=1))
+assert command[:4]==["unshare","--mount","--propagation","private"] and "remount,bind,ro" in command[6]
+print("PASS: bundle digest, credential isolation and fail-closed read-only mount command (mock; not live mount)")
+
+import anvil_posthoc_eval_controller_20261226 as controller
+scope["operation_id"]="only-owned"
+watch["scope_ref"]=a.ref(scope)
 class Broker:
-    def __init__(self):self.terminal=None;self.consumed=False
+    def __init__(self):self.terminal=None;self.review=None;self.consumed=False
     def watchdog_grant(self,s):return watch
     def consume_once(self,s,ad):
         if self.consumed:return False
@@ -46,38 +83,69 @@ class Provider:
     def independent_readback(self,op,ids):return {x:{"status":"absent","operation_id":op} for x in ids}
 b=Broker();p=Provider();term=controller.run_controller(scope,broker=b,provider=p,transport=None,clock=lambda:now)
 assert term["create_attempted"] and p.creates==1 and p.cleanups and not term["start_attempted"]
-p.owned=["late-visible"];ticks=iter([now,now+timedelta(minutes=10)]);review=controller.run_watchdog(scope,broker=b,provider=p,clock=lambda:next(ticks))
+# Independent watchdog sees an ambiguously accepted owned Pod and removes it.
+p.owned=["late-visible"];ticks=iter([now,now+timedelta(minutes=90)]);review=controller.run_watchdog(scope,broker=b,provider=p,clock=lambda:next(ticks))
 assert review["independent_cleanup_confirmed"] and review["known_ids"]==["late-visible"]
-p=Provider();p.live={**live,"balance_usd":"0.00"};b=Broker();term=controller.run_controller(scope,broker=b,provider=p,transport=None,clock=lambda:now)
+p=Provider();p.live={**live,"balance_usd":"0.00"};b=Broker()
+term=controller.run_controller(scope,broker=b,provider=p,transport=None,clock=lambda:now)
 assert not term["create_attempted"] and p.creates==0
-files={n:"fixture" for n in gw.BUNDLE_FILES};raw=json.dumps(files).encode()
-assert len(files)==1 and gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},sha256(raw).hexdigest())==files
-fails(lambda:gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},"wrong"))
-assert "ANVIL_EVAL_TOKEN" not in gw.child_env({"ANVIL_EVAL_TOKEN":"secret","RUNPOD_API_KEY":"secret"})
-with TemporaryDirectory() as root:
-    original=entry.invoke
-    entry.invoke=lambda *a,**k:({"step":"private_mount_namespace","exit_code":1,"reason":"operation_not_permitted"},b"")
-    entry.run(Path(root),now+timedelta(minutes=5));entry.invoke=original
-    receipt=json.loads((Path(root)/"evidence/result.json").read_bytes())
-    assert controller.verify_capability(receipt) and receipt["read_only_global_supported"] is False
-    assert receipt["steps"][0]["reason"]=="operation_not_permitted"
-    fails(lambda:controller.verify_capability({**receipt,"model_loaded":True}))
+print("PASS: lost provider ACK no retry, fail-closed funding, independent exact-operation teardown")
+
+from anvil_posthoc_eval_provider_20261226 import EvalIdentity,request,material,IMAGE,validate_request_schema
 identity=EvalIdentity("a"*40)
 request_body=request(scope,identity,"a"*64,{"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"})
 assert request_body["gpu"]=={"id":a.SKU,"count":1} and request_body["image"]==IMAGE
 assert request_body["dataCenterIds"]==["EUR-IS-1"] and request_body["mounts"]=={"global":[{"volumeId":a.GLOBAL,"path":"/workspace-global"}]}
 validate_request_schema(request_body,identity)
+import anvil_posthoc_eval_live_20261226 as live_entry
+assert not (live_entry.ROOT/live_entry.APPROVAL).exists() and not (live_entry.ROOT/live_entry.WORKFLOW).exists()
+print("PASS: live public REST request schema, inactive activation, no provider mutation")
+
+from anvil_posthoc_eval_provider_20261226 import BoundProvider
 class IntentBox:
     def allocation_intent(self,ref):return {"fixture":"consumed"}
 class ProviderFixture:
     def _create_pod(self,body,*,operation_id,gpu_type_ids):
+        assert operation_id==identity.marker # SDK hashes marker, not operation digest
         from hephaestus.storage.verified import canonical_bytes
-        assert operation_id==identity.marker
         key=sha256(canonical_bytes(["https://api.runpod.io/v2","cviwpryzao",operation_id])).hexdigest()
-        assert key==identity.operation_id and body["name"]+"-"+key[:32]==identity.name
+        assert key==identity.operation_id
+        assert body["name"]+"-"+key[:32]==identity.name
         return {"id":"fixture-pod"}
 binding=BoundProvider(ProviderFixture(),identity,None,IntentBox());binding.body=request_body
 assert binding.create_once({**scope,"allocation_ref":"fixture"},{})=="fixture-pod"
-assert not (live_entry.ROOT/live_entry.APPROVAL).exists() and not (live_entry.ROOT/live_entry.WORKFLOW).exists()
-print("CAPABILITY_PLAN_REF="+a.PLAN_REF+" ALLOCATION_REF="+live_entry.ALLOC)
-print("PASS: minimal capability receipt, denied unshare classification, exact ownership, cost and independent cleanup gates; zero provider creates")
+print("PASS: existing SDK ownership hash and exact provider name binding")
+
+# No real model load: exact archive source and staged local custody fixture.
+import io
+from types import SimpleNamespace
+import anvil_posthoc_split_worker_20261226 as split
+with TemporaryDirectory() as root:
+    root=Path(root);archives=root/"archives";archives.mkdir()
+    specs={r:SimpleNamespace(adapter=SimpleNamespace(bytes=12,sha256=sha256(b"adapter test").hexdigest(),s3_key="source/"+r)) for r in split.ROLES}
+    stack=SimpleNamespace(resolve=lambda r:specs[r]);receipts={}
+    for role in split.ROLES:
+        spec=stack.resolve(role);receipts[role]=split.copy_adapter(io.BytesIO(b"adapter test"),archives/(role+".tar.gz"),spec.adapter.bytes,spec.adapter.sha256,datetime.now(timezone.utc)+timedelta(seconds=30))
+    source=split.LocalAdapterSource(archives,stack,receipts)
+    for role in split.ROLES:
+        with source.get_object(Bucket="local-verified-adapters",Key="source/"+role)["Body"] as f:assert f.read()==b"adapter test"
+    fails(lambda:source.get_object(Bucket=split.GLOBAL_ID,Key="source/judge"))
+    fails(lambda:source.get_object(Bucket="local-verified-adapters",Key="arbitrary"))
+    try:split.copy_adapter(io.BytesIO(b"adapter bad"),archives/"bad.tar.gz",12,sha256(b"adapter test").hexdigest(),datetime.now(timezone.utc)+timedelta(seconds=30))
+    except PermissionError:pass
+    else:raise AssertionError("corrupt adapter admitted")
+    weights=root/"weights";weights.mkdir();mapping={}
+    for role in split.ROLES:
+        content=b"model fixture"
+        doc={"role":role,"files":{"model/config.json":{"bytes":len(content),"sha256":sha256(content).hexdigest()},"optimizer.bin":{"bytes":1,"sha256":"unused"}}}
+        ref=digest(doc);mapping[role]=ref;p=weights/("policy-"+ref[7:]);(p/"model").mkdir(parents=True)
+        (p/"model/config.json").write_bytes(content);(p/"manifest.json").write_text(json.dumps(doc))
+    original=split.TRAINED;split.TRAINED=mapping
+    verify=split.local_checkpoint_verifier(weights)
+    for role,ref in mapping.items():assert verify(weights/("policy-"+ref[7:]))["role"]==role
+    split.TRAINED=original
+guard={"source_read_only_domain":True,"metadata_blocked":True,"gpu_ioctls_allowed":False}
+packet={"staging":{"guard":guard},"inference_guard":{"global_open_read_write_denied":True,"metadata_blocked":True,"gpu_device_count":2},"training_executed":False,"promotion_authorized":False}
+assert controller.verify_split_guards(packet)
+fails(lambda:controller.verify_split_guards({**packet,"inference_guard":{"global_open_read_write_denied":False}}))
+print("PASS: verified local-only original adapters, model-only staged identities and split guard receipt")
