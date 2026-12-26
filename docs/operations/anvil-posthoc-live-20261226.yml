@@ -1,8 +1,8 @@
 # INACTIVE: may only be installed with exact separately qualified activation.
-name: Anvil bounded posthoc inference
+name: Anvil split isolated first-pair inference
 on:
   push:
-    branches: [evaluation/anvil-posthoc-preflight-20261226]
+    branches: [repair/anvil-split-staging-inference-20261226]
     paths: [.github/workflows/anvil-posthoc-live-20261226.yml]
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
   controller:
     if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,7 +34,7 @@ jobs:
   watchdog:
     if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 105
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
