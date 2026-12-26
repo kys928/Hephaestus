@@ -1,6 +1,7 @@
 """Offline exact predicate regression and sanitized diagnostic custody.
 There is no GPU/model load or paid action in this test."""
-import contextlib,io,json,sys
+import contextlib,io,json,sys,os,tempfile,subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from anvil_posthoc_split_worker_20261226 import cuda_admit,cuda_scalar
 from anvil_posthoc_eval_gateway_20261226 import validate_cuda_diagnostic
@@ -48,10 +49,28 @@ for field,value in (("path","/workspace-global/private"),("observed",{"secret":"
     try:validate_cuda_diagnostic(invalid)
     except PermissionError:pass
     else:raise AssertionError("unsafe diagnostic admitted")
+if "--pinned-cpu-guard-child" in sys.argv:
+    from anvil_posthoc_split_worker_20261226 import runtime_paths
+    from anvil_landlock_staging_20261226 import restrict_inference
+    root=Path(sys.argv[-1]);ro,exe=runtime_paths()
+    os.environ.update(HOME=str(root),TMPDIR=str(root),XDG_CACHE_HOME=str(root/"cache"),PYTHONDONTWRITEBYTECODE="1")
+    guard=restrict_inference(root,Path("/dev/shm"),runtime_ro=ro,runtime_exec=exe,require_gpu=False)
+    assert guard["global_open_read_write_denied"] is True
+    buf=io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:cuda_admit()
+        except PermissionError:pass
+        else:raise AssertionError("CPU admitted as GPU")
+    row=validate_cuda_diagnostic(json.loads(buf.getvalue().strip().split("=",1)[1]))
+    print("PINNED_GUARDED_CPU_CUDA_OBSERVATION="+json.dumps(row),flush=True)
+    assert row["step"]=="cuda_device_count" and row["observed"]["logical_devices"]==0,row
 if "--pinned-native-cpu" in sys.argv:
     import torch
     assert torch.__version__=="2.8.0+cu128" and torch.version.cuda=="12.8"
     row=record(torch,"cuda_device_count")
     assert row["observed"]["logical_devices"]==0
     print("PINNED_CPU_CUDA_OBSERVATION="+json.dumps(row))
+    with tempfile.TemporaryDirectory() as work:
+        subprocess.run([sys.executable,__file__,"--pinned-cpu-guard-child",work],check=True)
+
 print("PASS: exact CUDA predicates, fail-closed native errors, bounded device path/errno, unsafe data rejection")
