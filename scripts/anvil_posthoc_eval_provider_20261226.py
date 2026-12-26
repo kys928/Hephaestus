@@ -24,14 +24,14 @@ AMD64="sha256:73377bf59d41b74a54a56d192f4b27370b613ebb7f369362470fda16559c708f"
 DISK=600
 SCRIPTS=Path(__file__).resolve().parent
 REGIONAL="cviwpryzao"
-PREFIX="hephaestus-anvil-capability"
+PREFIX="hephaestus-anvil-posthoc"
 class EvalIdentity(AnvilPodIdentity):
     @property
     def name(self):return PREFIX+"-"+self.operation_id[:32]
 
 def material():
     gateway=(SCRIPTS/"anvil_posthoc_eval_gateway_20261226.py").read_text()
-    names=("anvil_posthoc_eval_entry_20261226.py",)
+    names=("anvil_posthoc_eval_20261226.py","anvil_posthoc_eval_worker_20261226.py","anvil_posthoc_eval_entry_20261226.py")
     raw=json.dumps({n:(SCRIPTS/n).read_text() for n in names},sort_keys=True,separators=(",",":")).encode()
     return gateway,raw
 
@@ -66,7 +66,7 @@ class BoundProvider:
         competitors=[x for x in self.provider.list_pods() if str(x.get("name","")).startswith(("hephaestus-anvil-","hephaestus-anvil-posthoc-"))]
         if competitors:raise PermissionError("competing Anvil Pod exists")
         return {"region":region,"global_available":global_ok,"total_hourly_rate_usd":str(q.price_usd_per_hour+Decimal(".09")),
-            "balance_usd":str(account.credit_balance_usd-account.already_spending_usd_per_hour*Decimal(600)/Decimal(3600)),
+            "balance_usd":str(account.credit_balance_usd-account.already_spending_usd_per_hour*Decimal("1.5")),
             "storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":self.box.allocation_intent(scope["allocation_ref"]) is not None}
     def prepare(self,scope):
         from anvil_ctde_registry import verify_public_image
@@ -129,7 +129,7 @@ class EvalTransport:
                 return json.loads(raw)
         client=Client(pod,b.token,datetime.fromisoformat(scope["work_deadline"]),b.cert,
                       lambda:b.provider.get_pod(pod))
-        startup=min(datetime.fromisoformat(scope["work_deadline"]),datetime.now(timezone.utc)+__import__("datetime").timedelta(seconds=225))
+        startup=min(datetime.fromisoformat(scope["work_deadline"]),datetime.now(timezone.utc)+__import__("datetime").timedelta(seconds=300))
         while datetime.now(timezone.utc)<startup:
             try:
                 status=client.status()
