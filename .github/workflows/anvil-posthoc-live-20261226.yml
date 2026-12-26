@@ -1,0 +1,53 @@
+# INACTIVE: may only be installed with exact separately qualified activation.
+name: Anvil $0.47 startup-only capability smoke
+on:
+  push:
+    branches: [diagnostic/anvil-ro-capability-20261226]
+    paths: [.github/workflows/anvil-posthoc-live-20261226.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: hephaestus-ctde-disposable-gpu-single-writer
+  cancel-in-progress: false
+jobs:
+  controller:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -e '.[s3,independent-certification]' numpy==2.3.5 jsonschema==4.25.1
+      - name: Execute fixed capability probe, no model
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: python -u scripts/anvil_posthoc_eval_live_20261226.py controller
+  watchdog:
+    if: github.repository == 'kys928/Hephaestus' && github.actor == 'kys928' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q -e '.[s3,independent-certification]' numpy==2.3.5 jsonschema==4.25.1
+      - name: Independently supervise and verify exact Pod teardown
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          RUNPOD_S3_ACCESS_KEY_ID: ${{ secrets.RUNPOD_S3_ACCESS_KEY_ID }}
+          RUNPOD_S3_SECRET_ACCESS_KEY: ${{ secrets.RUNPOD_S3_SECRET_ACCESS_KEY }}
+        run: python -u scripts/anvil_posthoc_eval_live_20261226.py watchdog
