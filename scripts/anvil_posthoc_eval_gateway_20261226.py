@@ -53,11 +53,18 @@ def validate_cuda_diagnostic(diag):
     if not isinstance(diag["hints"],list) or any(x not in CUDA_HINTS for x in diag["hints"]):raise PermissionError("invalid CUDA hints")
     return diag
 
+def validate_worker_exception_detail(diag):
+    safe_files={"anvil_posthoc_eval_entry_20261226.py","anvil_posthoc_split_worker_20261226.py","anvil_posthoc_eval_worker_20261226.py","anvil_landlock_staging_20261226.py","anvil_landlock_base_stage_20261226.py","anvil_ctde_sequential.py","anvil_sequential.py","original_cuda_identity.py","global_volume.py","anvil_ctde_actor.py"}
+    if set(diag)!={"exception","code","errno","frames"} or not re.fullmatch(r"[A-Za-z_]{1,60}",diag["exception"]) or diag["code"] not in (None,"unsupported_operand_types","missing_required_argument","unexpected_keyword") or diag["errno"] is not None and type(diag["errno"]) is not int or not isinstance(diag["frames"],list) or len(diag["frames"])>8:raise PermissionError("worker exception diagnostic differs")
+    for f in diag["frames"]:
+        if set(f)!={"file","line","function"} or f["file"] not in safe_files or type(f["line"]) is not int or f["line"]<=0 or not re.fullmatch(r"[A-Za-z_<>][A-Za-z0-9_<>]{0,80}",f["function"]):raise PermissionError("worker exception frame differs")
+    return diag
+
 class Gateway:
     def __init__(self,deadline,files,*,root=ROOT,popen=subprocess.Popen):
         if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=3600:raise PermissionError("lease outside bound")
         self.deadline=deadline;self.root=root;self.popen=popen;self.lock=threading.Lock()
-        self.state="ready";self.rows=[];self.failure=None;self.result=None;self.stage="gateway_ready";self.adapter_failure=None;self.cuda_diagnostic=None;self.stage_evidence=[]
+        self.state="ready";self.rows=[];self.failure=None;self.result=None;self.stage="gateway_ready";self.adapter_failure=None;self.cuda_diagnostic=None;self.worker_exception_detail=None;self.stage_evidence=[]
         root.mkdir(mode=0o700,parents=True,exist_ok=False)
         # Keep script path separate from model scratch; ROOT calculation of
         # worker is pinned runtime source unless scripts are written there.
@@ -83,10 +90,14 @@ class Gateway:
                 with self.lock:
                     if line.startswith("ANVIL_EVAL_STAGE="):
                         stage=line.split("=",1)[1]
-                        if stage in ("mount_verified","cuda_probe","base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","frozen_actor_setup","paired_rollout","retention") or re.fullmatch(r"adapter_(judge|diagnosis|planner|controller|evaluator)_(open|copy|verified)",stage):self.stage=stage
+                        if stage in ("inference_handoff_start","inference_handoff_verified","inference_child_inputs_verified","mount_verified","cuda_probe","base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","frozen_actor_setup","paired_rollout","retention") or re.fullmatch(r"adapter_(judge|diagnosis|planner|controller|evaluator)_(open|copy|verified)",stage):self.stage=stage
                     elif line.startswith("ANVIL_EVAL_EXCEPTION="):
                         kind=line.split("=",1)[1]
                         if re.fullmatch(r"[A-Za-z_]{1,60}",kind) and self.failure is None:self.failure=kind
+                    elif line.startswith("ANVIL_EVAL_WORKER_EXCEPTION_DETAIL="):
+                        diag=json.loads(line.split("=",1)[1])
+                        validate_worker_exception_detail(diag)
+                        if self.worker_exception_detail is None:self.worker_exception_detail=diag
                     elif line.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC="):
                         diag=json.loads(line.split("=",1)[1])
                         validate_cuda_diagnostic(diag)
@@ -99,7 +110,7 @@ class Gateway:
                         self.adapter_failure=diag
                     elif line.startswith("ANVIL_EVAL_STAGE_EVIDENCE="):
                         evidence=json.loads(line.split("=",1)[1])
-                        if set(evidence)!={"phase","bytes","files","seconds","receipt_ref"} or evidence["phase"] not in ("early_cuda_admission","adapter_stage","base_stage","trained_stage") or not re.fullmatch(r"sha256:[a-f0-9]{64}",evidence["receipt_ref"]) or type(evidence["bytes"]) is not int or type(evidence["files"]) is not int or not isinstance(evidence["seconds"],(float,int)) or len(self.stage_evidence)>=4:
+                        if set(evidence)!={"phase","bytes","files","seconds","receipt_ref"} or evidence["phase"] not in ("early_cuda_admission","inference_handoff","adapter_stage","base_stage","trained_stage") or not re.fullmatch(r"sha256:[a-f0-9]{64}",evidence["receipt_ref"]) or type(evidence["bytes"]) is not int or type(evidence["files"]) is not int or not isinstance(evidence["seconds"],(float,int)) or len(self.stage_evidence)>=5:
                             raise PermissionError("invalid stage evidence")
                         self.stage_evidence.append(evidence)
                     elif line.startswith("unshare:") and "Operation not permitted" in line:
@@ -124,7 +135,7 @@ class Gateway:
             if proc is not None and proc.poll() is None:proc.kill()
 
     def status(self):
-        with self.lock:return {"pod_id":os.environ.get("RUNPOD_POD_ID"),"state":self.state,"rows":list(self.rows),"result":self.result,"failure":self.failure,"stage":self.stage,"adapter_failure":self.adapter_failure,"cuda_diagnostic":self.cuda_diagnostic,"stage_evidence":list(self.stage_evidence)}
+        with self.lock:return {"pod_id":os.environ.get("RUNPOD_POD_ID"),"state":self.state,"rows":list(self.rows),"result":self.result,"failure":self.failure,"stage":self.stage,"adapter_failure":self.adapter_failure,"cuda_diagnostic":self.cuda_diagnostic,"worker_exception_detail":self.worker_exception_detail,"stage_evidence":list(self.stage_evidence)}
 
     def artifact(self,name):
         with self.lock:
