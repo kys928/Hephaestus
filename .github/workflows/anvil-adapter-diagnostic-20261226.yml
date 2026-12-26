@@ -1,0 +1,29 @@
+name: Anvil adapter-stage exact guarded mount reproduction
+on:
+  push:
+    branches: [repair/anvil-split-adapter-diagnostic-20261226]
+    paths: ['scripts/test_anvil_split_adapter_mount_fixture_20261226.py','scripts/anvil_posthoc_split_worker_20261226.py','.github/workflows/anvil-adapter-diagnostic-20261226.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: PYTHONPATH=src python3 scripts/test_anvil_split_adapter_mount_fixture_20261226.py
+  pinned-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker pull ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba
+      - run: |
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -v "$PWD/scripts:/candidate:ro" --entrypoint /bin/bash ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba -ceu '
+          export PYTHONPATH=/candidate:/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/opt/anvil-runtime/overlay
+          python /candidate/test_anvil_split_adapter_mount_fixture_20261226.py
+          '
