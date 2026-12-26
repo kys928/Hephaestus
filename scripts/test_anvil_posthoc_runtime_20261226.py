@@ -145,7 +145,7 @@ with TemporaryDirectory() as root:
     for role,ref in mapping.items():assert verify(weights/("policy-"+ref[7:]))["role"]==role
     split.TRAINED=original
 guard={"source_read_only_domain":True,"metadata_blocked":True,"gpu_ioctls_allowed":False}
-ig={"global_open_read_write_denied":True,"metadata_blocked":True,"gpu_device_count":2,"physical_gpu_nodes":["/dev/nvidia7"]}
+ig={"proc_task_write_scope":"self_numeric_task_only","proc_task_write_mask":16386,"proc_thread_comm_verified":True,"global_open_read_write_denied":True,"metadata_blocked":True,"gpu_device_count":2,"physical_gpu_nodes":["/dev/nvidia7"]}
 packet={"staging":{"guard":guard},"inference_guard":ig,"early_cuda_admission":{"guard":ig,"scalar_probe":True,"model_loaded":False,"device":{"fixture":True}},"inference_device":{"fixture":True},"training_executed":False,"promotion_authorized":False}
 assert controller.verify_split_guards(packet)
 fails(lambda:controller.verify_split_guards({**packet,"inference_guard":{"global_open_read_write_denied":False}}))
@@ -157,7 +157,7 @@ with TemporaryDirectory() as root:
     def fixture_process(args,deadline,on_line):
         child=Path(args[args.index("--root")+1])
         if "--preflight" in args:
-            proof={"schema":"anvil.early-cuda-admission.v1","guard":{"global_open_read_write_denied":True},"scalar_probe":True,"model_loaded":False}
+            proof={"schema":"anvil.early-cuda-admission.v1","guard":{"global_open_read_write_denied":True,"proc_task_write_scope":"self_numeric_task_only","proc_task_write_mask":16386,"proc_thread_comm_verified":True},"scalar_probe":True,"model_loaded":False}
             (child/"preflight.json").write_bytes(entry.canonical(proof))
             on_line("ANVIL_EVAL_PREFLIGHT_RECEIPT="+digest(proof))
         elif "--stage" in args:
