@@ -1,0 +1,49 @@
+name: Anvil adapter-only GPU pricing read-only
+on:
+  push:
+    branches: [repair/anvil-split-adapter-diagnostic-20261226]
+    paths: [.github/workflows/anvil-adapter-probe-pricing-20261226.yml]
+permissions:
+  contents: read
+jobs:
+  quotes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read current low-cost GPU catalogue, Global and balance (GET only)
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: |
+          python -u - <<'PY'
+          import json,os
+          from decimal import Decimal
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          p=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]);base="https://api.runpod.io/v2"
+          assert p._request(base+"/global-volumes/cmw51pjsk000007l9a0mv1jga","GET",None).get("id")=="cmw51pjsk000007l9a0mv1jga"
+          account=p.account();print("ACCOUNT_READ_ONLY="+json.dumps({"balance_usd":str(account.credit_balance_usd),"ongoing_hourly_usd":str(account.already_spending_usd_per_hour),"autopay_enabled":account.autopay_enabled}))
+          names=("NVIDIA L4","NVIDIA RTX A4000","NVIDIA RTX 4000 Ada Generation","NVIDIA RTX A4500","NVIDIA RTX A5000","NVIDIA A40","NVIDIA RTX PRO 6000 Blackwell Server Edition")
+          rows=p._request(base+"/catalog/datacenters?include=GPU_AVAILABILITY","GET",None)["dataCenters"]
+          candidates=[]
+          for sku in names:
+              found=[]
+              for row in rows:
+                  region=row["id"]
+                  if region=="EU-CZ-1":continue
+                  for g in row.get("gpuAvailability",[]):
+                      if g.get("id")==sku and g.get("availability") in ("HIGH","MEDIUM","LOW"):
+                          found.append(({"HIGH":0,"MEDIUM":1,"LOW":2}[g["availability"]],region,g["availability"]))
+              for _,region,stock in sorted(found)[:2]:
+                  try:q=p.quote_gpu(gpu_id=sku,datacenter_id=region)
+                  except Exception:continue
+                  if q.gpu_id!=sku or q.datacenter_id!=region or q.cloud!="SECURE":continue
+                  # 120GB scratch max, $0.02/hour conservative disk allowance.
+                  rate=q.price_usd_per_hour+Decimal(".02");cost=rate*Decimal(600)/Decimal(3600)
+                  reserve=Decimal("1.00")+account.already_spending_usd_per_hour*Decimal(600)/Decimal(3600)
+                  candidates.append({"gpu":sku,"vram_gb":q.gpu_memory_gb,"region":region,"stock":stock,"base_hourly":str(q.price_usd_per_hour),"total_hourly":str(rate),"lease_max_usd":str(cost),"fundable":account.autopay_enabled is False and account.credit_balance_usd>=cost+reserve})
+          print("ADAPTER_ONLY_QUOTES="+json.dumps(sorted(candidates,key=lambda x:Decimal(x["total_hourly"]))))
+          print("MUTATIONS=0; STARTS=0")
+          PY
