@@ -65,7 +65,7 @@ class Gateway:
                 with self.lock:
                     if line.startswith("ANVIL_EVAL_STAGE="):
                         stage=line.split("=",1)[1]
-                        if stage in ("scalar_native","scalar_guarded"):self.stage=stage
+                        if stage in ("scalar_native","scalar_common","scalar_landlock_only","scalar_seccomp_only","scalar_full"):self.stage=stage
                     elif line.startswith("ANVIL_EVAL_EXCEPTION="):
                         kind=line.split("=",1)[1]
                         if re.fullmatch(r"[A-Za-z_]{1,60}",kind):self.failure=kind
