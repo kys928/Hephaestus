@@ -1,0 +1,51 @@
+name: Anvil posthoc live read-only funding preflight
+on:
+  push:
+    branches: [evaluation/anvil-posthoc-preflight-20261226]
+    paths: [.github/workflows/anvil-posthoc-funding-preflight-20261226.yml]
+permissions:
+  contents: read
+jobs:
+  read-only-quote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Current account and catalog via GET only
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: |
+          python - <<'PY'
+          import os,json
+          from decimal import Decimal
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          p=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+          base="https://api.runpod.io/v2"; sku="NVIDIA RTX PRO 6000 Blackwell Server Edition"
+          assert p._request(base+"/global-volumes/cmw51pjsk000007l9a0mv1jga","GET",None).get("id")=="cmw51pjsk000007l9a0mv1jga"
+          account=p.account()
+          print("ACCOUNT_READ_ONLY="+json.dumps({"balance_usd":str(account.credit_balance_usd),"ongoing_hourly_usd":str(account.already_spending_usd_per_hour),"autopay_enabled":account.autopay_enabled}))
+          assert account.autopay_enabled is False
+          rows=p._request(base+"/catalog/datacenters?include=GPU_AVAILABILITY","GET",None)["dataCenters"]
+          candidates=[]
+          for row in rows:
+              region=row["id"]
+              if region=="EU-CZ-1":continue
+              hits=[q for q in row.get("gpuAvailability",[]) if q.get("id")==sku and q.get("availability") in ("HIGH","MEDIUM","LOW")]
+              if len(hits)!=1:continue
+              try:q=p.quote_gpu(gpu_id=sku,datacenter_id=region)
+              except Exception:continue
+              rate=q.price_usd_per_hour+Decimal(".09")
+              cost=rate*Decimal("1.5")
+              reserve=max(Decimal("1.00"),account.already_spending_usd_per_hour*Decimal("1.5"))
+              if q.gpu_id==sku and q.gpu_memory_gb==96 and q.cloud=="SECURE" and q.datacenter_id==region and 0<rate<=Decimal("2.80") and cost<=Decimal("4.20") and account.credit_balance_usd>=cost+reserve:
+                  candidates.append({"region":region,"total_rate_usd_hour":str(rate),"lease_max_usd":str(cost),"storage_reserve_usd":str(reserve),"stock":hits[0]["availability"]})
+          print("ADMITTED_READ_ONLY_CANDIDATES="+json.dumps(candidates))
+          assert candidates,"no funded candidate"
+          print("PROVIDER_CREATES=0; STARTS=0")
+          PY
