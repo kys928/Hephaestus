@@ -1,4 +1,4 @@
-name: Anvil ambiguous create current read-only receipt
+name: Anvil ambiguous create current read-only receipt — follow-up
 on:
   push:
     branches: [repair/anvil-typed-inference-handoff-20261226]
