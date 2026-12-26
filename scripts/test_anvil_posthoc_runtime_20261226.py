@@ -45,3 +45,14 @@ fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"all
 assert a.admit_teardown(["pod"],{"pod":{"status":"absent","operation_id":"op"}},discovery_empty=True,operation_id="op")
 fails(lambda:a.admit_teardown(["pod"],{},discovery_empty=True,operation_id="op"))
 print("PASS: verified model-only staging (all 5), cost/lease/teardown contract")
+
+import anvil_posthoc_eval_gateway_20261226 as gw
+import base64
+files={n:"fixture" for n in gw.BUNDLE_FILES}
+raw=json.dumps(files).encode()
+assert gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},sha256(raw).hexdigest())==files
+fails(lambda:gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},"wrong"))
+assert "ANVIL_EVAL_TOKEN" not in gw.child_env({"ANVIL_EVAL_TOKEN":"secret","RUNPOD_API_KEY":"secret"})
+command=gw.mount_command(Path("/safe/entry.py"),Path("/safe/root"),now+timedelta(minutes=1))
+assert command[:4]==["unshare","--mount","--propagation","private"] and "remount,bind,ro" in command[6]
+print("PASS: bundle digest, credential isolation and fail-closed read-only mount command (mock; not live mount)")
