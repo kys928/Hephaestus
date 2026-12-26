@@ -1,8 +1,8 @@
 # INACTIVE: may only be installed with exact separately qualified activation.
-name: Anvil $0.47 startup-only capability smoke
+name: Anvil $0.47 Landlock capability smoke
 on:
   push:
-    branches: [diagnostic/anvil-ro-capability-20261226]
+    branches: [diagnostic/anvil-landlock-capability-20261226]
     paths: [.github/workflows/anvil-posthoc-live-20261226.yml]
 permissions:
   contents: read
