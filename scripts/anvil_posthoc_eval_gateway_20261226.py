@@ -37,7 +37,7 @@ def child_env(env):
 
 class Gateway:
     def __init__(self,deadline,files,*,root=ROOT,popen=subprocess.Popen):
-        if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=4500:raise PermissionError("lease outside bound")
+        if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=3600:raise PermissionError("lease outside bound")
         self.deadline=deadline;self.root=root;self.popen=popen;self.lock=threading.Lock()
         self.state="ready";self.rows=[];self.failure=None;self.result=None;self.stage="gateway_ready";self.adapter_failure=None;self.stage_evidence=[]
         root.mkdir(mode=0o700,parents=True,exist_ok=False)
