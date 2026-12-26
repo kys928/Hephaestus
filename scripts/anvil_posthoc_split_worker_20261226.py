@@ -76,6 +76,8 @@ def stage(root,deadline):
     volume=GlobalVolumeConfig(GLOBAL_ID)
     ro,exe=runtime_paths()
     guard=restrict_staging(root,GLOBAL_MOUNT,runtime_ro=ro,runtime_exec=exe)
+    from time import monotonic
+    adapter_started=monotonic()
     print("ANVIL_EVAL_STAGE=adapter_stage",flush=True)
     adapters=root/"archives";adapters.mkdir(mode=0o700)
     source=global_role_archive_source(volume,stack);receipts={}
@@ -96,11 +98,10 @@ def stage(root,deadline):
             raise
         finally:
             if body is not None:body.close()
-    from time import monotonic
     adapter_receipt={"schema":"anvil.adapter-stage.v1","roles":receipts}
     (root/"adapter_receipt.json").write_bytes(canonical(adapter_receipt))
     if json.loads((root/"adapter_receipt.json").read_bytes())!=adapter_receipt:raise RuntimeError("adapter receipt readback differs")
-    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"adapter_stage","bytes":sum(x["bytes"] for x in receipts.values()),"files":len(receipts),"seconds":0,"receipt_ref":digest(adapter_receipt)}),flush=True)
+    print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"adapter_stage","bytes":sum(x["bytes"] for x in receipts.values()),"files":len(receipts),"seconds":round(monotonic()-adapter_started,3),"receipt_ref":digest(adapter_receipt)}),flush=True)
     print("ANVIL_EVAL_STAGE=base_stage",flush=True)
     cache=root/"base-cache";base=stager(manifest,cache,volume=volume,deadline=deadline)
     print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"base_stage","bytes":base.get("payload_bytes"),"files":base.get("files"),"seconds":base.get("seconds"),"receipt_ref":digest(base)}),flush=True)
