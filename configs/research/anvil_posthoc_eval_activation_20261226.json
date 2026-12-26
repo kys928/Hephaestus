@@ -1,0 +1,29 @@
+{
+  "schema": "anvil-posthoc-eval-activation-v1",
+  "authorized": true,
+  "plan_ref": "sha256:a46bb47cd9d1696e4765bc512cc0659b7a1ab7971f37ee2cbb291d2a4db5fc45",
+  "allocation_ref": "sha256:94feafd181053ac2316ca17aaa75ee511289448156b89f030d41a12a46a5a683",
+  "region": "EU-RO-1",
+  "qualified_source": "d042b567407aea9328c69a73f892f9ea817063f3",
+  "cpu_run_id": 51976556393,
+  "image_run_id": 51976556395,
+  "scope": {
+    "maximum_cost_usd": "2.80",
+    "maximum_hourly_usd": "2.80",
+    "lease_seconds": 3600,
+    "work_seconds": 3240,
+    "teardown_reserve_seconds": 360,
+    "maximum_allocations": 1,
+    "global_volume": "cmw51pjsk000007l9a0mv1jga",
+    "training": false,
+    "promotion": false,
+    "global_writes": false,
+    "minimum_storage_reserve_usd": "1.00",
+    "maximum_rows": 2,
+    "staging": "landlock_abi3_plus_seccomp",
+    "inference": "local_only_no_global",
+    "early_cuda_admission": true,
+    "proc_task_write_scope": "self_numeric_task_only",
+    "actual_typed_handoff_required": true
+  }
+}
