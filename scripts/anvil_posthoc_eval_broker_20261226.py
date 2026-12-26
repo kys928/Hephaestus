@@ -73,7 +73,7 @@ class Broker:
         if self.read("abort") is None:self.box.publish_message("watchdog-abort",{"scope_ref":ref(scope),"reason":"independent_observation_failed"})
     def abort_requested(self,scope):return self.read("abort") is not None
     def publish_review(self,review):self.box.publish_message("terminal-review",review)
-    def wait_bounded(self):time.sleep(3)
+    def wait_bounded(self):time.sleep(8)
 
     def verify_pair_receipt(self):
         from anvil_posthoc_eval_20261226 import freeze,summarize
