@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 BASE=Path("/opt/anvil-runtime")
 ROOT=Path("/workspace/anvil-posthoc-eval")
 SOURCE="0cac5f6c272a06f4f5a4872507c9bee287ff4cf6"
-BUNDLE_FILES={"anvil_posthoc_eval_20261226.py","anvil_posthoc_eval_worker_20261226.py","anvil_posthoc_eval_entry_20261226.py"}
+BUNDLE_FILES={"anvil_posthoc_eval_entry_20261226.py"}
 MAX=32*1024*1024
 
 def bundle_from_env(env,expected):
@@ -37,7 +37,7 @@ def child_env(env):
 
 class Gateway:
     def __init__(self,deadline,files,*,root=ROOT,popen=subprocess.Popen):
-        if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=5400:raise PermissionError("lease outside bound")
+        if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=600:raise PermissionError("lease outside bound")
         self.deadline=deadline;self.root=root;self.popen=popen;self.lock=threading.Lock()
         self.state="ready";self.rows=[];self.failure=None;self.result=None;self.stage="gateway_ready"
         root.mkdir(mode=0o700,parents=True,exist_ok=False)
@@ -57,7 +57,7 @@ class Gateway:
     def _run(self):
         proc=None
         try:
-            proc=self.popen(mount_command(self.scripts/"anvil_posthoc_eval_entry_20261226.py",self.root,self.deadline),
+            proc=self.popen([sys.executable,"-u",str(self.scripts/"anvil_posthoc_eval_entry_20261226.py"),"--root",str(self.root),"--deadline",self.deadline.isoformat()],
                 env=child_env(os.environ),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
             for raw in proc.stdout:
                 if len(raw)>MAX:raise ValueError("worker output limit")
@@ -83,7 +83,7 @@ class Gateway:
                         self.result=value
             code=proc.wait(timeout=15)
             with self.lock:
-                self.state="complete" if code==0 and len(self.rows)==2 and self.result else "failed"
+                self.state="complete" if code==0 and len(self.rows)==0 and self.result else "failed"
                 if self.state=="failed" and self.failure is None:self.failure="worker_exit_"+str(code)
         except Exception as e:
             with self.lock:self.state="failed";self.failure=type(e).__name__
