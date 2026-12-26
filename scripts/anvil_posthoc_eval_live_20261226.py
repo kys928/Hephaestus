@@ -16,8 +16,8 @@ from anvil_posthoc_eval_admission_20261226 import PLAN_REF,ref
 ROOT=Path(__file__).resolve().parents[1]
 APPROVAL="configs/research/anvil_posthoc_eval_activation_20261226.json"
 WORKFLOW=".github/workflows/anvil-posthoc-live-20261226.yml"
-BRANCH="repair/anvil-split-adapter-diagnostic-20261226"
-ALLOC=ref({"plan_ref":PLAN_REF,"mission":"landlock-early-cuda-adapter-first-v2","authorized_date":"2026-12-26","max_pods":1,"cap":"2.80","lease_seconds":3600})
+BRANCH="repair/anvil-guarded-scalar-probe-20261226"
+ALLOC=ref({"plan_ref":PLAN_REF,"authorized_date":"2026-12-26","max_pods":1,"cap":"0.47","lease_seconds":600})
 def get(route):
     req=Request("https://api.github.com/repos/kys928/Hephaestus"+route,headers={"Authorization":"Bearer "+os.environ["GITHUB_TOKEN"],"Accept":"application/vnd.github+json"})
     with urlopen(req,timeout=10) as r:return json.load(r)
@@ -55,11 +55,11 @@ def main(mode):
         bound=BoundProvider(provider,identity,ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"]),box)
         broker=Broker(box,root,bound,mode=mode)
         if mode=="watchdog":
-            start=now();hard=start+timedelta(seconds=3600)
+            start=now();hard=start+timedelta(seconds=600)
             if bound.discover_exact(identity.operation_id) or box.allocation_intent(ALLOC) is not None:
                 raise PermissionError("prior or consumed evaluation allocation")
             broker.box.publish_message("ready",{"started":start.isoformat(),"job_id":str(active_job("watchdog")["id"])})
-            while now()<start+timedelta(minutes=5):
+            while now()<start+timedelta(seconds=90):
                 scope=broker.read("scope")
                 if scope is not None:
                     if scope["operation_id"]!=identity.operation_id or scope["allocation_ref"]!=ALLOC or scope["plan_ref"]!=PLAN_REF or scope["region"]!=doc["region"] or datetime.fromisoformat(scope["start"])!=start or datetime.fromisoformat(scope["hard_deadline"])!=hard:
@@ -71,7 +71,7 @@ def main(mode):
                 time.sleep(3)
             raise TimeoutError("no controller scope; no allocation authorized")
         if mode!="controller":raise PermissionError("invalid mode")
-        deadline=now()+timedelta(minutes=5)
+        deadline=now()+timedelta(seconds=90)
         while now()<deadline:
             ready=broker.read("ready")
             if ready is not None:break
@@ -79,12 +79,12 @@ def main(mode):
         else:raise TimeoutError("watchdog not ready")
         j=active_job("watchdog")
         if ready["job_id"]!=str(j["id"]):raise PermissionError("watchdog identity differs")
-        start=datetime.fromisoformat(ready["started"]);hard=start+timedelta(seconds=3600)
+        start=datetime.fromisoformat(ready["started"]);hard=start+timedelta(seconds=600)
         scope={"operation_id":identity.operation_id,"allocation_ref":ALLOC,"plan_ref":PLAN_REF,"global_volume":GLOBAL,"gpu":SKU,
-            "region":doc["region"],"training":False,"promotion":False,"max_allocations":1,
-            "start":start.isoformat(),"hard_deadline":hard.isoformat(),"work_deadline":(hard-timedelta(seconds=360)).isoformat(),
+            "region":doc["region"],"capability_only":True,"training":False,"promotion":False,"max_allocations":1,
+            "start":start.isoformat(),"hard_deadline":hard.isoformat(),"work_deadline":(hard-timedelta(seconds=240)).isoformat(),
             "controller_run_id":str(active_job("controller")["id"])}
-        if now()-start>timedelta(minutes=5):raise PermissionError("insufficient active watchdog lease")
+        if now()-start>timedelta(seconds=90):raise PermissionError("insufficient active watchdog lease")
         bound.prepare(scope)
         result=run_controller(scope,broker=broker,provider=bound,transport=EvalTransport(bound))
         print("ANVIL_POSTHOC_TERMINAL="+json.dumps(result),flush=True)
