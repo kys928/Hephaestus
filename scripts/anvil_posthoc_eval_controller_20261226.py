@@ -72,7 +72,7 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
                 failure=status.get("failure")
                 import re
                 worker_diagnostic={"stage":status.get("stage") if status.get("stage") in allowed else None,"failure":failure if isinstance(failure,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",failure) else None,
-                    "adapter_failure":status.get("adapter_failure"),"stage_evidence":status.get("stage_evidence")}
+                    "adapter_failure":status.get("adapter_failure"),"cuda_diagnostic":status.get("cuda_diagnostic"),"stage_evidence":status.get("stage_evidence")}
                 raise RuntimeError("worker failed")
             broker.wait_bounded()
         if terminal is None:raise TimeoutError("work deadline")
