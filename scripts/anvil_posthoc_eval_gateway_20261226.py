@@ -65,7 +65,7 @@ class Gateway:
                 with self.lock:
                     if line.startswith("ANVIL_EVAL_STAGE="):
                         stage=line.split("=",1)[1]
-                        if stage in ("mount_verified","cuda_probe","base_stage","trained_stage","adapter_stage","stage_receipt","frozen_actor_setup","paired_rollout","retention") or re.fullmatch(r"adapter_(judge|diagnosis|planner|controller|evaluator)_(open|copy|verified)",stage):self.stage=stage
+                        if stage in ("mount_verified","cuda_probe","base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","frozen_actor_setup","paired_rollout","retention") or re.fullmatch(r"adapter_(judge|diagnosis|planner|controller|evaluator)_(open|copy|verified)",stage):self.stage=stage
                     elif line.startswith("ANVIL_EVAL_EXCEPTION="):
                         kind=line.split("=",1)[1]
                         if re.fullmatch(r"[A-Za-z_]{1,60}",kind) and self.failure is None:self.failure=kind
@@ -77,7 +77,7 @@ class Gateway:
                         self.adapter_failure=diag
                     elif line.startswith("ANVIL_EVAL_STAGE_EVIDENCE="):
                         evidence=json.loads(line.split("=",1)[1])
-                        if set(evidence)!={"phase","bytes","files","seconds","receipt_ref"} or evidence["phase"] not in ("base_stage","trained_stage") or not re.fullmatch(r"sha256:[a-f0-9]{64}",evidence["receipt_ref"]) or type(evidence["bytes"]) is not int or type(evidence["files"]) is not int or not isinstance(evidence["seconds"],(float,int)) or len(self.stage_evidence)>=2:
+                        if set(evidence)!={"phase","bytes","files","seconds","receipt_ref"} or evidence["phase"] not in ("early_cuda_admission","adapter_stage","base_stage","trained_stage") or not re.fullmatch(r"sha256:[a-f0-9]{64}",evidence["receipt_ref"]) or type(evidence["bytes"]) is not int or type(evidence["files"]) is not int or not isinstance(evidence["seconds"],(float,int)) or len(self.stage_evidence)>=4:
                             raise PermissionError("invalid stage evidence")
                         self.stage_evidence.append(evidence)
                     elif line.startswith("unshare:") and "Operation not permitted" in line:
