@@ -6,7 +6,7 @@ domain must not have Global in its allowed reads. No source-volume mutations.
 """
 import ctypes as C
 import ctypes.util
-import errno,os,platform,resource,stat
+import errno,os,platform,resource,stat,threading
 from pathlib import Path
 LIBC=C.CDLL(None,use_errno=True)
 EXECUTE=1<<0;WRITE=1<<1;READ=1<<2;READ_DIR=1<<3
@@ -148,6 +148,25 @@ def validate_gpu_paths(paths,*,require_gpu=True):
         raise PermissionError("exact one physical GPU device and control node required")
     return {"physical_gpu_nodes":numeric,"gpu_device_count":len(names)}
 
+def verify_self_task_comm():
+    # Match the traced CUDA syscall, including O_CREAT and O_TRUNC on an
+    # already-existing future thread comm inode; no new directory entry.
+    results=[]
+    def child():
+        try:
+            path=Path("/proc")/str(os.getpid())/"task"/str(threading.get_native_id())/"comm"
+            fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_TRUNC|os.O_CLOEXEC,0o666)
+            try:
+                if os.write(fd,b"anvil-cuda-comm")!=15:raise RuntimeError("thread comm write differs")
+            finally:os.close(fd)
+            if path.read_bytes().strip()!=b"anvil-cuda-comm":raise RuntimeError("thread comm readback differs")
+            results.append(True)
+        except Exception as e:results.append(e)
+    t=threading.Thread(target=child,daemon=True);t.start();t.join(timeout=3)
+    if t.is_alive() or len(results)!=1:raise TimeoutError("self proc task thread probe")
+    if results[0] is not True:raise results[0]
+    return True
+
 def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),require_mount=True,require_gpu=True):
     """Separate, fresh inference child. Global is not granted any read,
     execute or write rule; it has no inherited FD from the staging process.
@@ -195,7 +214,7 @@ def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),
         _rule(fd,scratch,SCRATCH)
         for p in read_dirs:_rule(fd,p,READONLY)
         for p in exec_dirs:_rule(fd,p,RUNTIME_READ)
-        _rule(fd,task_root,WRITE|TRUNCATE)
+        _rule(fd,task_root,READONLY|WRITE|TRUNCATE)
         # Listing devices is allowed, but regular-file reads/writes require an
         # exact rule; no broad /dev write rule or /dev/shm write grant.
         _rule(fd,Path("/dev"),READ_DIR)
@@ -206,6 +225,7 @@ def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),
         _sys(SYS_RESTRICT,C.c_int(fd),C.c_uint(0))
     finally:os.close(fd)
     _metadata_filter(lib,inference=True)
+    if verify_self_task_comm() is not True:raise PermissionError("self task thread naming not verified")
     return {"landlock_abi":version,"handled_fs_mask":HANDLED,"metadata_blocked":True,
             "global_open_read_write_denied":True,"scratch_write_domain":True,"gpu_device_count":len(gpu),"physical_gpu_nodes":device_receipt["physical_gpu_nodes"],
-            "proc_task_write_scope":"self_numeric_task_only","proc_task_write_mask":WRITE|TRUNCATE}
+            "proc_task_write_scope":"self_numeric_task_only","proc_task_write_mask":WRITE|TRUNCATE,"proc_thread_comm_verified":True}
