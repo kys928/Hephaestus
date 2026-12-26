@@ -90,3 +90,13 @@ p=Provider();p.live={**live,"balance_usd":"0.00"};b=Broker()
 term=controller.run_controller(scope,broker=b,provider=p,transport=None,clock=lambda:now)
 assert not term["create_attempted"] and p.creates==0
 print("PASS: lost provider ACK no retry, fail-closed funding, independent exact-operation teardown")
+
+from anvil_posthoc_eval_provider_20261226 import EvalIdentity,request,material,IMAGE,validate_request_schema
+identity=EvalIdentity("a"*40)
+request_body=request(scope,identity,"a"*64,{"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"})
+assert request_body["gpu"]=={"id":a.SKU,"count":1} and request_body["image"]==IMAGE
+assert request_body["dataCenterIds"]==["EUR-IS-1"] and request_body["mounts"]=={"global":[{"volumeId":a.GLOBAL,"path":"/workspace-global"}]}
+validate_request_schema(request_body,identity)
+import anvil_posthoc_eval_live_20261226 as live_entry
+assert not (live_entry.ROOT/live_entry.APPROVAL).exists() and not (live_entry.ROOT/live_entry.WORKFLOW).exists()
+print("PASS: live public REST request schema, inactive activation, no provider mutation")
