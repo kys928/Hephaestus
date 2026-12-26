@@ -14,24 +14,24 @@ from hephaestus.providers.runpod.anvil_live_lease import AnvilPodIdentity
 from hephaestus.providers.runpod.anvil_live_transport import DirectAnvilGatewayClient,new_session_tls
 from hephaestus.providers.runpod.config import RunPodConfig
 from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing,usd
-from hephaestus.providers.runpod.execution import RunPodExecutionAdapter,RunPodApiError,validate_create_mounts
+from hephaestus.providers.runpod.execution import RunPodExecutionAdapter,RunPodApiError,validate_create_mounts,no_pod_mounts
 from hephaestus.providers.runpod.global_volume import GlobalVolumeConfig
 from anvil_ctde_sequential_control import validate_request_schema
 from anvil_posthoc_eval_admission_20261226 import GLOBAL,SKU,ref
 
 IMAGE="ghcr.io/kys928/hephaestus-anvil-runtime@sha256:101218d175fe3cd4ce71b6bc47a50708d44172ca899e53caa50dfea18f5a3cba"
 AMD64="sha256:73377bf59d41b74a54a56d192f4b27370b613ebb7f369362470fda16559c708f"
-DISK=600
+DISK=20
 SCRIPTS=Path(__file__).resolve().parent
 REGIONAL="cviwpryzao"
-PREFIX="hephaestus-anvil-early-guard"
+PREFIX="hephaestus-anvil-scalar"
 class EvalIdentity(AnvilPodIdentity):
     @property
     def name(self):return PREFIX+"-"+self.operation_id[:32]
 
 def material():
     gateway=(SCRIPTS/"anvil_posthoc_eval_gateway_20261226.py").read_text()
-    names=("anvil_posthoc_eval_20261226.py","anvil_posthoc_eval_worker_20261226.py","anvil_posthoc_eval_entry_20261226.py","anvil_posthoc_split_worker_20261226.py","anvil_landlock_staging_20261226.py","anvil_landlock_base_stage_20261226.py")
+    names=("anvil_posthoc_eval_entry_20261226.py","anvil_landlock_staging_20261226.py")
     raw=json.dumps({n:(SCRIPTS/n).read_text() for n in names},sort_keys=True,separators=(",",":")).encode()
     return gateway,raw
 
@@ -40,7 +40,7 @@ def request(scope,identity,token,tls):
     if scope["region"]=="EU-CZ-1" or not re.fullmatch(r"[A-Z0-9]{2,8}(?:-[A-Z0-9]{1,12}){1,4}",scope["region"]):
         raise PermissionError("placement invalid")
     return {"name":PREFIX,"gpu":{"id":SKU,"count":1},"cloud":"SECURE","dataCenterIds":[scope["region"]],
-      "image":IMAGE,"disk":DISK,"mounts":GlobalVolumeConfig(GLOBAL).mounts(),"ports":["8787/tcp"],
+      "image":IMAGE,"disk":DISK,"ports":["8787/tcp"],
       "entrypoint":["python","-u"],"cmd":["-c",gateway],
       "env":{**tls,"ANVIL_LIVE_ACTIVATION":identity.marker,"ANVIL_EVAL_TOKEN":token,
         "ANVIL_EVAL_REGION":scope["region"],"ANVIL_EVAL_DEADLINE":scope["work_deadline"],
@@ -55,7 +55,6 @@ class BoundProvider:
     def readonly_admission(self,scope):
         p=self.pricing;base="https://api.runpod.io/v2";region=scope["region"]
         if region=="EU-CZ-1":raise PermissionError("excluded region")
-        global_ok=p._request(base+"/global-volumes/"+GLOBAL,"GET",None).get("id")==GLOBAL
         account=p.account();row=p._request(base+"/catalog/datacenters/"+region+"?include=GPU_AVAILABILITY","GET",None)
         hits=[q for q in row["gpuAvailability"] if q["id"]==SKU and q["availability"] in ("HIGH","MEDIUM","LOW")]
         q=p.quote_gpu(gpu_id=SKU,datacenter_id=region)
@@ -65,8 +64,8 @@ class BoundProvider:
             raise PermissionError("invalid live funding")
         competitors=[x for x in self.provider.list_pods() if str(x.get("name","")).startswith(("hephaestus-anvil-","hephaestus-anvil-posthoc-"))]
         if competitors:raise PermissionError("competing Anvil Pod exists")
-        return {"region":region,"global_available":global_ok,"total_hourly_rate_usd":str(q.price_usd_per_hour+Decimal(".09")),
-            "balance_usd":str(account.credit_balance_usd-account.already_spending_usd_per_hour*Decimal("1.0")),
+        return {"region":region,"no_global_mounts":scope["global_volume"] is None,"total_hourly_rate_usd":str(q.price_usd_per_hour+Decimal(".01")),
+            "balance_usd":str(account.credit_balance_usd-account.already_spending_usd_per_hour*Decimal(600)/Decimal(3600)),
             "storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":self.box.allocation_intent(scope["allocation_ref"]) is not None}
     def prepare(self,scope):
         from anvil_ctde_registry import verify_public_image
@@ -74,6 +73,7 @@ class BoundProvider:
         self.token=token_hex(32);self.cert,tls=new_session_tls(datetime.fromisoformat(scope["work_deadline"]))
         for value in (self.token,tls["ANVIL_TLS_KEY_B64"]):print("::add-mask::"+value,flush=True)
         self.body=request(scope,self.identity,self.token,tls)
+        if "mounts" in self.body:raise PermissionError("probe must not mount volumes")
         validate_create_mounts(self.body);validate_request_schema(self.body,self.identity)
     def create_once(self,scope,admitted):
         if self.body is None or self.box.allocation_intent(scope["allocation_ref"]) is None:
@@ -82,14 +82,14 @@ class BoundProvider:
         return row["id"]
     def verify_owned(self,pod,scope):
         x=self.provider.get_pod(pod);self.identity.owned(x);g=x["gpu"];env=x["env"]
-        if x["cloud"]!="SECURE" or x["dataCenterId"]!=scope["region"] or g["id"]!=SKU or g["count"]!=1 or x["image"]!=IMAGE or x["disk"]!=DISK or x["mounts"]!=GlobalVolumeConfig(GLOBAL).mounts():
+        if x["cloud"]!="SECURE" or x["dataCenterId"]!=scope["region"] or g["id"]!=SKU or g["count"]!=1 or x["image"]!=IMAGE or x["disk"]!=DISK or not no_pod_mounts(x.get("mounts")):
             raise PermissionError("allocated Pod differs")
         gateway,raw=material()
         if x["entrypoint"]!=["python","-u"] or x["cmd"]!=["-c",gateway] or env.get("ANVIL_EVAL_BUNDLE_SHA256")!=sha256(raw).hexdigest() or env.get("ANVIL_EVAL_BUNDLE")!=b64encode(raw).decode() or env.get("ANVIL_EVAL_REGION")!=scope["region"] or env.get("ANVIL_EVAL_DEADLINE")!=scope["work_deadline"]:
             raise PermissionError("independent gateway source or lease differs")
         if self.body is not None and (x["entrypoint"]!=self.body["entrypoint"] or x["cmd"]!=self.body["cmd"] or any(env.get(k)!=v for k,v in self.body["env"].items())):
             raise PermissionError("allocated worker payload differs")
-        if not 0<usd(x.get("costPerHr",x.get("cost")))+Decimal(".09")<=Decimal("2.80"):
+        if not 0<usd(x.get("costPerHr",x.get("cost")))+Decimal(".02")<=Decimal("2.80"):
             raise PermissionError("allocated rate outside scope")
         return True
     def cleanup_exact(self,operation,ids):
@@ -129,7 +129,7 @@ class EvalTransport:
                 return json.loads(raw)
         client=Client(pod,b.token,datetime.fromisoformat(scope["work_deadline"]),b.cert,
                       lambda:b.provider.get_pod(pod))
-        startup=min(datetime.fromisoformat(scope["work_deadline"]),datetime.now(timezone.utc)+__import__("datetime").timedelta(seconds=300))
+        startup=min(datetime.fromisoformat(scope["work_deadline"]),datetime.now(timezone.utc)+__import__("datetime").timedelta(seconds=225))
         while datetime.now(timezone.utc)<startup:
             try:
                 status=client.status()
