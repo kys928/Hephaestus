@@ -56,3 +56,37 @@ assert "ANVIL_EVAL_TOKEN" not in gw.child_env({"ANVIL_EVAL_TOKEN":"secret","RUNP
 command=gw.mount_command(Path("/safe/entry.py"),Path("/safe/root"),now+timedelta(minutes=1))
 assert command[:4]==["unshare","--mount","--propagation","private"] and "remount,bind,ro" in command[6]
 print("PASS: bundle digest, credential isolation and fail-closed read-only mount command (mock; not live mount)")
+
+import anvil_posthoc_eval_controller_20261226 as controller
+scope["operation_id"]="only-owned"
+watch["scope_ref"]=a.ref(scope)
+class Broker:
+    def __init__(self):self.terminal=None;self.review=None;self.consumed=False
+    def watchdog_grant(self,s):return watch
+    def consume_once(self,s,ad):
+        if self.consumed:return False
+        self.consumed=True;return True
+    def watchdog_still_active(self,s):return True
+    def publish_terminal(self,row):self.terminal=row
+    def publish_independent_grant(self,s):pass
+    def read_terminal(self,s):return self.terminal
+    def abort_requested(self,s):return False
+    def publish_review(self,r):self.review=r
+    def wait_bounded(self):pass
+class Provider:
+    def __init__(self):self.creates=0;self.cleanups=[];self.owned=[];self.live=live
+    def readonly_admission(self,s):return self.live
+    def create_once(self,s,ad):self.creates+=1;self.owned=["lost"];raise TimeoutError("ambiguous create")
+    def cleanup_exact(self,op,ids):
+        assert op=="only-owned";self.cleanups.append(ids);self.owned=[]
+    def discover_exact(self,op):return self.owned
+    def independent_readback(self,op,ids):return {x:{"status":"absent","operation_id":op} for x in ids}
+b=Broker();p=Provider();term=controller.run_controller(scope,broker=b,provider=p,transport=None,clock=lambda:now)
+assert term["create_attempted"] and p.creates==1 and p.cleanups and not term["start_attempted"]
+# Independent watchdog sees an ambiguously accepted owned Pod and removes it.
+p.owned=["late-visible"];ticks=iter([now,now+timedelta(minutes=90)]);review=controller.run_watchdog(scope,broker=b,provider=p,clock=lambda:next(ticks))
+assert review["independent_cleanup_confirmed"] and review["known_ids"]==["late-visible"]
+p=Provider();p.live={**live,"balance_usd":"0.00"};b=Broker()
+term=controller.run_controller(scope,broker=b,provider=p,transport=None,clock=lambda:now)
+assert not term["create_attempted"] and p.creates==0
+print("PASS: lost provider ACK no retry, fail-closed funding, independent exact-operation teardown")
