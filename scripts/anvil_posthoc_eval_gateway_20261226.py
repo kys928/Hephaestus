@@ -79,7 +79,7 @@ class Gateway:
             if proc is not None and proc.poll() is None:proc.kill()
 
     def status(self):
-        with self.lock:return {"state":self.state,"rows":list(self.rows),"result":self.result,"failure":self.failure}
+        with self.lock:return {"pod_id":os.environ.get("RUNPOD_POD_ID"),"state":self.state,"rows":list(self.rows),"result":self.result,"failure":self.failure}
 
     def artifact(self,name):
         with self.lock:
@@ -129,7 +129,7 @@ def main():
     for p,k in ((cert,"ANVIL_TLS_CERT_B64"),(key,"ANVIL_TLS_KEY_B64")):
         fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
         with os.fdopen(fd,"wb") as stream:stream.write(base64.b64decode(os.environ[k],validate=True))
-    server=ThreadingHTTPServer(("0.0.0.0",8443),handler(gateway,token))
+    server=ThreadingHTTPServer(("0.0.0.0",8787),handler(gateway,token))
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
     server.socket=ctx.wrap_socket(server.socket,server_side=True)
     server.timeout=1
