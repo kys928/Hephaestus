@@ -11,10 +11,40 @@ from hephaestus.training.anvil_ctde import replay_document
 from pathlib import Path
 from anvil_posthoc_eval_20261226 import freeze,summarize
 
-def verify_split_guards(packet):
-    s=packet.get('staging',{}).get('guard',{});i=packet.get('inference_guard',{});early=packet.get('early_cuda_admission',{})
-    if not (s.get('source_read_only_domain') is True and s.get('metadata_blocked') is True and s.get('gpu_ioctls_allowed') is False and i.get('global_open_read_write_denied') is True and i.get('metadata_blocked') is True and i.get('gpu_device_count',0)>=2 and packet.get('training_executed') is False and packet.get('promotion_authorized') is False and early.get('scalar_probe') is True and early.get('model_loaded') is False and early.get('guard',{}).get('global_open_read_write_denied') is True and early.get('device')==packet.get('inference_device') and early.get('guard',{}).get('physical_gpu_nodes')==i.get('physical_gpu_nodes')):
-        raise PermissionError('split guard evidence differs')
+import re
+CUDA_STEPS={"guard_install","arm_exit","arm_deadline","torch_import","torch_version","compiled_cuda","cuda_device_count","cuda_is_available","cuda_bf16","cuda_device_properties","gpu_name","gpu_memory","gpu_compute_capability","cuda_scalar_allocate","cuda_scalar_sync","cuda_scalar_readback","cuda_scalar_cleanup"}
+CUDA_OBSERVATIONS={"torch_version","compiled_cuda","logical_devices","cuda_available","bf16_supported","name","total_memory","compute_capability"}
+CUDA_HINTS={"permission denied","operation not permitted","no cuda gpus","cuda driver","driver version","cuda initialization","not supported","libcuda","nvidia-uvm","device count"}
+def validate_cuda_diagnostic(diag):
+    if not isinstance(diag,dict) or set(diag)!={"step","exception","errno","path","observed","hints"} or diag["step"] not in CUDA_STEPS or not isinstance(diag["exception"],str) or not re.fullmatch(r"[A-Za-z_]{1,60}",diag["exception"]):
+        raise PermissionError("invalid CUDA diagnostic")
+    if diag["errno"] is not None and type(diag["errno"]) is not int:raise PermissionError("invalid CUDA errno")
+    if diag["path"] is not None and (not isinstance(diag["path"],str) or not re.fullmatch(r"/dev/(?:nvidia[0-9]+|nvidiactl|nvidia-uvm|nvidia-uvm-tools|nvidia-modeset|nvidia-caps/nvidia-cap[0-9]+)",diag["path"])):raise PermissionError("invalid CUDA path")
+    o=diag["observed"]
+    if not isinstance(o,dict) or set(o)-CUDA_OBSERVATIONS:raise PermissionError("invalid CUDA observations")
+    for v in o.values():
+        if v is None or type(v) in (int,bool):continue
+        if isinstance(v,str) and len(v)<=128 and (v=="<unreported>" or re.fullmatch(r"[A-Za-z0-9 .()+_-]+",v)):continue
+        if isinstance(v,list) and len(v)==2 and all(type(x) is int for x in v):continue
+        raise PermissionError("invalid CUDA observation value")
+    if not isinstance(diag["hints"],list) or any(x not in CUDA_HINTS for x in diag["hints"]):raise PermissionError("invalid CUDA hints")
+    return diag
+
+def verify_capability(packet):
+    if set(packet)!={"schema","purpose","global_mounted","model_loaded","inference_executed","training_executed","global_write_attempted","arms"} or packet["schema"]!="anvil.cuda-scalar-smoke.v1" or packet["purpose"]!="same_sku_native_guarded_comparison" or any(packet[k] is not False for k in ("global_mounted","model_loaded","inference_executed","training_executed","global_write_attempted")):
+        raise PermissionError("scalar capability scope differs")
+    rows=packet["arms"]
+    if not isinstance(rows,list) or len(rows)!=2 or [r.get("arm") for r in rows]!=["native","guarded"]:raise PermissionError("native/guarded roster differs")
+    for x in rows:
+        if set(x)!={"arm","status","guard","device","scalar_probe","diagnostic"} or x["status"] not in ("passed","failed") or x["scalar_probe"] is not (x["status"]=="passed"):raise PermissionError("scalar receipt differs")
+        if x["arm"]=="native" and x["guard"] is not None:raise PermissionError("native arm guard differs")
+        if x["guard"] is not None:
+            g=x["guard"]
+            if g.get("global_open_read_write_denied") is not True or g.get("metadata_blocked") is not True or g.get("gpu_device_count",0)<2 or len(g.get("physical_gpu_nodes",[]))!=1:raise PermissionError("guard receipt differs")
+        if x["status"]=="passed":
+            d=x["device"]
+            if x["diagnostic"] is not None or not isinstance(d,dict) or d.get("name")!="NVIDIA RTX PRO 6000 Blackwell Server Edition" or d.get("logical_devices")!=1 or d.get("total_memory",0)<90*1024**3 or d.get("compute_capability")!=[12,0] or x["arm"]=="guarded" and x["guard"] is None:raise PermissionError("scalar pass claim differs")
+        else:validate_cuda_diagnostic(x["diagnostic"])
     return True
 
 def utcnow():return datetime.now(timezone.utc)
@@ -49,30 +79,18 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
             if broker.watchdog_still_active(scope) is not True:raise PermissionError("watchdog absent")
             status=client.status()
             if status.get("pod_id")!=pod:raise PermissionError("gateway pod differs")
-            for name in status["rows"]:
-                if name in retained:continue
-                packet=client.artifact(name)
-                if packet["row_ref"]!=digest(packet["row"]) or name!=packet["row_ref"][7:]+".json":
-                    raise PermissionError("row digest differs")
-                replay_document(packet["row"]["trace"],initial_prefix=packet["row"]["initial"])
-                if broker.retain_verified(name,packet) is not True:raise PermissionError("row custody failed")
-                retained.append(name);rows.append(packet['row'])
+            if status["rows"]:raise PermissionError("capability probe emitted model rows")
             if status["state"]=="complete":
-                if len(retained)!=2:raise PermissionError("incomplete first pair")
                 packet=client.artifact("result.json")
-                verify_split_guards(packet)
-                if packet["report"]["complete"] or packet["report"]["completed_rows"]!=2 or packet["report"]["reports"]["trained"]["n"]!=1:
-                    raise PermissionError("minimum paired receipt differs")
-                registry=(Path(__file__).resolve().parents[1]/"configs/models/hephaestus_role_model_stack_v1.json").read_bytes()
-                if summarize(freeze(registry),rows)!=packet["report"]:raise PermissionError("independent paired result differs")
-                if broker.retain_verified("result.json",packet) is not True:raise PermissionError("result custody failed")
-                terminal={"result_ref":digest(packet),"failure":None};break
+                verify_capability(packet)
+                if broker.retain_verified("result.json",packet) is not True:raise PermissionError("diagnostic custody failed")
+                terminal={"result_ref":digest(packet),"failure":None,"diagnostic":packet};break
             if status["state"]=="failed":
-                allowed={"gateway_ready","base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","cuda_probe","frozen_actor_setup","paired_rollout","retention"} | {"adapter_"+r+"_"+p for r in ("judge","diagnosis","planner","controller","evaluator") for p in ("open","copy","verified")}
+                allowed={"gateway_ready","scalar_native","scalar_guarded"}
                 failure=status.get("failure")
                 import re
-                worker_diagnostic={"stage":status.get("stage") if status.get("stage") in allowed else None,"failure":failure if isinstance(failure,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",failure) else None,
-                    "adapter_failure":status.get("adapter_failure"),"cuda_diagnostic":status.get("cuda_diagnostic"),"stage_evidence":status.get("stage_evidence")}
+                worker_diagnostic={"stage":status.get("stage") if status.get("stage") in allowed else None,
+                    "failure":failure if isinstance(failure,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",failure) else None}
                 raise RuntimeError("worker failed")
             broker.wait_bounded()
         if terminal is None:raise TimeoutError("work deadline")
@@ -124,7 +142,7 @@ def run_watchdog(scope,*,broker,provider,clock=utcnow):
     proof=provider.independent_readback(operation,sorted(known))
     confirmed=admit_teardown(sorted(known),proof,discovery_empty=not discovery,operation_id=operation)
     terminal=broker.read_terminal(scope)
-    verified=bool(terminal and terminal.get("failure") is None and broker.verify_pair_receipt())
+    verified=bool(terminal and terminal.get("failure") is None and broker.verify_capability_receipt())
     review={"scope_ref":ref(scope),"independent_cleanup_confirmed":confirmed,"known_ids":sorted(known),"receipt_verified":verified}
     broker.publish_review(review)
     return review
