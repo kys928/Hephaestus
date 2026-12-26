@@ -13,8 +13,8 @@ PLAN_REF="sha256:a46bb47cd9d1696e4765bc512cc0659b7a1ab7971f37ee2cbb291d2a4db5fc4
 GLOBAL="cmw51pjsk000007l9a0mv1jga"
 SKU="NVIDIA RTX PRO 6000 Blackwell Server Edition"
 RATE=Decimal("2.80")
-LIMIT=Decimal("3.50")
-SECONDS=4500
+LIMIT=Decimal("2.80")
+SECONDS=3600
 RESERVE=360
 STORAGE_RESERVE=Decimal("1.00") # conservative minimum, raise to verified actual liability
 
