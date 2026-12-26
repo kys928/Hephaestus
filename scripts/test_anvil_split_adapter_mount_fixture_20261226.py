@@ -53,7 +53,7 @@ def diagnostic_fixture():
     print('PASS: first exact per-role archive errno and prior staging receipt preserved, generic wrapper cannot overwrite')
     cuda={"step":"cuda_device_count","exception":"PermissionError","errno":13,"path":"/dev/nvidia-uvm","observed":{"torch_version":"2.8.0+cu128","compiled_cuda":"12.8"},"hints":["permission denied"]}
     lines=['ANVIL_EVAL_STAGE=inference_preflight_cuda','ANVIL_EVAL_CUDA_DIAGNOSTIC='+json.dumps(cuda),'ANVIL_EVAL_EXCEPTION=PermissionError','ANVIL_EVAL_EXCEPTION=RuntimeError']
-    FailedProcess.stdout=io.BytesIO(('\\n'.join(lines)+'\\n').encode())
+    FailedProcess.stdout=io.BytesIO(('\n'.join(lines)+'\n').encode())
     g.state='running';g.failure=None;g.adapter_failure=None;g.cuda_diagnostic=None;g.stage_evidence=[]
     g._run();status=g.status()
     assert status['failure']=='PermissionError' and status['stage']=='inference_preflight_cuda' and status['cuda_diagnostic']==cuda
