@@ -141,14 +141,63 @@ def local_checkpoint_verifier(weights):
         return doc
     return verifier
 
-def cuda_admit():
-    import torch
-    if torch.__version__!="2.8.0+cu128" or torch.version.cuda!="12.8" or torch.cuda.device_count()!=1 or not torch.cuda.is_bf16_supported():
-        raise PermissionError("pinned CUDA runtime differs")
-    prop=torch.cuda.get_device_properties(0)
-    if prop.name!="NVIDIA RTX PRO 6000 Blackwell Server Edition" or prop.total_memory<90*1024**3 or (prop.major,prop.minor)!=(12,0):
-        raise PermissionError("exact qualified GPU differs")
-    return torch,{"name":prop.name,"total_memory":prop.total_memory,"compute_capability":[prop.major,prop.minor],"logical_devices":1}
+def _cuda_diag(step,observed,exc):
+    # No raw runtime message or arbitrary path enters the retained record.
+    # Record the exact API/predicate, typed observations, errno and known
+    # local driver/device path where available.
+    import re
+    filename=getattr(exc,"filename",None)
+    path=str(filename) if filename is not None else None
+    if path and not re.fullmatch(r"/dev/(?:nvidia[0-9]+|nvidiactl|nvidia-uvm|nvidia-uvm-tools|nvidia-modeset|nvidia-caps/nvidia-cap[0-9]+)",path):path=None
+    err=getattr(exc,"errno",None)
+    if type(err) is not int:err=None
+    msg=str(exc).lower()
+    hints=("permission denied","operation not permitted","no cuda gpus","cuda driver","driver version","cuda initialization","not supported","libcuda","nvidia-uvm","device count")
+    def safe(v):
+        if isinstance(v,str):return v if len(v)<=128 and re.fullmatch(r"[A-Za-z0-9 .()+_-]+",v) else "<unreported>"
+        return v if isinstance(v,(int,bool)) or v is None or (isinstance(v,list) and len(v)==2 and all(type(x) is int for x in v)) else None
+    print("ANVIL_EVAL_CUDA_DIAGNOSTIC="+json.dumps({"step":step,"exception":type(exc).__name__,"errno":err,"path":path,
+        "observed":{k:safe(v) for k,v in observed.items()},"hints":[x for x in hints if x in msg]},separators=(",",":")),flush=True)
+
+def cuda_admit(torch_module=None):
+    observed={};step="torch_import"
+    try:
+        if torch_module is None:
+            import torch
+        else:torch=torch_module
+        step="torch_version";observed["torch_version"]=torch.__version__
+        if observed["torch_version"]!="2.8.0+cu128":raise PermissionError("pinned torch version differs")
+        step="compiled_cuda";observed["compiled_cuda"]=torch.version.cuda
+        if observed["compiled_cuda"]!="12.8":raise PermissionError("pinned CUDA version differs")
+        step="cuda_device_count";observed["logical_devices"]=torch.cuda.device_count()
+        if observed["logical_devices"]!=1:raise PermissionError("exact single logical CUDA device required")
+        step="cuda_is_available";observed["cuda_available"]=torch.cuda.is_available()
+        if observed["cuda_available"] is not True:raise PermissionError("CUDA initialization unavailable")
+        step="cuda_bf16";observed["bf16_supported"]=torch.cuda.is_bf16_supported()
+        if observed["bf16_supported"] is not True:raise PermissionError("pinned CUDA BF16 unavailable")
+        step="cuda_device_properties";prop=torch.cuda.get_device_properties(0)
+        observed.update(name=prop.name,total_memory=prop.total_memory,compute_capability=[prop.major,prop.minor])
+        step="gpu_name"
+        if prop.name!="NVIDIA RTX PRO 6000 Blackwell Server Edition":raise PermissionError("exact qualified GPU name differs")
+        step="gpu_memory"
+        if prop.total_memory<90*1024**3:raise PermissionError("exact qualified GPU memory differs")
+        step="gpu_compute_capability"
+        if (prop.major,prop.minor)!=(12,0):raise PermissionError("exact qualified GPU SM differs")
+        return torch,{"name":prop.name,"total_memory":prop.total_memory,"compute_capability":[prop.major,prop.minor],"logical_devices":1}
+    except Exception as e:
+        _cuda_diag(step,observed,e)
+        raise
+
+def cuda_scalar(torch,device):
+    step="cuda_scalar_allocate"
+    try:
+        x=torch.ones((1,),device="cuda",dtype=torch.float32)
+        step="cuda_scalar_sync";torch.cuda.synchronize()
+        step="cuda_scalar_readback"
+        if float(x.item())!=1.0:raise RuntimeError("bounded CUDA scalar differs")
+        step="cuda_scalar_cleanup";del x;torch.cuda.empty_cache()
+    except Exception as e:
+        _cuda_diag(step,device,e);raise
 
 def early_cuda_probe(work,deadline):
     check_deadline(deadline);work=Path(work)
@@ -160,10 +209,7 @@ def early_cuda_probe(work,deadline):
     torch,device=cuda_admit()
     # A single scalar device operation confirms the admitted device can be
     # opened under the no-Global guard. No real model or inference.
-    x=torch.ones((1,),device="cuda",dtype=torch.float32)
-    torch.cuda.synchronize()
-    if float(x.item())!=1.0:raise RuntimeError("bounded CUDA scalar differs")
-    del x;torch.cuda.empty_cache()
+    cuda_scalar(torch,device)
     result={"schema":"anvil.early-cuda-admission.v1","guard":guard,"device":device,"scalar_probe":True,"model_loaded":False}
     path=work/"preflight.json";path.write_bytes(canonical(result))
     if json.loads(path.read_bytes())!=result:raise RuntimeError("preflight receipt differs")
