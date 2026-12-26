@@ -89,6 +89,66 @@ assert review["independent_cleanup_confirmed"] and review["known_ids"]==["late-v
 p=Provider();p.live={**live,"balance_usd":"0.00"};b=Broker()
 term=controller.run_controller(scope,broker=b,provider=p,transport=None,clock=lambda:now)
 assert not term["create_attempted"] and p.creates==0
+
+from hephaestus.providers.runpod.execution import AmbiguousRunPodOperation,RunPodApiError,RunPodExecutionAdapter
+from hephaestus.providers.runpod.rejection_diagnostics import RejectionDiagnostic,classify_error_bytes
+from hephaestus.providers.runpod.config import RunPodConfig
+secret="fixture-token-do-not-retain"
+rejection=classify_error_bytes(json.dumps({"error":"invalid GPU, insufficient capacity; api_key="+secret,"request":{"secret":secret}}).encode())
+class AmbiguousProvider(Provider):
+    def create_once(self,s,ad):
+        self.creates+=1
+        raise AmbiguousRunPodOperation("raw response "+secret,status_code=400,rejection=rejection)
+class LateBroker(Broker):
+    def __init__(self,p):super().__init__();self.p=p;self.waits=0
+    def wait_bounded(self):
+        self.waits+=1
+        if self.waits==1:self.p.owned=["delayed-exact-owned"]
+p=AmbiguousProvider();b=LateBroker(p)
+term=controller.run_controller(scope,broker=b,provider=p,transport=None,clock=lambda:now)
+diag=term["provider_diagnostic"]
+assert diag["http_status"]==400 and diag["rejection"]["authoritative"] is False
+assert set(diag["rejection"]["hints"])=={"validation_hint","capacity_hint"} and diag["rejection"]["fields"]==["gpu"]
+assert diag["disposition"]=="create_acceptance_unknown" and diag["late_create_watchdog_required"] and not diag["retry_authorized"] and not diag["authoritative"]
+assert term["failure_stage"]=="create_once" and term["known_ids"]==[] and not term["start_attempted"] and p.creates==1
+assert secret not in json.dumps(term) and "raw response" not in json.dumps(term)
+# A 400 hint never shortens the late-create surveillance. Start with no owned
+# resource, inject a delayed appearance only on the next bounded watchdog poll.
+ticks=iter([now,now+timedelta(minutes=1),now+timedelta(minutes=90)])
+review=controller.run_watchdog(scope,broker=b,provider=p,clock=lambda:next(ticks))
+assert b.waits==2 and review["known_ids"]==["delayed-exact-owned"] and review["independent_cleanup_confirmed"] and p.creates==1
+assert ["delayed-exact-owned"] in p.cleanups
+# Malformed/custom rejection data must never be serialized.
+class Untrusted:
+    def as_dict(self):return {"secret":secret}
+unsafe=controller.provider_failure_receipt(AmbiguousRunPodOperation(secret,status_code=999,rejection=Untrusted()),"create_once",create_attempted=True,known_ids=[],start_attempted=False)
+assert unsafe["http_status"] is None and unsafe["rejection"] is None and secret not in json.dumps(unsafe)
+direct=controller.provider_failure_receipt(RunPodApiError(secret,status_code=503),"live_admission",create_attempted=False,known_ids=[],start_attempted=False)
+assert direct["http_status"]==503 and direct["disposition"]=="provider_error" and not direct["late_create_watchdog_required"]
+assert controller.provider_failure_receipt(RuntimeError(secret),"worker_poll",create_attempted=True,known_ids=["p"],start_attempted=True) is None
+# Actual SDK _create_pod wrapper propagates bounded response fields and a
+# repeated call can only reconcile GET; no further POST on the same intent.
+class FakeSecrets:
+    def resolve(self,ref):return secret
+class FakeTransport:
+    def __init__(self):self.methods=[]
+    def request(self,method,url,*,headers,json_body=None):
+        self.methods.append(method)
+        if method=="POST":raise RunPodApiError(secret,status_code=400,rejection=rejection)
+        assert method=="GET"
+        return 200,{"pods":[],"pagination":{"hasNextPage":False}}
+with TemporaryDirectory() as work:
+    t=FakeTransport();sdk=RunPodExecutionAdapter(RunPodConfig("EU-RO-1","fixture-volume","https://fixture.invalid","https://api.runpod.io/v2"),FakeSecrets(),transport=t,state_root=Path(work))
+    try:sdk._create_pod({"name":"fixture-guard","gpu":{"id":"fixture","count":1}},operation_id="fixture")
+    except AmbiguousRunPodOperation as exc:
+        got=controller.provider_failure_receipt(exc,"create_once",create_attempted=True,known_ids=[],start_attempted=False)
+        assert got["http_status"]==400 and got["rejection"]==rejection.as_dict() and secret not in json.dumps(got)
+    else:raise AssertionError("ambiguous create was accepted")
+    try:sdk._create_pod({"name":"fixture-guard","gpu":{"id":"fixture","count":1}},operation_id="fixture")
+    except AmbiguousRunPodOperation:pass
+    else:raise AssertionError("ambiguous reconciliation accepted")
+    assert t.methods==["POST","GET"],t.methods
+print("PASS: actual SDK ambiguous POST status/rejection custody, no secret leakage, one create, delayed owned Pod independently removed at hard lease")
 print("PASS: lost provider ACK no retry, fail-closed funding, independent exact-operation teardown")
 
 from anvil_posthoc_eval_provider_20261226 import EvalIdentity,request,material,IMAGE,validate_request_schema
