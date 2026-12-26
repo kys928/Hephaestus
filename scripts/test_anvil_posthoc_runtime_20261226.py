@@ -55,7 +55,8 @@ assert len(files)==2 and gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encod
 fails(lambda:gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},"wrong"))
 assert "ANVIL_EVAL_TOKEN" not in gw.child_env({"ANVIL_EVAL_TOKEN":"secret","RUNPOD_API_KEY":"secret"})
 diag={"step":"cuda_device_count","exception":"PermissionError","errno":13,"path":"/dev/nvidia-uvm","observed":{"logical_devices":0},"hints":["permission denied","nvidia-uvm"]}
-receipt={"schema":"anvil.cuda-scalar-smoke.v1","purpose":"same_sku_native_guarded_comparison","global_mounted":False,"model_loaded":False,"inference_executed":False,"training_executed":False,"global_write_attempted":False,"arms":[{"arm":m,"status":"failed","guard":None,"device":None,"scalar_probe":False,"diagnostic":diag} for m in ("native","guarded")]}
+receipt={"schema":"anvil.cuda-guard-factorial.v1","purpose":"same_sku_guard_layer_isolation","global_mounted":False,"model_loaded":False,"inference_executed":False,"training_executed":False,"global_write_attempted":False,"trace_status":"not_installed","trace":{"records":[],"truncated":False},"arms":[{"arm":m,"status":"failed","guard":None,"device":None,"scalar_probe":False,"diagnostic":diag,"driver":{"call":"cuInit","code":999,"name":"CUDA_ERROR_UNKNOWN","errno":None,"exception":None},"device_nodes":[],"trace":{"records":[],"truncated":False}} for m in ("native","common","landlock_only","seccomp_only","full")]}
+
 assert controller.verify_capability(receipt)
 fails(lambda:controller.verify_capability({**receipt,"model_loaded":True}))
 fails(lambda:controller.verify_capability({**receipt,"global_mounted":True}))
