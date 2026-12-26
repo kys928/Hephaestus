@@ -1,0 +1,45 @@
+name: Anvil CPU Serverless feasibility read-only inventory
+on:
+  push:
+    branches: [repair/anvil-split-adapter-diagnostic-20261226]
+    paths: [.github/workflows/anvil-cpu-serverless-inventory-20261226.yml]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Discover existing endpoints and CPU catalog using GET only
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: |
+          python -u - <<'PY'
+          import json,os
+          from urllib.request import urlopen
+          from hephaestus.providers.runpod.cost_intelligence import ReadOnlyRunPodPricing
+          base="https://api.runpod.io";p=ReadOnlyRunPodPricing(bearer_token=os.environ["RUNPOD_API_KEY"])
+          with urlopen(base+"/v2/openapi.json",timeout=10) as r:spec=json.load(r)
+          routes=[route for route,v in spec["paths"].items() if "get" in v and ("serverless" in route or "cpu" in route.lower())]
+          print("DOCUMENTED_READ_ROUTES="+json.dumps(routes))
+          def get(route):
+              return p._request(base+(route if route.startswith("/v2/") else "/v2"+route),"GET",None)
+          list_route=next((x for x in routes if x in ("/v2/serverless","/serverless")),None)
+          if list_route:
+              data=get(list_route)
+              rows=data if isinstance(data,list) else next((data[k] for k in ("endpoints","items","data","serverless") if isinstance(data.get(k),list)),[])
+              print("SERVERLESS_LIST_RESPONSE_KEYS="+json.dumps(list(data) if isinstance(data,dict) else ["list"]))
+              print("SERVERLESS_ENDPOINTS="+json.dumps([{"id":x.get("id"),"name":x.get("name"),"type":x.get("type"),"cpu":x.get("cpu"),"gpu":bool(x.get("gpu")),"workers":x.get("workers"),"timeout":x.get("timeout"),"global_mount":x.get("mounts",{}).get("global") if isinstance(x.get("mounts"),dict) else None,"image":x.get("image")} for x in rows]))
+          for route in routes:
+              if "catalog" in route and "cpu" in route.lower() and "{" not in route:
+                  try:
+                      data=get(route)
+                      print("CPU_CATALOG="+json.dumps(data)[:12000])
+                  except Exception as e:print("CPU_CATALOG_UNAVAILABLE="+type(e).__name__)
+          account=p.account();print("ACCOUNT_READ_ONLY="+json.dumps({"balance_usd":str(account.credit_balance_usd),"ongoing_hourly_usd":str(account.already_spending_usd_per_hour),"autopay_enabled":account.autopay_enabled}))
+          print("MUTATIONS=0; STARTS=0")
+          PY
