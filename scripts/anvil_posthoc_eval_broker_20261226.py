@@ -41,8 +41,9 @@ class Broker:
         live=self.bound.readonly_admission(scope)
         if validate_admission(scope,now=now(),watchdog=self.read("grant"),live=live)!=admitted:
             raise PermissionError("live admission changed")
-        self.box.consume_allocation(scope["allocation_ref"],{"scope":scope,"admission":admitted})
-        return self.box.allocation_intent(scope["allocation_ref"])=={"scope":scope,"admission":admitted}
+        intent={"schema":"anvil.first-live-allocation-intent.v1","plan_ref":scope["allocation_ref"],"activation":self.bound.identity.marker,"scope":scope,"admission":admitted}
+        self.box.consume_allocation(scope["allocation_ref"],intent)
+        return self.box.allocation_intent(scope["allocation_ref"])==intent
     def retain_verified(self,name,packet):
         store=FileSystemArtifactStore(self.root/"artifacts")
         r=store.put_bytes(canonical(packet),media_type="application/json").artifact_ref
