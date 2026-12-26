@@ -8,6 +8,8 @@ from hashlib import sha256
 from hephaestus.schemas.anvil_ctde import canonical,digest
 MAX=32*1024*1024
 STAGES={"base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","cuda_probe","frozen_actor_setup","paired_rollout","retention"} | {"adapter_"+r+"_"+p for r in ("judge","diagnosis","planner","controller","evaluator") for p in ("open","copy","verified")}
+def proc_guard_proof(guard):
+    return guard.get("global_open_read_write_denied") is True and guard.get("proc_task_write_scope")=="self_numeric_task_only" and guard.get("proc_task_write_mask")==(1<<1|1<<14) and guard.get("proc_thread_comm_verified") is True
 def remaining(deadline):return (deadline-datetime.now(timezone.utc)).total_seconds()
 def write_packet(path,raw):
     if len(raw)>MAX:raise ValueError("private packet ceiling")
@@ -16,7 +18,7 @@ def write_packet(path,raw):
 def infer_child(staged,work,deadline,stage_ref,preflight_path,preflight_ref):
     from anvil_posthoc_split_worker_20261226 import infer
     proof=json.loads(Path(preflight_path).read_bytes())
-    if digest(proof)!=preflight_ref or proof.get("schema")!="anvil.early-cuda-admission.v1" or proof.get("scalar_probe") is not True or proof.get("model_loaded") is not False or proof["guard"].get("global_open_read_write_denied") is not True:
+    if digest(proof)!=preflight_ref or proof.get("schema")!="anvil.early-cuda-admission.v1" or proof.get("scalar_probe") is not True or proof.get("model_loaded") is not False or not proc_guard_proof(proof["guard"]):
         raise PermissionError("early CUDA proof differs")
     # Guard is applied inside infer before torch or the model loader runs.
     os.environ.update(HOME=str(work),TMPDIR=str(work),XDG_CACHE_HOME=str(work/"cache"),
@@ -75,7 +77,7 @@ def coordinator(root,deadline):
     preflight_deadline=min(deadline-timedelta(minutes=12),datetime.now(timezone.utc)+timedelta(minutes=3))
     process(["--preflight","--root",str(pre),"--deadline",preflight_deadline.isoformat()],preflight_deadline,pre_event)
     proof=json.loads((pre/"preflight.json").read_bytes())
-    if not preflight_ref or digest(proof)!=preflight_ref or proof.get("scalar_probe") is not True or proof.get("model_loaded") is not False or proof["guard"].get("global_open_read_write_denied") is not True:
+    if not preflight_ref or digest(proof)!=preflight_ref or proof.get("scalar_probe") is not True or proof.get("model_loaded") is not False or not proc_guard_proof(proof["guard"]):
         raise PermissionError("early CUDA admission missing or failed")
     print("ANVIL_EVAL_STAGE_EVIDENCE="+json.dumps({"phase":"early_cuda_admission","bytes":len((pre/"preflight.json").read_bytes()),"files":1,"seconds":round(monotonic()-preflight_started,3),"receipt_ref":preflight_ref}),flush=True)
     stage_ref=None
