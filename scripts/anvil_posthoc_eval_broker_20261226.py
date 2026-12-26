@@ -1,7 +1,8 @@
 """Private journal broker for inference controller and independently running watchdog."""
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
-import json,os,time
+import json,os,time,base64
+from hashlib import sha256
 from urllib.request import Request,urlopen
 from hephaestus.storage.filesystem import FileSystemArtifactStore
 from hephaestus.storage.verified import read_verified_json
@@ -19,12 +20,12 @@ def active_job(name):
 
 class Broker:
     def __init__(self,box,root,bound,*,mode):
-        self.box=box;self.root=Path(root);self.bound=bound;self.mode=mode
+        self.box=box;self.root=Path(root);self.bound=bound;self.mode=mode;self.retained=0
     def read(self,name):
-        try:return self.box.read_message(name)
+        try:return self.box.read_message({'scope':'watchdog-create-request','grant':'watchdog-create-grant','terminal':'terminal-request','abort':'watchdog-abort','review':'terminal-review'}.get(name,name))
         except FileNotFoundError:return None
     def watchdog_grant(self,scope):
-        self.box.publish_message("scope",scope)
+        self.box.publish_message("watchdog-create-request",scope)
         while now()<datetime.fromisoformat(scope["work_deadline"]):
             answer=self.read("grant")
             if answer is not None:return answer
@@ -46,22 +47,30 @@ class Broker:
         return self.box.allocation_intent(scope["allocation_ref"])==intent
     def retain_verified(self,name,packet):
         store=FileSystemArtifactStore(self.root/"artifacts")
-        r=store.put_bytes(canonical(packet),media_type="application/json").artifact_ref
-        self.box.retain(r,store)
-        if read_verified_json(self.box,r)!=packet:return False
-        self.box.publish_message("artifact-"+name,{"ref":r})
+        raw=canonical(packet)
+        if len(raw)>32*1024*1024:raise ValueError("private packet ceiling")
+        refs=[];restored=bytearray()
+        for i in range(0,len(raw),1024*1024):
+            chunk={"base64":base64.b64encode(raw[i:i+1024*1024]).decode()}
+            r=store.put_bytes(canonical(chunk),media_type="application/json").artifact_ref
+            self.box.retain(r,store)
+            got=read_verified_json(self.box,r)
+            restored.extend(base64.b64decode(got["base64"],validate=True));refs.append(r)
+        if bytes(restored)!=raw:return False
+        self.box.publish_message(f"telemetry-{self.retained:06d}",{"name":name,"sha256":sha256(raw).hexdigest(),"chunks":refs,"bytes":len(raw)})
+        self.retained+=1
         return True
-    def publish_terminal(self,row):self.box.publish_message("terminal",row)
+    def publish_terminal(self,row):self.box.publish_message("terminal-request",row)
     def publish_independent_grant(self,scope):
         if self.mode!="watchdog":raise PermissionError("not independent watchdog")
         j=active_job("watchdog");c=active_job("controller")
         if scope["controller_run_id"]!=str(c["id"]):raise PermissionError("controller identity differs")
         grant={"scope_ref":ref(scope),"independent":True,"state":"armed","run_id":str(j["id"])}
         validate_admission(scope,now=now(),watchdog=grant,live=self.bound.readonly_admission(scope))
-        self.box.publish_message("grant",grant)
+        self.box.publish_message("watchdog-create-grant",grant)
     def read_terminal(self,scope):return self.read("terminal")
     def publish_abort(self,scope):
-        if self.read("abort") is None:self.box.publish_message("abort",{"scope_ref":ref(scope),"reason":"independent_observation_failed"})
+        if self.read("abort") is None:self.box.publish_message("watchdog-abort",{"scope_ref":ref(scope),"reason":"independent_observation_failed"})
     def abort_requested(self,scope):return self.read("abort") is not None
-    def publish_review(self,review):self.box.publish_message("review",review)
+    def publish_review(self,review):self.box.publish_message("terminal-review",review)
     def wait_bounded(self):time.sleep(3)
