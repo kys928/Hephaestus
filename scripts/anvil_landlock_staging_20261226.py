@@ -80,11 +80,12 @@ def _seccomp_library():
     lib.seccomp_load.argtypes=[C.c_void_p];lib.seccomp_load.restype=C.c_int
     lib.seccomp_release.argtypes=[C.c_void_p]
     return lib
-def _metadata_filter(lib):
+def _metadata_filter(lib,*,inference=False):
     ctx=lib.seccomp_init(SCMP_ACT_ALLOW)
     if not ctx:raise PermissionError("seccomp init failed")
     try:
         for name in DENY_SYSCALLS:
+            if inference and name in ('ioctl','fcntl','flock'):continue
             nr=lib.seccomp_syscall_resolve_name(name.encode())
             if nr<0:nr=X86_FALLBACK.get(name,-1)
             if nr<0:raise PermissionError("unknown mandatory blocked syscall: "+name)
@@ -133,3 +134,57 @@ def restrict_staging(scratch,source,*,runtime_ro=(),runtime_exec=(),require_moun
     _metadata_filter(lib)
     return {"landlock_abi":version,"handled_fs_mask":HANDLED,"metadata_blocked":True,
             "source_read_only_domain":True,"scratch_write_domain":True,"gpu_ioctls_allowed":False}
+
+def restrict_inference(scratch,forbidden_global,*,runtime_ro=(),runtime_exec=(),require_mount=True,require_gpu=True):
+    """Separate, fresh inference child. Global is not granted any read,
+    execute or write rule; it has no inherited FD from the staging process.
+    Device ioctls can operate only on explicitly admitted runtime/device files.
+    The metadata-syscall filter remains mandatory globally.
+    """
+    scratch=_canonical(scratch);source=_canonical(forbidden_global)
+    if scratch==source or scratch in source.parents or source in scratch.parents:
+        raise PermissionError("source and scratch overlap")
+    if scratch.stat().st_mode&0o077:raise PermissionError("private scratch required")
+    if require_mount and (not os.path.ismount(source) or scratch.stat().st_dev==source.stat().st_dev):
+        raise PermissionError("source mount must be separate from scratch device")
+    for p in scratch.rglob("*"):
+        if p.is_symlink() or p.is_file() and p.stat().st_nlink!=1:raise PermissionError("staged local alias denied")
+        if p.stat().st_dev!=scratch.stat().st_dev:raise PermissionError("nested mount in local scratch")
+    read_dirs=[_canonical(p) for p in runtime_ro];exec_dirs=[_canonical(p) for p in runtime_exec]
+    for p in read_dirs+exec_dirs:
+        if p==scratch or p in scratch.parents or scratch in p.parents or p==source or p in source.parents or source in p.parents:
+            raise PermissionError("allowlist overlaps source or scratch")
+    gpu=[]
+    for p in sorted(Path("/dev").glob("nvidia*")):
+        if p.is_symlink():raise PermissionError("linked GPU device denied")
+        if stat.S_ISCHR(p.stat().st_mode):gpu.append(p)
+        elif p.name=="nvidia-caps" and p.is_dir():
+            for child in sorted(p.glob("nvidia-cap*")):
+                if child.is_symlink() or not stat.S_ISCHR(child.stat().st_mode):raise PermissionError("unexpected GPU cap device")
+                gpu.append(child)
+    if require_gpu and (Path("/dev/nvidia0") not in gpu or Path("/dev/nvidiactl") not in gpu):
+        raise PermissionError("exact local GPU devices missing")
+    version=abi_version()
+    if version<3:raise PermissionError("Landlock ABI >=3 required")
+    lib=_seccomp_library()
+    hard=resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    if hard==resource.RLIM_INFINITY or hard>10**7:raise PermissionError("unsafe fd ceiling")
+    os.closerange(3,int(hard))
+    if LIBC.prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)!=0:raise PermissionError("no_new_privs unavailable")
+    attr=Ruleset(HANDLED);fd=_sys(SYS_CREATE,C.byref(attr),C.c_size_t(C.sizeof(attr)),C.c_uint(0))
+    try:
+        _rule(fd,scratch,SCRATCH)
+        for p in read_dirs:_rule(fd,p,READONLY)
+        for p in exec_dirs:_rule(fd,p,RUNTIME_READ)
+        # Listing devices is allowed, but regular-file reads/writes require an
+        # exact rule; no broad /dev write rule or /dev/shm write grant.
+        _rule(fd,Path("/dev"),READ_DIR)
+        for p in gpu:_rule(fd,p,READ|WRITE)
+        for name,access in (("null",READ|WRITE),("zero",READ),("random",READ),("urandom",READ)):
+            p=Path("/dev")/name
+            if p.exists() and stat.S_ISCHR(p.stat().st_mode):_rule(fd,p,access)
+        _sys(SYS_RESTRICT,C.c_int(fd),C.c_uint(0))
+    finally:os.close(fd)
+    _metadata_filter(lib,inference=True)
+    return {"landlock_abi":version,"handled_fs_mask":HANDLED,"metadata_blocked":True,
+            "global_open_read_write_denied":True,"scratch_write_domain":True,"gpu_device_count":len(gpu)}
