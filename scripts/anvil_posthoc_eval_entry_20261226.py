@@ -68,6 +68,7 @@ def coordinator(root,deadline):
             if not re.fullmatch(r"sha256:[a-f0-9]{64}",value) or preflight_ref:raise PermissionError("early receipt differs")
             preflight_ref=value
         elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
+        elif line.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC=") and len(line)<4096:print(line,flush=True)
         elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
     from time import monotonic
     preflight_started=monotonic()
@@ -86,6 +87,7 @@ def coordinator(root,deadline):
             stage_ref=value
         elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
         elif line.startswith(("ANVIL_EVAL_ADAPTER_FAILURE=","ANVIL_EVAL_STAGE_EVIDENCE=")) and len(line)<4096:print(line,flush=True)
+        elif line.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC=") and len(line)<4096:print(line,flush=True)
         elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
     # Preserve a minimum eight-minute inference window; no futile model
     # load if transfer consumed the complete work lease.
@@ -110,6 +112,7 @@ def coordinator(root,deadline):
             if sha256(raw).hexdigest()!=ref or len(completed)!=2:raise PermissionError("paired result signal differs")
             write_packet(out/"result.json",raw);print(line,flush=True)
         elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
+        elif line.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC=") and len(line)<4096:print(line,flush=True)
         elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
     print("ANVIL_EVAL_STAGE=inference_child_start",flush=True)
     process(["--infer","--root",str(work),"--staged",str(staged),"--stage-ref",stage_ref,"--preflight-path",str(pre/"preflight.json"),"--preflight-ref",preflight_ref,"--deadline",deadline.isoformat()],deadline,infer_event)
