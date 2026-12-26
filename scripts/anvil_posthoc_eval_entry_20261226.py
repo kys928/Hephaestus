@@ -1,70 +1,102 @@
-"""Capability-only probe: no ML imports, no model files, no Global writes."""
-import argparse,json,os,platform,subprocess,sys,stat
+"""Fixed coordinator for isolated staging and separate local-only inference.
+No model imports in coordinator, no provider credentials, no Global mutation.
+"""
+import argparse,json,os,re,subprocess,sys,threading
+from datetime import datetime,timezone,timedelta
 from pathlib import Path
-from datetime import datetime,timezone
 from hashlib import sha256
-GLOBAL=Path("/workspace-global")
-def canonical(x):return json.dumps(x,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()
-def classify(raw):
-    t=raw.decode("utf-8",errors="replace").lower()
-    for mark,label in (("operation not permitted","operation_not_permitted"),("permission denied","permission_denied"),("not found","command_not_found"),("not a mount point","not_mountpoint"),("invalid argument","invalid_argument"),("read-only file system","read_only_filesystem")):
-        if mark in t:return label
-    return "nonzero_unclassified"
-def invoke(name,cmd,*,timeout=12):
+from hephaestus.schemas.anvil_ctde import canonical,digest
+MAX=32*1024*1024
+STAGES={"base_stage","trained_stage","adapter_stage","cuda_probe","frozen_actor_setup","paired_rollout","retention"}
+def remaining(deadline):return (deadline-datetime.now(timezone.utc)).total_seconds()
+def write_packet(path,raw):
+    if len(raw)>MAX:raise ValueError("private packet ceiling")
+    with path.open("xb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
+    if path.read_bytes()!=raw:raise RuntimeError("packet readback differs")
+def infer_child(staged,work,deadline,stage_ref):
+    from anvil_posthoc_split_worker_20261226 import infer
+    # Guard is applied inside infer before torch or the model loader runs.
+    os.environ.update(HOME=str(work),TMPDIR=str(work),XDG_CACHE_HOME=str(work/"cache"),
+        HF_HOME=str(work/"hf"),TRITON_CACHE_DIR=str(work/"triton"),TORCH_HOME=str(work/"torch"),
+        HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",PYTHONDONTWRITEBYTECODE="1")
+    # work must be empty at guard admission; evidence is created only on first row.
+    evidence=work/"evidence"
+    def retain(row):
+        evidence.mkdir(mode=0o700,exist_ok=True)
+        packet={"row_ref":digest(row),"row":row};name=packet["row_ref"][7:]+".json"
+        write_packet(evidence/name,canonical(packet))
+        print("ANVIL_EVAL_ROW="+name,flush=True)
+        return True
+    result=infer(staged,work,deadline,stage_ref,retain)
+    evidence.mkdir(mode=0o700,exist_ok=True)
+    data=canonical(result);write_packet(evidence/"result.json",data)
+    print("ANVIL_EVAL_RESULT="+sha256(data).hexdigest(),flush=True)
+def stage_child(root,deadline):
+    from anvil_posthoc_split_worker_20261226 import stage
+    os.environ.update(HOME=str(root),TMPDIR=str(root),PYTHONDONTWRITEBYTECODE="1",
+                      HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1")
+    stage(root,deadline)
+def process(args,deadline,on_line):
+    if remaining(deadline)<=0:raise TimeoutError("child deadline expired")
+    p=subprocess.Popen([sys.executable,"-u",str(Path(__file__).resolve()),*args],
+        stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,close_fds=True)
+    timer=threading.Timer(max(0,remaining(deadline)),p.kill);timer.daemon=True;timer.start()
     try:
-        p=subprocess.run(cmd,capture_output=True,timeout=timeout,check=False)
-        return {"step":name,"exit_code":p.returncode,"reason":None if p.returncode==0 else classify(p.stderr)},p.stdout
-    except (OSError,subprocess.TimeoutExpired) as e:
-        return {"step":name,"exit_code":None,"reason":type(e).__name__},b""
-def check_ro(p):
-    opts=[]
-    for line in Path("/proc/self/mountinfo").read_text().splitlines():
-        bits=line.split()
-        if len(bits)>6 and bits[4]==str(p):opts=bits[5].split(",")
-    return {"readonly":bool(os.statvfs(p).f_flag & os.ST_RDONLY),"mountinfo_readonly":"ro" in opts}
-def inside(root):
-    steps=[]
-    def run(name,cmd):
-        row,_=invoke(name,cmd);steps.append(row);return row["exit_code"]==0
-    a=root/"scratch-source";b=root/"scratch-bind";c=root/"global-bind"
-    for p in (a,b,c):p.mkdir(mode=0o700,exist_ok=False)
-    (a/"fixture").write_text("local scratch only")
-    if run("local_bind",["mount","--bind",str(a),str(b)]) and run("local_remount_ro",["mount","-o","remount,bind,ro",str(b)]):
-        steps.append({"step":"local_ro_flags",**check_ro(b)})
-    else:
-        print(json.dumps(steps),flush=True);return
-    if not steps[-1]["readonly"] or not steps[-1]["mountinfo_readonly"]:
-        print(json.dumps(steps),flush=True);return
-    steps.append({"step":"global_source_mount_exists","is_mount":os.path.ismount(GLOBAL)})
-    if steps[-1]["is_mount"] and run("global_bind",["mount","--bind",str(GLOBAL),str(c)]) and run("global_remount_ro",["mount","-o","remount,bind,ro",str(c)]):
-        st=os.stat(GLOBAL);target=os.stat(c)
-        steps.append({"step":"global_ro_flags",**check_ro(c),"same_device_inode":(st.st_dev,st.st_ino)==(target.st_dev,target.st_ino)})
-    print(json.dumps(steps),flush=True)
-def run(root,deadline):
-    if deadline.tzinfo is None or deadline<=datetime.now(timezone.utc):raise PermissionError("expired capability lease")
+        for line in p.stdout:
+            if len(line)>MAX:raise ValueError("child line ceiling")
+            on_line(line.decode("utf-8",errors="replace").strip())
+        code=p.wait(timeout=10)
+        if code!=0:raise RuntimeError("isolated child failed")
+    finally:
+        timer.cancel()
+        if p.poll() is None:p.kill();p.wait(timeout=10)
+def coordinator(root,deadline):
     root=Path(root)
     if root.resolve()!=root or root.stat().st_mode&0o077:raise PermissionError("private scratch required")
-    evidence=root/"evidence";evidence.mkdir(mode=0o700,exist_ok=False)
-    caps={k:v.strip() for line in Path("/proc/self/status").read_text().splitlines() if ":" in line for k,v in [line.split(":",1)] if k in ("CapEff","CapBnd","NoNewPrivs","Seccomp")}
-    remaining=(deadline-datetime.now(timezone.utc)).total_seconds()
-    if remaining<75:raise TimeoutError("insufficient test/retention lease")
-    step,stdout=invoke("private_mount_namespace",["unshare","--mount","--propagation","private",sys.executable,str(Path(__file__).resolve()),"--inside","--root",str(root)],timeout=min(65,remaining-10))
-    steps=[step]
-    if step["exit_code"]==0:
-        try:steps.extend(json.loads(stdout))
-        except (ValueError,TypeError):steps.append({"step":"inner_receipt","exit_code":None,"reason":"invalid_json"})
-    global_step=next((x for x in steps if x.get("step")=="global_ro_flags"),{})
-    result={"schema":"anvil.capability-smoke.v1","purpose":"read_only_mount_capability","uid":os.getuid(),"kernel":platform.release(),"process_capabilities":caps,"steps":steps,
-        "read_only_global_supported":global_step.get("readonly") is True and global_step.get("mountinfo_readonly") is True and global_step.get("same_device_inode") is True,
-        "model_loaded":False,"inference_executed":False,"training_executed":False,"global_write_attempted":False}
-    raw=canonical(result)
-    with (evidence/"result.json").open("xb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
-    if (evidence/"result.json").read_bytes()!=raw:raise RuntimeError("local diagnostic readback differs")
-    print("ANVIL_EVAL_RESULT="+sha256(raw).hexdigest(),flush=True)
+    staged=root/"staged";work=root/"inference";out=root/"evidence"
+    for p in (staged,work,out):p.mkdir(mode=0o700,exist_ok=False)
+    stage_ref=None
+    def stage_event(line):
+        nonlocal stage_ref
+        if line.startswith("ANVIL_EVAL_STAGE_RECEIPT="):
+            value=line.split("=",1)[1]
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}",value) or stage_ref:raise PermissionError("stage ref differs")
+            stage_ref=value
+        elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
+        elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
+    # Preserve a minimum eight-minute inference window; no futile model
+    # load if transfer consumed the complete work lease.
+    stage_deadline=deadline-timedelta(minutes=8)
+    process(["--stage","--root",str(staged),"--deadline",stage_deadline.isoformat()],stage_deadline,stage_event)
+    if not stage_ref or digest(json.loads((staged/"stage_receipt.json").read_bytes()))!=stage_ref:raise PermissionError("stage receipt absent")
+    completed=[]
+    def infer_event(line):
+        if line.startswith("ANVIL_EVAL_ROW="):
+            name=line.split("=",1)[1]
+            if not re.fullmatch(r"[a-f0-9]{64}\.json",name) or name in completed:raise PermissionError("row signal differs")
+            path=work/"evidence"/name
+            if path.resolve(strict=True)!=path or path.is_symlink() or path.stat().st_size>MAX:raise PermissionError("row path differs")
+            raw=path.read_bytes();packet=json.loads(raw)
+            if packet["row_ref"]!=digest(packet["row"]) or name!=packet["row_ref"][7:]+".json":raise PermissionError("row hash differs")
+            write_packet(out/name,raw);completed.append(name);print(line,flush=True)
+        elif line.startswith("ANVIL_EVAL_RESULT="):
+            ref=line.split("=",1)[1];path=work/"evidence"/"result.json"
+            if path.resolve(strict=True)!=path or path.is_symlink() or path.stat().st_size>MAX:raise PermissionError("result path differs")
+            raw=path.read_bytes()
+            if sha256(raw).hexdigest()!=ref or len(completed)!=2:raise PermissionError("paired result signal differs")
+            write_packet(out/"result.json",raw);print(line,flush=True)
+        elif line.startswith("ANVIL_EVAL_STAGE=") and line.split("=",1)[1] in STAGES:print(line,flush=True)
+        elif line.startswith("ANVIL_EVAL_EXCEPTION=") and re.fullmatch(r"ANVIL_EVAL_EXCEPTION=[A-Za-z_]{1,60}",line):print(line,flush=True)
+    process(["--infer","--root",str(work),"--staged",str(staged),"--stage-ref",stage_ref,"--deadline",deadline.isoformat()],deadline,infer_event)
+    if len(completed)!=2 or not (out/"result.json").is_file():raise PermissionError("paired evidence missing")
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--root",required=True);p.add_argument("--deadline");p.add_argument("--inside",action="store_true");x=p.parse_args()
-    if x.inside:inside(Path(x.root))
-    else:
-        try:run(x.root,datetime.fromisoformat(x.deadline))
-        except Exception as e:
-            print("ANVIL_EVAL_EXCEPTION="+type(e).__name__,flush=True);raise SystemExit(1) from None
+    p=argparse.ArgumentParser();p.add_argument("--root",required=True);p.add_argument("--deadline",required=True)
+    p.add_argument("--stage",action="store_true");p.add_argument("--infer",action="store_true");p.add_argument("--staged");p.add_argument("--stage-ref")
+    x=p.parse_args();d=datetime.fromisoformat(x.deadline)
+    try:
+        if x.stage and not x.infer:stage_child(x.root,d)
+        elif x.infer and not x.stage:infer_child(x.staged,x.root,d,x.stage_ref)
+        elif not x.stage and not x.infer:coordinator(x.root,d)
+        else:raise PermissionError("invalid mode")
+    except Exception as e:
+        print("ANVIL_EVAL_EXCEPTION="+type(e).__name__,flush=True);raise SystemExit(1) from None
