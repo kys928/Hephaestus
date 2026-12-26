@@ -9,7 +9,7 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from hashlib import sha256
 import json
-PLAN_REF="sha256:"+sha256(b"anvil.capability-smoke.v1:private-unshare-local-bind-global-bind-ro:no-model-no-writes").hexdigest()
+PLAN_REF="sha256:"+sha256(b"anvil.capability-smoke.v1:landlock-abi3-seccomp-staging-only:no-model-no-writes").hexdigest()
 GLOBAL="cmw51pjsk000007l9a0mv1jga"
 SKU="NVIDIA RTX PRO 6000 Blackwell Server Edition"
 RATE=Decimal("2.80")
