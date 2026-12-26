@@ -1,6 +1,6 @@
 """Actual subprocess handoff regression with mocked single-GPU admission.
 No actual GPU, no model files; real Landlock on distinct fixture mount."""
-import argparse,json,os,sys,tempfile
+import argparse,json,os,sys,tempfile,io,contextlib
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 from hashlib import sha256
@@ -16,7 +16,9 @@ def child(x):
     root=Path(x.root);source=Path(os.environ["ANVIL_FIXTURE_FILE"])
     if x.preflight:
         if os.environ.get("ANVIL_FIXTURE_FAIL")=="1":
-            print("ANVIL_EVAL_STAGE=inference_preflight_guard_start");print("ANVIL_EVAL_EXCEPTION=PermissionError");raise SystemExit(1)
+            print("ANVIL_EVAL_STAGE=inference_preflight_cuda")
+            print("ANVIL_EVAL_CUDA_DIAGNOSTIC="+json.dumps({"step":"cuda_device_count","exception":"PermissionError","errno":13,"path":"/dev/nvidia-uvm","observed":{"logical_devices":0},"hints":["permission denied"]}))
+            print("ANVIL_EVAL_EXCEPTION=PermissionError");raise SystemExit(1)
         guard=restrict_inference(root,MOUNT,require_gpu=False)
         fail(lambda:source.read_text())
         devices=validate_gpu_paths(["/dev/nvidia7","/dev/nvidiactl","/dev/nvidia-uvm"])
@@ -74,9 +76,13 @@ def parent():
             assert json.loads((Path(root)/"evidence/result.json").read_bytes())["fixture"]=="paired"
         calls.clear();os.environ["ANVIL_FIXTURE_FAIL"]="1"
         with tempfile.TemporaryDirectory() as root:
-            try:entry.coordinator(Path(root),datetime.now(timezone.utc)+timedelta(minutes=20))
-            except RuntimeError:pass
-            else:raise AssertionError("failed preflight admitted staging")
+            observed=io.StringIO()
+            with contextlib.redirect_stdout(observed):
+                try:entry.coordinator(Path(root),datetime.now(timezone.utc)+timedelta(minutes=20))
+                except RuntimeError:pass
+                else:raise AssertionError("failed preflight admitted staging")
+            lines=[ln for ln in observed.getvalue().splitlines() if ln.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC=")]
+            assert len(lines)==1 and json.loads(lines[0].split("=",1)[1])["errno"]==13
             assert calls==["--preflight"]
         assert source.read_text()=="fixture source"
     finally:
