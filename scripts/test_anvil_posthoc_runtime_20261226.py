@@ -100,3 +100,18 @@ validate_request_schema(request_body,identity)
 import anvil_posthoc_eval_live_20261226 as live_entry
 assert not (live_entry.ROOT/live_entry.APPROVAL).exists() and not (live_entry.ROOT/live_entry.WORKFLOW).exists()
 print("PASS: live public REST request schema, inactive activation, no provider mutation")
+
+from anvil_posthoc_eval_provider_20261226 import BoundProvider
+class IntentBox:
+    def allocation_intent(self,ref):return {"fixture":"consumed"}
+class ProviderFixture:
+    def _create_pod(self,body,*,operation_id,gpu_type_ids):
+        assert operation_id==identity.marker # SDK hashes marker, not operation digest
+        from hephaestus.storage.verified import canonical_bytes
+        key=sha256(canonical_bytes(["https://api.runpod.io/v2","cviwpryzao",operation_id])).hexdigest()
+        assert key==identity.operation_id
+        assert body["name"]+"-"+key[:32]==identity.name
+        return {"id":"fixture-pod"}
+binding=BoundProvider(ProviderFixture(),identity,None,IntentBox());binding.body=request_body
+assert binding.create_once({**scope,"allocation_ref":"fixture"},{})=="fixture-pod"
+print("PASS: existing SDK ownership hash and exact provider name binding")
