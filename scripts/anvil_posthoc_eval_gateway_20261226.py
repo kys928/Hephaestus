@@ -1,0 +1,114 @@
+"""Fixed inference-only HTTPS gateway. No provider API or training.
+Deployment must supply a source-hashed bundle; this is not a paid release."""
+import base64, json, os, re, ssl, threading, subprocess, sys
+from pathlib import Path
+from datetime import datetime,timezone
+from hashlib import sha256
+from hmac import compare_digest
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+
+BASE=Path("/opt/anvil-runtime")
+ROOT=Path("/workspace/anvil-posthoc-eval")
+SOURCE="0cac5f6c272a06f4f5a4872507c9bee287ff4cf6"
+BUNDLE_FILES={"anvil_posthoc_eval_20261226.py","anvil_posthoc_eval_worker_20261226.py","anvil_posthoc_eval_entry_20261226.py"}
+MAX=32*1024*1024
+
+def bundle_from_env(env,expected):
+    raw=base64.b64decode(env["ANVIL_EVAL_BUNDLE"],validate=True)
+    if sha256(raw).hexdigest()!=expected:raise PermissionError("worker bundle changed")
+    files=json.loads(raw)
+    if set(files)!=BUNDLE_FILES or not all(isinstance(v,str) for v in files.values()):
+        raise PermissionError("worker bundle roster differs")
+    if len(raw)>100000:raise PermissionError("oversized worker bundle")
+    return files
+
+def mount_command(entry,root,deadline):
+    # No interpolation of dynamic shell commands: paths/deadline are passed
+    # positionally into a constant shell. Only a private bind remount, no
+    # change to underlying Global volume or its files.
+    return ["unshare","--mount","--propagation","private","/bin/bash","-ceu",
+      'mount --bind /workspace-global /workspace-global; mount -o remount,bind,ro /workspace-global; exec "$@"',
+      "anvil-eval",sys.executable,"-u",str(entry),"--root",str(root),"--deadline",deadline.isoformat()]
+
+def child_env(env):
+    keys=("PATH","HOME","LANG","LC_ALL","LD_LIBRARY_PATH","CUDA_HOME","CUDA_PATH","CUDA_VISIBLE_DEVICES","NVIDIA_VISIBLE_DEVICES","NVIDIA_DRIVER_CAPABILITIES","RUNPOD_POD_ID")
+    return {**{k:env[k] for k in keys if k in env},"PYTHONPATH":"/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/opt/anvil-runtime/overlay",
+      "HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","PYTHONDONTWRITEBYTECODE":"1","PYTHONNOUSERSITE":"1"}
+
+class Gateway:
+    def __init__(self,deadline,files,*,root=ROOT,popen=subprocess.Popen):
+        if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=5400:raise PermissionError("lease outside bound")
+        self.deadline=deadline;self.root=root;self.popen=popen;self.lock=threading.Lock()
+        self.state="ready";self.rows=[];self.failure=None;self.result=None
+        root.mkdir(mode=0o700,parents=True,exist_ok=False)
+        # Keep script path separate from model scratch; ROOT calculation of
+        # worker is pinned runtime source unless scripts are written there.
+        self.scripts=BASE/"source/scripts"
+        for name,src in files.items():
+            with (self.scripts/name).open("x") as f:f.write(src)
+
+    def start(self):
+        with self.lock:
+            if self.state!="ready" or datetime.now(timezone.utc)>=self.deadline:return False
+            self.state="running"
+            threading.Thread(target=self._run,daemon=True).start()
+            return True
+
+    def _run(self):
+        proc=None
+        try:
+            proc=self.popen(mount_command(self.scripts/"anvil_posthoc_eval_entry_20261226.py",self.root,self.deadline),
+                env=child_env(os.environ),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+            for raw in proc.stdout:
+                if len(raw)>MAX:raise ValueError("worker output limit")
+                line=raw.decode("utf-8",errors="replace").strip()
+                with self.lock:
+                    if line.startswith("ANVIL_EVAL_ROW="):
+                        name=line.split("=",1)[1]
+                        if not re.fullmatch(r"[a-f0-9]{64}\.json",name) or name in self.rows:raise PermissionError("row receipt invalid")
+                        self.rows.append(name)
+                    elif line.startswith("ANVIL_EVAL_RESULT="):
+                        value=line.split("=",1)[1]
+                        if not re.fullmatch(r"[a-f0-9]{64}",value):raise PermissionError("result receipt invalid")
+                        self.result=value
+            code=proc.wait(timeout=15)
+            with self.lock:self.state="complete" if code==0 and len(self.rows)==2 and self.result else "failed"
+        except Exception as e:
+            with self.lock:self.state="failed";self.failure=type(e).__name__
+        finally:
+            if proc is not None and proc.poll() is None:proc.kill()
+
+    def status(self):
+        with self.lock:return {"state":self.state,"rows":list(self.rows),"result":self.result,"failure":self.failure}
+
+    def artifact(self,name):
+        with self.lock:
+            if name not in self.rows and not(name=="result.json" and self.state=="complete"):
+                raise PermissionError("artifact unavailable")
+        p=self.root/"evidence"/name
+        if p.is_symlink() or not p.is_file() or p.stat().st_size>MAX:raise PermissionError("artifact invalid")
+        data=p.read_bytes()
+        if sha256(data).hexdigest()!=self.result and name=="result.json":raise PermissionError("result digest differs")
+        return data
+
+def handler(gateway,token):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def send_json(self,status,doc):self.send_raw(status,json.dumps(doc,separators=(",",":")).encode())
+        def send_raw(self,status,raw):
+            self.send_response(status);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
+        def auth(self):
+            if compare_digest(self.headers.get("Authorization",""),"Bearer "+token):return True
+            self.send_json(401,{"error":"unauthorized"});return False
+        def do_GET(self):
+            if not self.auth():return
+            if self.path=="/status":self.send_json(200,gateway.status())
+            elif self.path.startswith("/artifact/"):
+                try:self.send_raw(200,gateway.artifact(self.path.removeprefix("/artifact/")))
+                except PermissionError:self.send_json(409,{"error":"not_available"})
+            else:self.send_json(404,{"error":"not_found"})
+        def do_POST(self):
+            if not self.auth():return
+            if self.path!="/start" or self.headers.get("Content-Length","0")!="0":self.send_json(400,{"error":"invalid"});return
+            accepted=gateway.start();self.send_json(202 if accepted else 409,{"accepted":accepted})
+    return H
