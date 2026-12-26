@@ -15,13 +15,13 @@ def fails(fn):
     except (PermissionError,ValueError):return
     raise AssertionError("invalid scope accepted")
 now=datetime.now(timezone.utc)
-scope={"plan_ref":a.PLAN_REF,"global_volume":a.GLOBAL,"gpu":a.SKU,"region":"EUR-IS-1","capability_only":True,"training":False,"promotion":False,"max_allocations":1,
+scope={"plan_ref":a.PLAN_REF,"global_volume":a.GLOBAL,"gpu":a.SKU,"region":"EU-SE-1","capability_only":True,"training":False,"promotion":False,"max_allocations":1,
     "start":now.isoformat(),"hard_deadline":(now+timedelta(minutes=10)).isoformat(),"work_deadline":(now+timedelta(minutes=6)).isoformat(),"controller_run_id":"controller","operation_id":"only-owned"}
 watch={"scope_ref":a.ref(scope),"independent":True,"state":"armed","run_id":"watchdog"}
-live={"region":"EUR-IS-1","global_available":True,"total_hourly_rate_usd":"2.78","balance_usd":"5.00","storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":False}
-assert a.Decimal(a.validate_admission(scope,now=now,watchdog=watch,live=live)["max_cost_usd"])<=a.Decimal("0.47")
+live={"region":"EU-SE-1","global_available":True,"total_hourly_rate_usd":"0.61","balance_usd":"5.00","storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":False}
+assert a.Decimal(a.validate_admission(scope,now=now,watchdog=watch,live=live)["max_cost_usd"])<=a.Decimal("0.11")
 fails(lambda:a.validate_admission(scope,now=now,watchdog={**watch,"independent":False},live=live))
-fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"balance_usd":"1.25"}))
+fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"balance_usd":"1.05"}))
 fails(lambda:a.validate_admission(scope,now=now,watchdog=watch,live={**live,"allocation_consumed":True}))
 class Broker:
     def __init__(self):self.terminal=None;self.consumed=False
@@ -54,14 +54,14 @@ files={n:"fixture" for n in gw.BUNDLE_FILES};raw=json.dumps(files).encode()
 assert len(files)==2 and gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},sha256(raw).hexdigest())==files
 fails(lambda:gw.bundle_from_env({"ANVIL_EVAL_BUNDLE":base64.b64encode(raw).decode()},"wrong"))
 assert "ANVIL_EVAL_TOKEN" not in gw.child_env({"ANVIL_EVAL_TOKEN":"secret","RUNPOD_API_KEY":"secret"})
-receipt={"schema":"anvil.capability-smoke.v1","purpose":"read_only_mount_capability","mechanism":"landlock_abi3_plus_seccomp_staging_only","model_loaded":False,"inference_executed":False,"training_executed":False,"global_write_attempted":False,"steps":[{"step":"guard_failed","exception":"PermissionError","errno":1}],"read_only_global_supported":False}
+receipt={"schema":"anvil.capability-smoke.v1","purpose":"read_only_mount_capability","mechanism":"landlock_adapter_inventory_only","model_loaded":False,"inference_executed":False,"training_executed":False,"global_write_attempted":False,"steps":[{"step":"guard_failed","exception":"PermissionError","errno":1}],"read_only_global_supported":False,"roles_probed":0,"roles_verified":0}
 assert controller.verify_capability(receipt)
 fails(lambda:controller.verify_capability({**receipt,"model_loaded":True}))
 fails(lambda:controller.verify_capability({**receipt,"mechanism":"old_unshare"}))
 identity=EvalIdentity("a"*40)
 request_body=request(scope,identity,"a"*64,{"ANVIL_TLS_CERT_B64":"fixture","ANVIL_TLS_KEY_B64":"fixture"})
 assert request_body["gpu"]=={"id":a.SKU,"count":1} and request_body["image"]==IMAGE
-assert request_body["dataCenterIds"]==["EUR-IS-1"] and request_body["mounts"]=={"global":[{"volumeId":a.GLOBAL,"path":"/workspace-global"}]}
+assert request_body["dataCenterIds"]==["EU-SE-1"] and request_body["mounts"]=={"global":[{"volumeId":a.GLOBAL,"path":"/workspace-global"}]}
 validate_request_schema(request_body,identity)
 class IntentBox:
     def allocation_intent(self,ref):return {"fixture":"consumed"}
