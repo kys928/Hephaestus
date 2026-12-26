@@ -1,0 +1,21 @@
+{
+  "schema": "anvil.posthoc-eval-activation.v1",
+  "authorized": true,
+  "plan_ref": "sha256:a46bb47cd9d1696e4765bc512cc0659b7a1ab7971f37ee2cbb291d2a4db5fc45",
+  "allocation_ref": "sha256:f63d36408b1eb7589f69f967c07d341946feb6078db1d78c5ed596de64b8dfec",
+  "region": "EU-NL-1",
+  "qualified_source": "814eac9db729dcc16780a6d5e143074267ac6924",
+  "cpu_run_id": 51949801795,
+  "image_run_id": 51949801779,
+  "scope": {
+    "maximum_cost_usd": "4.20",
+    "maximum_hourly_usd": "2.80",
+    "lease_seconds": 5400,
+    "maximum_allocations": 1,
+    "global_volume": "cmw51pjsk000007l9a0mv1jga",
+    "training": false,
+    "promotion": false,
+    "minimum_storage_reserve_usd": "1.00",
+    "maximum_rows": 2
+  }
+}
