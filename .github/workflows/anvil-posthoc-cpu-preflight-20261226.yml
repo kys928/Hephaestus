@@ -1,7 +1,7 @@
 name: Anvil posthoc CPU preflight
 on:
   push:
-    branches: [diagnostic/anvil-landlock-capability-20261226]
+    branches: [repair/anvil-adapter-only-probe-20261226]
     paths: ['.github/workflows/anvil-posthoc-cpu-preflight-20261226.yml', '.github/workflows/anvil-posthoc-image-preflight-20261226.yml', 'scripts/anvil_posthoc_eval_*', 'scripts/test_anvil_posthoc_*', 'docs/operations/anvil-posthoc-live-20261226.yml']
   workflow_dispatch:
 permissions:
@@ -25,4 +25,5 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -q -e '.[s3,independent-certification]' numpy==2.3.5 jsonschema==4.25.1
       - run: python scripts/test_anvil_landlock_staging_20261226.py
+      - run: python scripts/test_anvil_adapter_only_probe_20261226.py
       - run: python scripts/test_anvil_posthoc_runtime_20261226.py
