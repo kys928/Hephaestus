@@ -24,3 +24,8 @@ try:h.run_frozen(plan,registry,Actor,lambda c,a:False,lambda row:True)
 except PermissionError:pass
 else:raise AssertionError("lease bypass")
 print("PASS: 84 replays, 72 paired ties, partial reporting, duplicate rejection, lease rejection", h.digest(plan))
+
+prefix=[]
+partial=h.run_frozen(plan,registry,Actor,lambda c,a:True,lambda row:prefix.append(row) is None,maximum_rows=2)
+assert [r["arm"] for r in prefix]==["original","trained"] and partial["reports"]["trained"]["n"]==1 and not partial["complete"]
+print("PASS: minimum paired prefix is incomplete, not full scientific evaluation")
