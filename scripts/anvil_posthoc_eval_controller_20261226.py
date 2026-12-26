@@ -12,8 +12,8 @@ from pathlib import Path
 from anvil_posthoc_eval_20261226 import freeze,summarize
 
 def verify_split_guards(packet):
-    s=packet.get('staging',{}).get('guard',{});i=packet.get('inference_guard',{})
-    if not (s.get('source_read_only_domain') is True and s.get('metadata_blocked') is True and s.get('gpu_ioctls_allowed') is False and i.get('global_open_read_write_denied') is True and i.get('metadata_blocked') is True and i.get('gpu_device_count',0)>=2 and packet.get('training_executed') is False and packet.get('promotion_authorized') is False):
+    s=packet.get('staging',{}).get('guard',{});i=packet.get('inference_guard',{});early=packet.get('early_cuda_admission',{})
+    if not (s.get('source_read_only_domain') is True and s.get('metadata_blocked') is True and s.get('gpu_ioctls_allowed') is False and i.get('global_open_read_write_denied') is True and i.get('metadata_blocked') is True and i.get('gpu_device_count',0)>=2 and packet.get('training_executed') is False and packet.get('promotion_authorized') is False and early.get('scalar_probe') is True and early.get('model_loaded') is False and early.get('guard',{}).get('global_open_read_write_denied') is True and early.get('device')==packet.get('inference_device') and early.get('guard',{}).get('physical_gpu_nodes')==i.get('physical_gpu_nodes')):
         raise PermissionError('split guard evidence differs')
     return True
 
@@ -68,7 +68,7 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
                 if broker.retain_verified("result.json",packet) is not True:raise PermissionError("result custody failed")
                 terminal={"result_ref":digest(packet),"failure":None};break
             if status["state"]=="failed":
-                allowed={"gateway_ready","base_stage","trained_stage","adapter_stage","stage_receipt","cuda_probe","frozen_actor_setup","paired_rollout","retention"} | {"adapter_"+r+"_"+p for r in ("judge","diagnosis","planner","controller","evaluator") for p in ("open","copy","verified")}
+                allowed={"gateway_ready","base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","cuda_probe","frozen_actor_setup","paired_rollout","retention"} | {"adapter_"+r+"_"+p for r in ("judge","diagnosis","planner","controller","evaluator") for p in ("open","copy","verified")}
                 failure=status.get("failure")
                 import re
                 worker_diagnostic={"stage":status.get("stage") if status.get("stage") in allowed else None,"failure":failure if isinstance(failure,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",failure) else None,
