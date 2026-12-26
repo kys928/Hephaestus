@@ -14,7 +14,7 @@ GLOBAL_MOUNT=Path("/workspace-global")
 REGISTRY_REF="sha256:b48e3bb7cdc7f397cbdfb99384786c0d4b9c81e5ef0d404df6575f5a34a01b7d"
 def canonical(x):return json.dumps(x,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()
 def remaining(deadline):return (deadline-datetime.now(timezone.utc)).total_seconds()
-def probe_one(source,dest,role,spec,deadline):
+def probe_one(source,dest,role,spec,deadline,progress=lambda *_:None):
     expected=spec.adapter.sha256;count=spec.adapter.bytes
     receipt={"role":role,"path":"hephaestus/runtime-models/role-mastery-v1/"+role+"/selected-adapter-"+expected[:24]+".tar.gz",
         "expected_bytes":count,"expected_sha256":expected,"actual_bytes":0,"actual_sha256":None,"local_readback_sha256":None,
@@ -22,8 +22,10 @@ def probe_one(source,dest,role,spec,deadline):
     stream=None;h=sha256();n=0;complete=False
     try:
         if remaining(deadline)<=0:raise TimeoutError("probe deadline")
+        progress(role,"archive_open")
         stream=source.get_object(Bucket=GLOBAL_ID,Key=spec.adapter.s3_key)["Body"]
         receipt["step"]="archive_copy_hash"
+        progress(role,"archive_copy_hash")
         path=dest/(role+".tar.gz")
         with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o400),"wb") as out:
             while n<=count:
@@ -37,6 +39,7 @@ def probe_one(source,dest,role,spec,deadline):
         if h.hexdigest()!=expected:receipt["step"]="source_hash_mismatch";return receipt
         if path.stat().st_mode&0o777!=0o400:receipt["step"]="local_mode_mismatch";return receipt
         receipt["step"]="local_readback"
+        progress(role,"local_readback")
         readback=sha256()
         with path.open("rb") as f:
             for piece in iter(lambda:f.read(1<<20),b""):
@@ -61,7 +64,7 @@ def child(root,deadline):
     source=global_role_archive_source(GlobalVolumeConfig(GLOBAL_ID),stack)
     for role in ROLES:
         if remaining(deadline)<=0:break
-        row=probe_one(source,root,role,stack.resolve(role),deadline)
+        row=probe_one(source,root,role,stack.resolve(role),deadline,progress=lambda r,s:print('PROBE_PROGRESS='+json.dumps({'role':r,'step':s}),flush=True))
         print("PROBE_ROLE="+json.dumps(row),flush=True)
 
 def run(root,deadline):
@@ -76,12 +79,15 @@ def run(root,deadline):
     test_deadline=datetime.now(timezone.utc)+timedelta(seconds=limit)
     p=subprocess.Popen([sys.executable,"-u",str(Path(__file__).resolve()),"--child","--root",str(scratch),"--deadline",test_deadline.isoformat()],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,close_fds=True)
     timer=threading.Timer(limit,p.kill);timer.daemon=True;timer.start()
-    guard=None;rows=[];failure=None
+    guard=None;rows=[];failure=None;last_progress=None
     try:
         for raw in p.stdout:
             line=raw.decode("utf-8",errors="replace").strip()
             if line.startswith("PROBE_GUARD="):guard=json.loads(line.split("=",1)[1])
-            elif line.startswith("PROBE_ROLE="):rows.append(json.loads(line.split("=",1)[1]))
+            elif line.startswith("PROBE_ROLE="):rows.append(json.loads(line.split("=",1)[1]));last_progress=None
+            elif line.startswith("PROBE_PROGRESS="):
+                row=json.loads(line.split("=",1)[1])
+                if row.get("role") in ROLES and row.get("step") in ("archive_open","archive_copy_hash","local_readback"):last_progress=row
             elif line.startswith("PROBE_EXCEPTION="):failure=json.loads(line.split("=",1)[1])
         code=p.wait(timeout=10)
     finally:
@@ -90,7 +96,7 @@ def run(root,deadline):
     result={"schema":"anvil.capability-smoke.v1","purpose":"read_only_mount_capability",
       "mechanism":"landlock_adapter_inventory_only","read_only_global_supported":bool(guard and guard.get("source_read_only_domain")),
       "model_loaded":False,"inference_executed":False,"training_executed":False,"global_write_attempted":False,
-      "steps":[{"step":"guard","receipt":guard,"child_exit":code,"failure":failure}]+rows,
+      "steps":[{"step":"guard","receipt":guard,"child_exit":code,"failure":failure,"last_unfinished_role_step":last_progress}]+rows,
       "roles_expected":list(ROLES),"roles_probed":len(rows),"roles_verified":sum(x.get("verified") is True for x in rows)}
     raw=canonical(result)
     with (evidence/"result.json").open("xb") as f:f.write(raw);f.flush();os.fsync(f.fileno())
