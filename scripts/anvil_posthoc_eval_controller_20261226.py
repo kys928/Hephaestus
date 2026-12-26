@@ -68,10 +68,11 @@ def run_controller(scope,*,broker,provider,transport,clock=utcnow):
                 if broker.retain_verified("result.json",packet) is not True:raise PermissionError("result custody failed")
                 terminal={"result_ref":digest(packet),"failure":None};break
             if status["state"]=="failed":
-                allowed={"gateway_ready","base_stage","trained_stage","adapter_stage","cuda_probe","frozen_actor_setup","paired_rollout","retention"}
+                allowed={"gateway_ready","base_stage","trained_stage","adapter_stage","stage_receipt","cuda_probe","frozen_actor_setup","paired_rollout","retention"} | {"adapter_"+r+"_"+p for r in ("judge","diagnosis","planner","controller","evaluator") for p in ("open","copy","verified")}
                 failure=status.get("failure")
                 import re
-                worker_diagnostic={"stage":status.get("stage") if status.get("stage") in allowed else None,"failure":failure if isinstance(failure,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",failure) else None}
+                worker_diagnostic={"stage":status.get("stage") if status.get("stage") in allowed else None,"failure":failure if isinstance(failure,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}",failure) else None,
+                    "adapter_failure":status.get("adapter_failure"),"stage_evidence":status.get("stage_evidence")}
                 raise RuntimeError("worker failed")
             broker.wait_bounded()
         if terminal is None:raise TimeoutError("work deadline")
