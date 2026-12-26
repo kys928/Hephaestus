@@ -12,7 +12,7 @@ from pathlib import Path
 from anvil_posthoc_eval_20261226 import freeze,summarize
 
 def verify_capability(packet):
-    if packet.get('schema')!='anvil.capability-smoke.v1' or packet.get('purpose')!='read_only_mount_capability' or any(packet.get(k) is not False for k in ('model_loaded','inference_executed','training_executed','global_write_attempted')) or type(packet.get('read_only_global_supported')) is not bool or not isinstance(packet.get('steps'),list) or not packet['steps']:
+    if packet.get('mechanism')!='landlock_abi3_plus_seccomp_staging_only' or packet.get('schema')!='anvil.capability-smoke.v1' or packet.get('purpose')!='read_only_mount_capability' or any(packet.get(k) is not False for k in ('model_loaded','inference_executed','training_executed','global_write_attempted')) or type(packet.get('read_only_global_supported')) is not bool or not isinstance(packet.get('steps'),list) or not packet['steps']:
         raise PermissionError('capability receipt scope differs')
     return True
 
