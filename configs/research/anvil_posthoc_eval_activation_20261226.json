@@ -1,0 +1,35 @@
+{
+  "schema": "anvil-posthoc-eval-activation-v1",
+  "authorized": true,
+  "plan_ref": "sha256:25a553c06b9cb78563635ad397ceb8f5081bf1aaa1c3ffd1b553b66f7b052de1",
+  "allocation_ref": "sha256:db0a8976742f4e7034cd0a1e0917653c6ca8a3127832610576e6823df26a43b1",
+  "region": "EU-RO-1",
+  "qualified_source": "13a3ad68b099f6bc7404e555c85056b0554da346",
+  "cpu_run_id": 51968124932,
+  "image_run_id": 51968124857,
+  "scope": {
+    "maximum_cost_usd": "0.47",
+    "maximum_hourly_usd": "2.80",
+    "lease_seconds": 600,
+    "work_seconds": 360,
+    "teardown_reserve_seconds": 240,
+    "maximum_allocations": 1,
+    "global_volume": null,
+    "mounts": [],
+    "training": false,
+    "promotion": false,
+    "global_writes": false,
+    "model_loading": false,
+    "inference": false,
+    "minimum_storage_reserve_usd": "1.00",
+    "scalar_only": true,
+    "arms": [
+      "native",
+      "common",
+      "landlock_only",
+      "seccomp_only",
+      "full"
+    ],
+    "direct_driver": true
+  }
+}
