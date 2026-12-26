@@ -1,6 +1,6 @@
 """Reproduce the exact historical CLI ABI failure and run real repaired --infer.
 No model loading, no GPU, no provider."""
-import importlib.util,json,os,subprocess,sys,tempfile,traceback
+import importlib.util,json,os,subprocess,sys,tempfile,traceback,inspect
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 from anvil_posthoc_eval_entry_20261226 import canonical,digest,inference_args,HANDOFF_FIXTURE_REF,infer_child
@@ -35,3 +35,15 @@ with tempfile.TemporaryDirectory() as root:
     assert receipt["preflight_ref"]==ref and "ANVIL_EVAL_HANDOFF_RECEIPT="+digest(receipt) in p.stdout
     assert not list(staged.iterdir())
     print("PASS: actual repaired --infer entry receives strings, normalizes paths, uses real proof and writes validated handoff before any stage")
+
+# Check the actual baked runtime signatures used by the unmodified inference
+# worker, without instantiating or loading real actors.
+from anvil_posthoc_split_worker_20261226 import infer,SequentialSpecialists,SequentialRuntime,LocalAdapterSource,run_frozen
+from hephaestus.production.anvil_ctde import load_certified_actor
+inspect.signature(infer).bind(Path("/fixture/staged"),Path("/fixture/work"),datetime.now(timezone.utc),HANDOFF_FIXTURE_REF,lambda row:True)
+inspect.signature(SequentialSpecialists).bind(registry_ref="fixture",adapter_source=None,bucket="local-verified-adapters",adapter_cache=Path("/fixture/cache"),hf_cache={},checkpoint_root=Path("/fixture/weights"),verify_snapshot=lambda *x:True,checkpoint_verifier=lambda x:{})
+inspect.signature(SequentialRuntime).bind(Path("/fixture/weights"),load_actor=lambda *x:None,execution_ref=HANDOFF_FIXTURE_REF,checkpoint_verifier=lambda x:{})
+inspect.signature(LocalAdapterSource).bind(Path("/fixture/archives"),None,{})
+inspect.signature(run_frozen).bind({},b"",lambda *x:None,lambda *x:True,lambda row:True,maximum_rows=2)
+inspect.signature(load_certified_actor).bind("judge",registry_ref="fixture",adapter_source=None,bucket="fixture",adapter_cache=Path("/fixture/cache"),hf_cache=Path("/fixture/base"),device="cuda:0",update_mode="full",reference_device=None)
+print("PASS: actual baked inference, specialists, runtime, local adapter, actor loader and frozen evaluator call signatures")
