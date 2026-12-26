@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 BASE=Path("/opt/anvil-runtime")
 ROOT=Path("/workspace/anvil-posthoc-eval")
 SOURCE="0cac5f6c272a06f4f5a4872507c9bee287ff4cf6"
-BUNDLE_FILES={"anvil_posthoc_eval_entry_20261226.py","anvil_posthoc_eval_20261226.py","anvil_posthoc_eval_worker_20261226.py","anvil_posthoc_split_worker_20261226.py","anvil_landlock_staging_20261226.py","anvil_landlock_base_stage_20261226.py"}
+BUNDLE_FILES={"anvil_posthoc_eval_entry_20261226.py","anvil_landlock_staging_20261226.py"}
 MAX=32*1024*1024
 
 def bundle_from_env(env,expected):
@@ -35,29 +35,11 @@ def child_env(env):
     return {**{k:env[k] for k in keys if k in env},"PYTHONPATH":"/opt/anvil-runtime/source/src:/opt/anvil-runtime/source/scripts:/opt/anvil-runtime/overlay",
       "HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","PYTHONDONTWRITEBYTECODE":"1","PYTHONNOUSERSITE":"1"}
 
-CUDA_STEPS={"torch_import","torch_version","compiled_cuda","cuda_device_count","cuda_is_available","cuda_bf16","cuda_device_properties","gpu_name","gpu_memory","gpu_compute_capability","cuda_scalar_allocate","cuda_scalar_sync","cuda_scalar_readback","cuda_scalar_cleanup"}
-CUDA_OBSERVATIONS={"torch_version","compiled_cuda","logical_devices","cuda_available","bf16_supported","name","total_memory","compute_capability"}
-CUDA_HINTS={"permission denied","operation not permitted","no cuda gpus","cuda driver","driver version","cuda initialization","not supported","libcuda","nvidia-uvm","device count"}
-def validate_cuda_diagnostic(diag):
-    if not isinstance(diag,dict) or set(diag)!={"step","exception","errno","path","observed","hints"} or diag["step"] not in CUDA_STEPS or not isinstance(diag["exception"],str) or not re.fullmatch(r"[A-Za-z_]{1,60}",diag["exception"]):
-        raise PermissionError("invalid CUDA diagnostic")
-    if diag["errno"] is not None and type(diag["errno"]) is not int:raise PermissionError("invalid CUDA errno")
-    if diag["path"] is not None and (not isinstance(diag["path"],str) or not re.fullmatch(r"/dev/(?:nvidia[0-9]+|nvidiactl|nvidia-uvm|nvidia-uvm-tools|nvidia-modeset|nvidia-caps/nvidia-cap[0-9]+)",diag["path"])):raise PermissionError("invalid CUDA path")
-    o=diag["observed"]
-    if not isinstance(o,dict) or set(o)-CUDA_OBSERVATIONS:raise PermissionError("invalid CUDA observations")
-    for v in o.values():
-        if v is None or type(v) in (int,bool):continue
-        if isinstance(v,str) and len(v)<=128 and (v=="<unreported>" or re.fullmatch(r"[A-Za-z0-9 .()+_-]+",v)):continue
-        if isinstance(v,list) and len(v)==2 and all(type(x) is int for x in v):continue
-        raise PermissionError("invalid CUDA observation value")
-    if not isinstance(diag["hints"],list) or any(x not in CUDA_HINTS for x in diag["hints"]):raise PermissionError("invalid CUDA hints")
-    return diag
-
 class Gateway:
     def __init__(self,deadline,files,*,root=ROOT,popen=subprocess.Popen):
-        if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=3600:raise PermissionError("lease outside bound")
+        if deadline.tzinfo is None or not 0<(deadline-datetime.now(timezone.utc)).total_seconds()<=600:raise PermissionError("lease outside bound")
         self.deadline=deadline;self.root=root;self.popen=popen;self.lock=threading.Lock()
-        self.state="ready";self.rows=[];self.failure=None;self.result=None;self.stage="gateway_ready";self.adapter_failure=None;self.cuda_diagnostic=None;self.stage_evidence=[]
+        self.state="ready";self.rows=[];self.failure=None;self.result=None;self.stage="gateway_ready"
         root.mkdir(mode=0o700,parents=True,exist_ok=False)
         # Keep script path separate from model scratch; ROOT calculation of
         # worker is pinned runtime source unless scripts are written there.
@@ -83,25 +65,10 @@ class Gateway:
                 with self.lock:
                     if line.startswith("ANVIL_EVAL_STAGE="):
                         stage=line.split("=",1)[1]
-                        if stage in ("mount_verified","cuda_probe","base_stage","trained_stage","adapter_stage","stage_receipt","stage_receipt_written","stage_child_exit","inference_child_start","inference_guard_start","inference_guard_installed","inference_preflight_guard_start","inference_preflight_guard_installed","inference_preflight_cuda","frozen_actor_setup","paired_rollout","retention") or re.fullmatch(r"adapter_(judge|diagnosis|planner|controller|evaluator)_(open|copy|verified)",stage):self.stage=stage
+                        if stage in ("scalar_native","scalar_guarded"):self.stage=stage
                     elif line.startswith("ANVIL_EVAL_EXCEPTION="):
                         kind=line.split("=",1)[1]
-                        if re.fullmatch(r"[A-Za-z_]{1,60}",kind) and self.failure is None:self.failure=kind
-                    elif line.startswith("ANVIL_EVAL_CUDA_DIAGNOSTIC="):
-                        diag=json.loads(line.split("=",1)[1])
-                        validate_cuda_diagnostic(diag)
-                        if self.cuda_diagnostic is None:self.cuda_diagnostic=diag
-                    elif line.startswith("ANVIL_EVAL_ADAPTER_FAILURE="):
-                        diag=json.loads(line.split("=",1)[1])
-                        allowed={"role","step","exception","errno","detail","archive_sha256","expected_bytes"}
-                        if set(diag)!=allowed or diag["role"] not in ("judge","diagnosis","planner","controller","evaluator") or diag["step"] not in ("archive_open","archive_copy") or not re.fullmatch(r"[A-Za-z_]{1,60}",diag["exception"]) or not re.fullmatch(r"[a-f0-9]{64}",diag["archive_sha256"]) or type(diag["expected_bytes"]) is not int or diag["expected_bytes"]<=0 or (diag["errno"] is not None and type(diag["errno"]) is not int) or (diag["detail"] is not None and not re.fullmatch(r"adapter_[a-z0-9_]{1,60}",diag["detail"])):
-                            raise PermissionError("invalid adapter diagnostic")
-                        self.adapter_failure=diag
-                    elif line.startswith("ANVIL_EVAL_STAGE_EVIDENCE="):
-                        evidence=json.loads(line.split("=",1)[1])
-                        if set(evidence)!={"phase","bytes","files","seconds","receipt_ref"} or evidence["phase"] not in ("early_cuda_admission","adapter_stage","base_stage","trained_stage") or not re.fullmatch(r"sha256:[a-f0-9]{64}",evidence["receipt_ref"]) or type(evidence["bytes"]) is not int or type(evidence["files"]) is not int or not isinstance(evidence["seconds"],(float,int)) or len(self.stage_evidence)>=4:
-                            raise PermissionError("invalid stage evidence")
-                        self.stage_evidence.append(evidence)
+                        if re.fullmatch(r"[A-Za-z_]{1,60}",kind):self.failure=kind
                     elif line.startswith("unshare:") and "Operation not permitted" in line:
                         self.failure="mount_namespace_permission_denied"
                     elif line.startswith("mount:") and ("permission denied" in line.lower() or "operation not permitted" in line.lower()):
@@ -116,7 +83,7 @@ class Gateway:
                         self.result=value
             code=proc.wait(timeout=15)
             with self.lock:
-                self.state="complete" if code==0 and len(self.rows)==2 and self.result else "failed"
+                self.state="complete" if code==0 and len(self.rows)==0 and self.result else "failed"
                 if self.state=="failed" and self.failure is None:self.failure="worker_exit_"+str(code)
         except Exception as e:
             with self.lock:self.state="failed";self.failure=type(e).__name__
@@ -124,7 +91,7 @@ class Gateway:
             if proc is not None and proc.poll() is None:proc.kill()
 
     def status(self):
-        with self.lock:return {"pod_id":os.environ.get("RUNPOD_POD_ID"),"state":self.state,"rows":list(self.rows),"result":self.result,"failure":self.failure,"stage":self.stage,"adapter_failure":self.adapter_failure,"cuda_diagnostic":self.cuda_diagnostic,"stage_evidence":list(self.stage_evidence)}
+        with self.lock:return {"pod_id":os.environ.get("RUNPOD_POD_ID"),"state":self.state,"rows":list(self.rows),"result":self.result,"failure":self.failure,"stage":self.stage}
 
     def artifact(self,name):
         with self.lock:
