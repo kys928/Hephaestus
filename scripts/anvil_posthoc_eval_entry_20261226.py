@@ -183,16 +183,16 @@ def coordinator(root,deadline):
     if root.stat().st_mode&0o077 or root.resolve()!=root:raise PermissionError("private scratch required")
     evidence=root/"evidence";evidence.mkdir(mode=0o700,exist_ok=False)
     tracer,trace_status=trace_capability(root);rows=[]
-    for mode in ARMS:
+    for index,mode in enumerate(ARMS):
         work=root/mode;work.mkdir(mode=0o700,exist_ok=False)
         print("ANVIL_EVAL_STAGE=scalar_"+mode,flush=True)
-        remaining=(deadline-now()).total_seconds()-10
-        if remaining<=0:raise TimeoutError("no diagnostic work budget")
+        remaining=(deadline-now()).total_seconds()-15
         path=root/("trace-"+mode)
         cmd=[sys.executable,"-u",str(Path(__file__).resolve()),"--arm",mode,"--root",str(work),"--deadline",deadline.isoformat()]
         def failed(step,exception):return {"arm":mode,"status":"failed","guard":None,"device":None,"scalar_probe":False,"diagnostic":{"step":step,"exception":exception,"errno":None,"path":None,"observed":{},"hints":[]},"driver":None,"device_nodes":[]}
         try:
-            p=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=min(32,remaining),check=False)
+            if remaining<=0:raise subprocess.TimeoutExpired(cmd,0)
+            p=subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=min(32,max(0.1,remaining/(len(ARMS)-index))),check=False)
             lines=[line for line in p.stdout.decode(errors="replace").splitlines() if line.startswith("ANVIL_SCALAR_ARM=")]
             row=failed("arm_exit","RuntimeError") if p.returncode!=0 or len(lines)!=1 else json.loads(lines[0].split("=",1)[1])
         except subprocess.TimeoutExpired:row=failed("arm_deadline","TimeoutError")
