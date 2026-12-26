@@ -24,7 +24,7 @@ AMD64="sha256:73377bf59d41b74a54a56d192f4b27370b613ebb7f369362470fda16559c708f"
 DISK=600
 SCRIPTS=Path(__file__).resolve().parent
 REGIONAL="cviwpryzao"
-PREFIX="hephaestus-anvil-split-eval"
+PREFIX="hephaestus-anvil-early-guard"
 class EvalIdentity(AnvilPodIdentity):
     @property
     def name(self):return PREFIX+"-"+self.operation_id[:32]
@@ -66,7 +66,7 @@ class BoundProvider:
         competitors=[x for x in self.provider.list_pods() if str(x.get("name","")).startswith(("hephaestus-anvil-","hephaestus-anvil-posthoc-"))]
         if competitors:raise PermissionError("competing Anvil Pod exists")
         return {"region":region,"global_available":global_ok,"total_hourly_rate_usd":str(q.price_usd_per_hour+Decimal(".09")),
-            "balance_usd":str(account.credit_balance_usd-account.already_spending_usd_per_hour*Decimal("1.25")),
+            "balance_usd":str(account.credit_balance_usd-account.already_spending_usd_per_hour*Decimal("1.0")),
             "storage_liability_usd":"1.00","existing_owned_pods":[],"allocation_consumed":self.box.allocation_intent(scope["allocation_ref"]) is not None}
     def prepare(self,scope):
         from anvil_ctde_registry import verify_public_image
