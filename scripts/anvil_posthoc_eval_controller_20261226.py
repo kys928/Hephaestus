@@ -15,6 +15,9 @@ def verify_split_guards(packet):
     s=packet.get('staging',{}).get('guard',{});i=packet.get('inference_guard',{});early=packet.get('early_cuda_admission',{})
     if not (s.get('source_read_only_domain') is True and s.get('metadata_blocked') is True and s.get('gpu_ioctls_allowed') is False and i.get('global_open_read_write_denied') is True and i.get('metadata_blocked') is True and i.get('gpu_device_count',0)>=2 and packet.get('training_executed') is False and packet.get('promotion_authorized') is False and early.get('scalar_probe') is True and early.get('model_loaded') is False and early.get('guard',{}).get('global_open_read_write_denied') is True and early.get('device')==packet.get('inference_device') and early.get('guard',{}).get('physical_gpu_nodes')==i.get('physical_gpu_nodes')):
         raise PermissionError('split guard evidence differs')
+    for guard in (i,early.get("guard",{})):
+        if guard.get("proc_task_write_scope")!="self_numeric_task_only" or guard.get("proc_task_write_mask")!=(1<<1|1<<14) or guard.get("proc_thread_comm_verified") is not True:
+            raise PermissionError("narrow self-task CUDA proof differs")
     return True
 
 def utcnow():return datetime.now(timezone.utc)
