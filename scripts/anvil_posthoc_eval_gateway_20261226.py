@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 BASE=Path("/opt/anvil-runtime")
 ROOT=Path("/workspace/anvil-posthoc-eval")
 SOURCE="0cac5f6c272a06f4f5a4872507c9bee287ff4cf6"
-BUNDLE_FILES={"anvil_posthoc_eval_entry_20261226.py"}
+BUNDLE_FILES={"anvil_posthoc_eval_entry_20261226.py","anvil_landlock_staging_20261226.py"}
 MAX=32*1024*1024
 
 def bundle_from_env(env,expected):
