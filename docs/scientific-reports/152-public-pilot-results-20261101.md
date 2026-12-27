@@ -177,7 +177,7 @@ CAS deduplication does not reduce the696 distinct measurement identities.
 All raw generations, jobs, optimizer/checkpoint state, public foundation bytes,
 phase seal, separate control, public catalog, matched sensitivity and full CPU
 launch-fixture evidence are retained in
-[Hephaestus_Public_Pilot_Evidence_20261101.zip](https://chatgpt.com/library?file_id=libfile_fca2530d8e548191b1d04ec3c66cd616&account_id=personal).
+[Hephaestus_Public_Pilot_Evidence_20261101.zip](https://chatgpt.com/library?file_id=libfile_fca2530d8e548191b1d04ec3c66cd616&account_id=personal) (**owner-only ChatGPT Library archive; not accessible to public repository readers**).
 Version4 was saved before restore:244,896,560 bytes, SHA-256
 `fcd3196a6220b32f9e31b8a5825031d046a98068ec1c857ca0b7c87c658a8eda`.
 Earlier phase versions remain historical checkpoints. The final report records
