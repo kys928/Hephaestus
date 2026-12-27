@@ -1,8 +1,10 @@
 # Hephaestus
 
-**A governed, evidence-first research-engineering system for training, diagnosing, evaluating, and recovering language models.**
+**Hephaestus coordinates model-training experiments and checks the evidence they produce.**
 
-Hephaestus connects a deterministic eight-phase scientific workflow with specialist language-model roles, immutable research evidence, real target-model PEFT training, evaluation and safety-gated decisions.
+It combines specialist language-model roles with an eight-phase deterministic workflow, real scoped training/inference services, evaluation gates and persistent experiment records. Model suggestions are not self-authorizing: explicit policies and verified evidence decide what may proceed.
+
+**New here?** Start with the [engineering walkthrough](docs/engineering-walkthrough.md): a plain-English system map, a verified NVIDIA CUDA case study, direct source links, a safe local demo and the limits of what the results prove.
 
 ## Verified capability and limitations
 
@@ -26,6 +28,7 @@ R10's target training generated a verifiable checkpoint, but demonstrating consi
 
 ## Documentation: begin here
 
+- **[Engineering walkthrough](docs/engineering-walkthrough.md)** — what the system actually does, source-to-result verification, and an honest case study.
 - **[Documentation home](docs/README.md)** — the canonical entry point.
 - **[Architecture](docs/architecture/README.md)** — eight control phases, roles, deterministic gates, state and evidence.
 - **[Operations](docs/operations/README.md)** — install, CPU tests, local demo, run safety and release/rollback.
@@ -79,7 +82,7 @@ The role models provide evidence-bound, non-authoritative proposals. The determi
 ## Scientific evidence and roadmap
 
 1. **Original R10 internal CUDA45 execution:** [published](docs/evidence/original-cuda45-r10/README.md), cold verified, no re-execution needed for that milestone.
-2. **Consolidated source integration:** [issue #151](https://github.com/kys928/Hephaestus/issues/151); keep historical Git ancestry, avoid unreviewed or expensive workflow triggers, validate a clean checkout.
+2. **Reviewed R10 source integration:** [issue #151](https://github.com/kys928/Hephaestus/issues/151) was completed in scoped merges. Historical ancestry and original GPU receipts remain preserved; later draft branches are not implied to be merged or production-approved.
 3. **Prospective actual behavior improvement:** [issue #152](https://github.com/kys928/Hephaestus/issues/152); pre-registered, leakage-screened frozen baseline/candidate and multiple independent seeds.
 4. **Outstanding historical external custody/certification:** [issue #102](https://github.com/kys928/Hephaestus/issues/102); internal CUDA completion **does not** self-issue that certificate or authorize checkpoint promotion.
 

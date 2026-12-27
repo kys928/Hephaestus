@@ -27,7 +27,7 @@ leak, the later shared-core descriptor leak, implicit transaction behavior nor a
 subsequent temporary-runtime reset is assigned as the historical cause.
 
 Original bytes and failed campaign/checkpoint/replay records are in
-[the original campaign archive](https://chatgpt.com/library?file_id=libfile_00b412f5ea708191b0482c66c0a01efe&account_id=personal),
+[the original campaign archive](https://chatgpt.com/library?file_id=libfile_00b412f5ea708191b0482c66c0a01efe&account_id=personal) (**owner-only ChatGPT Library link; not public evidence download**),
 SHA-256 `455923defc0e4cb518817a08badfd9b88c8dc6ef7ad916b6b5183a85aa54b46e`.
 Its 13,354 manifested source members were reverified after the temporary-runtime
 reset. Owner permissions govern archive access.
@@ -134,7 +134,7 @@ even when scientific rows do not change. Use these final latest seals only:
 
 Complete accepted receipts, snapshots, quarantines, inspector/cold logs, separately
 retained controls, blocked attempts and forensic reverification are in
-[Hephaestus_Persistence_Recovery_Evidence_20261101.zip](https://chatgpt.com/library?file_id=libfile_56606634f7448191a1a4d35048fcb152&account_id=personal),
+[Hephaestus_Persistence_Recovery_Evidence_20261101.zip](https://chatgpt.com/library?file_id=libfile_56606634f7448191a1a4d35048fcb152&account_id=personal) (**owner-only ChatGPT Library link; not public evidence download**),
 version 2, 248,052,221 bytes, SHA-256
 `8d9c8ee1fe3cf0f4d4aeda9c72dc77f6bd480fdffd8b18185df7939f63d4a64a`.
 Source code remains in Git. Restoring a complete exported bundle still requires

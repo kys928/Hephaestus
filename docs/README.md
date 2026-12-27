@@ -1,9 +1,10 @@
 # Hephaestus documentation
 
-**Start here.** This index separates how the system is built, how to operate it safely, and what its experiments have actually demonstrated. Updated 2026-11-01; evidence links retain their original provenance.
+**Start here.** For a concise reviewer-friendly introduction use the [engineering walkthrough](engineering-walkthrough.md). This index separates how the system is built, how to operate it safely, and what its experiments have actually demonstrated. Updated 2026-11-01; evidence links retain their original provenance.
 
 | I want to… | Read |
 | --- | --- |
+| Understand and verify the project in five minutes | [Engineering walkthrough](engineering-walkthrough.md) — a concrete CUDA example, source paths, safe demo and precise limitations |
 | Understand the system and the eight control phases | [Architecture overview](architecture/README.md) and [control/governance](architecture/control-and-governance.md) |
 | Understand data, evidence custody and lineage | [Data and state architecture](architecture/data-and-state.md) |
 | Install, run CPU-only tests, inspect a demo | [Operations quickstart](operations/developer-quickstart.md) |
@@ -24,6 +25,10 @@ The reviewed R10 source and original commit lineage were integrated into `main` 
 The eleven audit defects are repaired in focused ordinary merges. The staged loop now handles verified zero-update training failures through bounded new attempts, while retaining failed history. Actual CPU research and one-use prospective custody have separate, explicit claim scopes; neither supplies an external certificate or general proof that autonomous research chooses better experiments.
 
 [Integration issue #151](https://github.com/kys928/Hephaestus/issues/151) remains closed for its accepted scoped review, including the documented owner protection waiver. [External certification #102](https://github.com/kys928/Hephaestus/issues/102) and [behavioral-improvement #152](https://github.com/kys928/Hephaestus/issues/152) remain open. [Documentation #159](https://github.com/kys928/Hephaestus/issues/159) tracks supported walkthroughs and remaining incomplete surfaces. Do not treat a dated snapshot as live operational state.
+
+## Public evidence and access
+
+The public [engineering walkthrough](engineering-walkthrough.md) and original [R10 evidence index](evidence/original-cuda45-r10/README.md) explain the scoped result and retain source/checkpoint hashes. Some historical research reports also link to **owner-restricted ChatGPT Library archives**: those files cannot be assumed accessible to a public reviewer. GitHub Actions artifact downloads have retention windows and can expire; use reports and immutable hashes for persistent citation rather than treating an old download link as permanent.
 
 ## Stable reference and historical material
 
