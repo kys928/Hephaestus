@@ -1,9 +1,10 @@
 # Hephaestus documentation
 
-**Start here.** This index separates how the system is built, how to operate it safely, and what its experiments have actually demonstrated. Updated 2026-11-01; evidence links retain their original provenance.
+**Start here.** For a concise reviewer-friendly introduction use the [engineering walkthrough](engineering-walkthrough.md). This index separates how the system is built, how to operate it safely, and what its experiments have actually demonstrated. Updated 2026-11-01; evidence links retain their original provenance.
 
 | I want to… | Read |
 | --- | --- |
+| Understand and verify the project in five minutes | [Engineering walkthrough](engineering-walkthrough.md) — a concrete CUDA example, source paths, safe demo and precise limitations |
 | Understand the system and the eight control phases | [Architecture overview](architecture/README.md) and [control/governance](architecture/control-and-governance.md) |
 | Understand data, evidence custody and lineage | [Data and state architecture](architecture/data-and-state.md) |
 | Install, run CPU-only tests, inspect a demo | [Operations quickstart](operations/developer-quickstart.md) |
