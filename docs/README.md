@@ -26,6 +26,10 @@ The eleven audit defects are repaired in focused ordinary merges. The staged loo
 
 [Integration issue #151](https://github.com/kys928/Hephaestus/issues/151) remains closed for its accepted scoped review, including the documented owner protection waiver. [External certification #102](https://github.com/kys928/Hephaestus/issues/102) and [behavioral-improvement #152](https://github.com/kys928/Hephaestus/issues/152) remain open. [Documentation #159](https://github.com/kys928/Hephaestus/issues/159) tracks supported walkthroughs and remaining incomplete surfaces. Do not treat a dated snapshot as live operational state.
 
+## Public evidence and access
+
+The public [engineering walkthrough](engineering-walkthrough.md) and original [R10 evidence index](evidence/original-cuda45-r10/README.md) explain the scoped result and retain source/checkpoint hashes. Some historical research reports also link to **owner-restricted ChatGPT Library archives**: those files cannot be assumed accessible to a public reviewer. GitHub Actions artifact downloads have retention windows and can expire; use reports and immutable hashes for persistent citation rather than treating an old download link as permanent.
+
 ## Stable reference and historical material
 
 - [Original frozen scientific evidence](evidence/original-cuda45-r10/README.md) is a **historical evidence index**, not a document to overwrite during documentation maintenance.
